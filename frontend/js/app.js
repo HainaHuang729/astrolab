@@ -1013,7 +1013,7 @@ function renderInspector() {
       const cw = cvs.width;
       const ch = cvs.height;
       ctx.clearRect(0, 0, cw, ch);
-      ctx.fillStyle = "#0b0f16";
+      ctx.fillStyle = "#22262C";
       ctx.fillRect(0, 0, cw, ch);
       const pts = info.scatter_points || [];
       if (metaEl) {
@@ -1028,14 +1028,14 @@ function renderInspector() {
       const maxY = Math.max(...ly) + 0.15;
       const sx = (v) => 16 + ((v - minX) / Math.max(maxX - minX, 0.1)) * (cw - 26);
       const sy = (v) => ch - 14 - ((v - minY) / Math.max(maxY - minY, 0.1)) * (ch - 24);
-      ctx.strokeStyle = "rgba(180,190,210,0.3)";
+      ctx.strokeStyle = "rgba(218, 216, 212, 0.25)";
       ctx.beginPath();
       ctx.moveTo(16, ch - 14);
       ctx.lineTo(cw - 10, 10);
       ctx.stroke();
-      const chCol = { R: "#f07178", G: "#80cbc4", B: "#82aaff", L: "#f7d494" };
+      const chCol = { R: "#f07178", G: "#80cbc4", B: "#82aaff", L: "#E1A95F" };
       for (let i = 0; i < pts.length; i++) {
-        ctx.fillStyle = chCol[pts[i].channel] || "#f7d494";
+        ctx.fillStyle = chCol[pts[i].channel] || "#E1A95F";
         ctx.beginPath();
         ctx.arc(sx(lx[i]), sy(ly[i]), 2.6, 0, Math.PI * 2);
         ctx.fill();
@@ -2593,7 +2593,7 @@ function renderInspector() {
       </div>
       <div id="tilt-heatmap-wrap" style="margin-top:8px;${doc ? "" : "display:none;"}">
         <div class="muted" style="font-size:11px;margin-bottom:4px;">全画幅 Moffat FWHM / Tilt 热力图：</div>
-        <img id="tilt-heatmap-img" src="${hmSrc}" alt="FWHM Tilt Heatmap" style="width:100%;border-radius:4px;border:1px solid var(--border-hair);background:#0f1318;" />
+        <img id="tilt-heatmap-img" src="${hmSrc}" alt="FWHM Tilt Heatmap" style="width:100%;border-radius:4px;border:1px solid var(--border-hair);background:#14161A;" />
       </div>
       <div id="advisor-report" class="param-row" style="margin-top:8px;"></div>`;
 
@@ -2635,7 +2635,7 @@ function renderInspector() {
               <strong>综合诊断评分：${adv.overall_score}/100</strong>
               <span class="mono muted">${adv.is_linear ? "线性底图" : "已拉伸"} · SNR=${adv.metrics.snr_db}dB</span>
             </div>
-            <div style="font-size:11.5px;color:#f0c27b;margin-bottom:6px;">${adv.metrics.backfocus_diagnosis}</div>
+            <div style="font-size:11.5px;color:#E1A95F;margin-bottom:6px;">${adv.metrics.backfocus_diagnosis}</div>
             ${fHtml}
             <hr style="border:none;border-top:1px solid var(--border-hair);margin:6px 0;" />
             <div style="font-size:11.5px;margin-bottom:4px;">推荐处理步骤：</div>
@@ -3815,13 +3815,13 @@ async function bootstrap() {
           const w = chart.width;
           const h = chart.height;
           c2.clearRect(0, 0, w, h);
-          c2.fillStyle = "#0d1015";
+          c2.fillStyle = "#14161A";
           c2.fillRect(0, 0, w, h);
           const pts = res.radial_profile;
           const maxR = Math.max(1, pts[pts.length - 1].r);
           // Fitted Moffat curve (amber dashed)
           c2.save();
-          c2.strokeStyle = "#d49b4b";
+          c2.strokeStyle = "#E1A95F";
           c2.lineWidth = 1.2;
           c2.setLineDash([3, 3]);
           c2.beginPath();

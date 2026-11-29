@@ -12,7 +12,7 @@ export function renderHistogram() {
   ctx.clearRect(0, 0, w, h);
 
   // Grid lines
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.055)";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
   ctx.lineWidth = 1;
   for (let i = 1; i < 4; i++) {
     const gx = (w * i) / 4;
@@ -34,7 +34,7 @@ export function renderHistogram() {
         ["G", "rgba(96, 198, 137, 0.85)", "rgba(96, 198, 137, 0.16)"],
         ["B", "rgba(94, 168, 224, 0.85)", "rgba(94, 168, 224, 0.16)"],
       ]
-    : [["L", "rgba(216, 222, 232, 0.9)", "rgba(216, 222, 232, 0.18)"]];
+    : [["L", "rgba(218, 216, 212, 0.92)", "rgba(218, 216, 212, 0.18)"]];
 
   let maxVal = 1;
   for (const [key] of order) {
@@ -79,9 +79,9 @@ export function renderHistogram() {
     ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
     const lbl = `区间 [${Number(hist.x_min).toFixed(3)}–${Number(hist.x_max).toFixed(3)}]`;
     const tw = ctx.measureText(lbl).width + 10;
-    ctx.fillStyle = "rgba(18, 22, 29, 0.84)";
+    ctx.fillStyle = "rgba(20, 22, 26, 0.88)";
     ctx.fillRect(w - tw - 4, 4, tw, 15);
-    ctx.fillStyle = "#5ea8c4";
+    ctx.fillStyle = "#E1A95F";
     ctx.fillText(lbl, w - tw + 1, 14);
     ctx.restore();
   }

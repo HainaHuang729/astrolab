@@ -73,12 +73,12 @@ export class CurvesEditor {
       }
       ctx.lineTo(w, h);
       ctx.closePath();
-      ctx.fillStyle = "rgba(94, 168, 196, 0.12)";
+      ctx.fillStyle = "rgba(218, 216, 212, 0.14)";
       ctx.fill();
     }
 
     // 4x4 grid + diagonal
-    ctx.strokeStyle = "#212732";
+    ctx.strokeStyle = "#30343B";
     ctx.lineWidth = 1;
     for (let i = 1; i < 4; i++) {
       ctx.beginPath();
@@ -91,7 +91,7 @@ export class CurvesEditor {
       ctx.stroke();
     }
     ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = "#3a4455";
+    ctx.strokeStyle = "#41464E";
     ctx.beginPath();
     ctx.moveTo(0, h);
     ctx.lineTo(w, 0);
@@ -100,7 +100,7 @@ export class CurvesEditor {
 
     // Monotone piecewise cubic Hermite interpolation preview
     const pts = [...this.points].sort((a, b) => a[0] - b[0]);
-    ctx.strokeStyle = "#d49b4b";
+    ctx.strokeStyle = "#E1A95F";
     ctx.lineWidth = 2;
     ctx.beginPath();
     for (let i = 0; i <= 120; i++) {
@@ -118,8 +118,8 @@ export class CurvesEditor {
       const [px, py] = pts[i];
       const cx = px * w;
       const cy = (1 - py) * h;
-      ctx.fillStyle = i === this.dragIdx ? "#ffffff" : "#d49b4b";
-      ctx.strokeStyle = "#111419";
+      ctx.fillStyle = i === this.dragIdx ? "#E1A95F" : "#FFFFFF";
+      ctx.strokeStyle = "#0F0E0E";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(cx, cy, 4.8, 0, Math.PI * 2);

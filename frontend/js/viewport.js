@@ -200,20 +200,20 @@ export class ViewportController {
       ctx.restore();
 
       ctx.save();
-      ctx.strokeStyle = "#d49b4b";
+      ctx.strokeStyle = "#E1A95F";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(splitX, 0);
       ctx.lineTo(splitX, rect.height);
       ctx.stroke();
 
-      ctx.fillStyle = "rgba(20, 23, 28, 0.82)";
+      ctx.fillStyle = "rgba(20, 22, 26, 0.88)";
       ctx.fillRect(splitX - 66, 44, 58, 20);
       ctx.fillRect(splitX + 8, 44, 58, 20);
-      ctx.fillStyle = "#aeb8c7";
+      ctx.fillStyle = "#DAD8D4";
       ctx.font = "11px -apple-system, sans-serif";
       ctx.fillText("处理前", splitX - 55, 58);
-      ctx.fillStyle = "#f0c27b";
+      ctx.fillStyle = "#E1A95F";
       ctx.fillText(this.livePreviewImg ? "预览中" : "处理后", splitX + 19, 58);
       ctx.restore();
     } else {
@@ -423,7 +423,7 @@ export class ViewportController {
         ctx.beginPath();
         ctx.arc(lx, ly, radius, 0, Math.PI * 2);
         ctx.clip();
-        ctx.fillStyle = "#090b0f";
+        ctx.fillStyle = "#0E1013";
         ctx.fillRect(lx - radius, ly - radius, radius * 2, radius * 2);
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(
@@ -437,7 +437,7 @@ export class ViewportController {
           radius * 2,
           radius * 2
         );
-        ctx.strokeStyle = "rgba(94, 168, 196, 0.7)";
+        ctx.strokeStyle = "rgba(143, 176, 196, 0.7)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(lx - 10, ly);
@@ -448,14 +448,14 @@ export class ViewportController {
         ctx.restore();
 
         ctx.save();
-        ctx.strokeStyle = "#d49b4b";
+        ctx.strokeStyle = "#E1A95F";
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(lx, ly, radius, 0, Math.PI * 2);
         ctx.stroke();
-        ctx.fillStyle = "rgba(18, 22, 28, 0.88)";
+        ctx.fillStyle = "rgba(20, 22, 26, 0.90)";
         ctx.fillRect(lx - 26, ly + radius - 17, 52, 14);
-        ctx.fillStyle = "#f0c27b";
+        ctx.fillStyle = "#E1A95F";
         ctx.font = "10px ui-monospace, Menlo, monospace";
         ctx.textAlign = "center";
         ctx.fillText(`${store.loupeZoom}×`, lx, ly + radius - 7);

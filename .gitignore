@@ -11,3 +11,4 @@ models/*.onnx
 dist/
 *.app/
 data/*.sqlite*
+exports/

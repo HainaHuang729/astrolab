@@ -15,6 +15,7 @@ import numpy as np
 from backend.engine.advanced import apply_defect_map, debanding_reduction, detect_linear_defects
 from backend.engine.background import abe, auto_background_samples, dbe, gradient_correction
 from backend.engine.bxt_lite import bxt_lite_deconvolution
+from backend.engine.dehaze import linear_physical_dehaze
 from backend.engine.color import (
     background_neutralization,
     channel_match,
@@ -148,6 +149,10 @@ def _run_abe(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str,
 
 def _run_bxt_lite(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
     return bxt_lite_deconvolution(data, **p)
+
+
+def _run_linear_dehaze(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
+    return linear_physical_dehaze(data, **p)
 
 
 def _run_auto_crop(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
@@ -1022,6 +1027,29 @@ PROCESS_SPECS: list[ProcessSpec] = [
             ParamSpec("align_channels", "先对齐 RGB 大气/边缘色散", "bool", True),
         ],
         fn=_run_bxt_lite,
+    ),
+    ProcessSpec(
+        id="linear_dehaze",
+        name="LinearDehaze 线性物理去雾",
+        category="背景与色彩校准",
+        stage="linear",
+        tier="basic",
+        tag="物理去雾",
+        tip="在线性光学空间执行暗通道先验(DCP) + 快速导向滤波大气散射反演，联合曝光恢复、暗角补偿与抗光晕局部微反差，适合大雾/远景/RAW 底片信息提取。",
+        aliases=["dehaze", "atmospheric_dehaze"],
+        params=[
+            ParamSpec("strength", "物理去雾强度", "float", 0.82, 0.0, 0.96, 0.02),
+            ParamSpec("min_transmission", "最小透射率下限", "float", 0.15, 0.05, 0.50, 0.01),
+            ParamSpec("auto_exposure", "自动曝光回正", "bool", True),
+            ParamSpec("exposure_ev", "手动曝光微调 (EV)", "float", 0.0, -2.0, 4.0, 0.1),
+            ParamSpec("vignette_strength", "边缘暗角补偿", "float", 0.35, 0.0, 1.0, 0.05),
+            ParamSpec("shadow_lift", "线性暗部提亮", "float", 0.28, 0.0, 1.0, 0.05),
+            ParamSpec("detail_boost", "亮度局部微反差", "float", 0.30, 0.0, 1.0, 0.05),
+            ParamSpec("halo_suppress", "亮目标抗光晕保护", "float", 0.80, 0.0, 1.0, 0.05),
+            ParamSpec("preserve_sky_tone", "天空与高光色调保护", "bool", True),
+            ParamSpec("auto_wb", "自动白平衡校正 (RAW 绿偏)", "bool", False),
+        ],
+        fn=_run_linear_dehaze,
     ),
     ProcessSpec(
         id="auto_crop",

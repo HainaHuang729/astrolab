@@ -16,9 +16,12 @@ export const DEVELOP_STEPS = [
     id: "bg",
     num: 2,
     label: "去光害",
-    tools: [{ id: "gc", label: "GC 自动去光害" }],
-    matchOps: ["gradient_correction", "gc", "abe", "dbe", "mgc"],
-    matchLabels: ["去光害", "背景提取", "GC", "MGC", "ABE", "DBE"],
+    tools: [
+      { id: "gc", label: "GC 自动去光害" },
+      { id: "linear_dehaze", label: "物理去雾 Dehaze" },
+    ],
+    matchOps: ["gradient_correction", "gc", "abe", "dbe", "mgc", "linear_dehaze", "dehaze"],
+    matchLabels: ["去光害", "背景提取", "GC", "MGC", "ABE", "DBE", "去雾", "Dehaze"],
   },
   {
     id: "color",
@@ -158,6 +161,7 @@ export const PROCESS_CATEGORIES = [
     title: "② 背景与色彩校准",
     items: [
       { id: "gc", name: "GC 多尺度去光害", tag: "去光害", tier: "basic", stage: "linear", wfGroup: "gc", keywords: "gradient background light pollution" },
+      { id: "linear_dehaze", name: "LinearDehaze 线性物理去雾", tag: "去雾", tier: "basic", stage: "linear", wfGroup: "gc", keywords: "dehaze haze fog atmospheric dcp transmission vignette" },
       { id: "spcc", name: "SPCC 光谱色彩校准", tag: "校色", tier: "basic", stage: "linear", wfGroup: "spcc", keywords: "color calibration white balance g2v" },
       { id: "scnr", name: "SCNR 去绿噪", tag: "去绿", tier: "basic", stage: "nonlinear", wfGroup: "spcc", keywords: "green cast removal" },
       { id: "mgc", name: "MGC 参考巡天去光害", tag: "巡天", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "hips dss2 panstarrs ifn gradient" },

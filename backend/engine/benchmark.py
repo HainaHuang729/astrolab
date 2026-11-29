@@ -940,6 +940,135 @@ def run_calibration_benchmark() -> dict[str, Any]:
         )
     )
 
+    # 31. SelectiveColorCorrection Hue/Tonal Isolation
+    t0 = time.perf_counter()
+    from backend.engine.color import selective_color_correction, spfc_calibrate
+
+    sc_test = np.full((80, 80, 3), 0.05, dtype=np.float32)
+    sc_test[10:34, 10:34] = [0.70, 0.15, 0.12]  # red/Ha
+    sc_test[46:70, 46:70] = [0.12, 0.18, 0.72]  # blue/OIII
+    sc_out = selective_color_correction(sc_test, target="reds", cyan=0.5, saturation=0.35, protect_background=True)
+    sc_bg_err = float(np.max(np.abs(sc_out[2:8, 2:8] - sc_test[2:8, 2:8])))
+    sc_blue_err = float(np.max(np.abs(sc_out[48:68, 48:68] - sc_test[48:68, 48:68])))
+    sc_red_shift = float(sc_test[20, 20, 0] - sc_out[20, 20, 0])
+    checks.append(
+        _check_entry(
+            "selective_color_correction_isolation",
+            "SelectiveColor 分色选区独立调控与隔离度",
+            sc_bg_err < 1e-5 and sc_blue_err < 1e-4 and sc_red_shift > 0.08,
+            f"红色减青={sc_red_shift:.3f}, 蓝色误伤={sc_blue_err:.1e}, 暗空漂移={sc_bg_err:.1e}",
+            "目标红区下降 > 0.08 且非目标蓝区/暗空串扰 < 1e-4",
+            "测试 reds 目标 cyan=+0.5 时仅调节红色 Ha 区而完全隔离蓝色 OIII 区与中性暗空背景",
+            t0,
+        )
+    )
+
+    # 32. MultiscaleTGVDenoise Fidelity (Noise Suppression vs Star Core Retention)
+    t0 = time.perf_counter()
+    from backend.engine.denoise_sharpen import multiscale_tgv_denoise
+
+    rng_ms = np.random.default_rng(808)
+    ms_clean = np.full((120, 120, 3), 0.08, dtype=np.float32)
+    ym, xm = np.mgrid[0:120, 0:120].astype(np.float32)
+    ms_clean += (0.85 * np.exp(-((xm - 60.0) ** 2 + (ym - 60.0) ** 2) / (2.0 * 2.0 * 2.0)))[..., np.newaxis]
+    ms_clean = np.clip(ms_clean, 0.0, 1.0).astype(np.float32)
+    ms_noisy = np.clip(ms_clean + rng_ms.normal(0.0, 0.04, ms_clean.shape), 0.0, 1.0).astype(np.float32)
+    ms_den = multiscale_tgv_denoise(ms_noisy, n_scales=4, strength=0.055, edge_protection=0.75)
+    ms_drop = (1.0 - float(np.std(ms_den[:40, :40, 0])) / max(float(np.std(ms_noisy[:40, :40, 0])), 1e-6)) * 100.0
+    ms_star_keep = float(ms_den[60, 60, 0]) / max(float(ms_noisy[60, 60, 0]), 1e-6) * 100.0
+    checks.append(
+        _check_entry(
+            "multiscale_tgv_denoise_fidelity",
+            "MultiscaleTGV 多尺度保边降噪信噪比与星核保留",
+            ms_drop > 65.0 and ms_star_keep > 75.0,
+            f"背景噪声降低={ms_drop:.1f}%, 星核峰值保留={ms_star_keep:.1f}%",
+            "背景降噪 > 65% 且星核峰值保留 > 75%",
+            "在小波 4 尺度分解域运行 Numba Chambolle TV + Sobel 边缘保护遮罩验证降噪保锐能力",
+            t0,
+        )
+    )
+
+    # 33. SPFC Photometric Flux Calibration Linearity
+    t0 = time.perf_counter()
+    from backend.engine.astrometry import build_tan_wcs_header, parse_wcs
+    from backend.engine.catalogs import PHOTOMETRIC_STARS
+    from backend.engine.color import _bv_to_blackbody_rgb
+
+    sp_w, sp_h = 320, 240
+    sp_hdr = build_tan_wcs_header(sp_w, sp_h, 83.82, -5.39, pixel_scale_arcsec=60.0)
+    sp_wcs = parse_wcs(sp_hdr, sp_w, sp_h)
+    ys_f, xs_f = np.mgrid[0:sp_h, 0:sp_w].astype(np.float32)
+    sp_plate = np.full((sp_h, sp_w, 3), 0.025, dtype=np.float32)
+    true_gains_distort = (0.65, 1.00, 1.35)
+    sig_psf = 1.35
+    psf_norm = 2.0 * np.pi * sig_psf * sig_psf
+    for _nm, ra_s, dec_s, mag_s, bv_s, _sp_t in PHOTOMETRIC_STARS:
+        if not (4.2 <= mag_s <= 8.8):
+            continue
+        px_s, py_s = sp_wcs.world_to_pixel_values(ra_s, dec_s)
+        fx_s, fy_s = float(px_s), float(py_s)
+        if 14 <= fx_s <= sp_w - 14 and 14 <= fy_s <= sp_h - 14:
+            f_bol = 10.0 ** (-0.4 * (mag_s - 8.0))
+            bb = _bv_to_blackbody_rgb(bv_s)
+            g_prof = np.exp(-((xs_f - fx_s) ** 2 + (ys_f - fy_s) ** 2) / (2.0 * sig_psf * sig_psf))
+            for ch_i in range(3):
+                flux_ch = f_bol * bb[ch_i] * true_gains_distort[ch_i] * 0.45
+                amp = min(0.75, flux_ch / psf_norm)
+                sp_plate[..., ch_i] += (amp * g_prof).astype(np.float32)
+    sp_plate = np.clip(sp_plate, 0.0, 1.0).astype(np.float32)
+    spfc_out, spfc_info = spfc_calibrate(sp_plate, header=sp_hdr)
+    r_vs_g_recovered = spfc_info["gains"][0] / max(spfc_info["gains"][1], 1e-6)
+    b_vs_g_recovered = spfc_info["gains"][2] / max(spfc_info["gains"][1], 1e-6)
+    r_expected_g = true_gains_distort[1] / true_gains_distort[0]
+    b_expected_g = true_gains_distort[1] / true_gains_distort[2]
+    checks.append(
+        _check_entry(
+            "spfc_flux_calibration_linearity",
+            "SPFC 光谱通量定标 R² 与通量比率反演精度",
+            spfc_info["calibration_mode"] == "wcs_photometric_flux"
+            and min(spfc_info["r2_per_channel"]) > 0.96
+            and abs(r_vs_g_recovered - r_expected_g) < 0.12
+            and abs(b_vs_g_recovered - b_expected_g) < 0.08,
+            f"模式={spfc_info['calibration_mode']}, min_R²={min(spfc_info['r2_per_channel']):.4f}, R/G增益={r_vs_g_recovered:.3f}(真{r_expected_g:.3f})",
+            "WCS 星表通量模式, min(R²) > 0.96 且 R/B 相对增益误差 < 0.12",
+            "利用全天光度星表真星等与 B-V 色指数渲染带通量畸变的猎户座星场，验证 SPFC 线性回归与 FITS 写入",
+            t0,
+        )
+    )
+
+    # 34. MultiscaleGradientCorrection (MGC) Reference-Based IFN Preservation
+    t0 = time.perf_counter()
+    from backend.engine.mgc import multiscale_gradient_correction
+
+    ym_g, xm_g = np.mgrid[0:160, 0:200].astype(np.float32)
+    ifn_field = (
+        0.05
+        + 0.15 * np.exp(-((xm_g - 100.0) ** 2 / (2.0 * 55.0 ** 2) + (ym_g - 80.0) ** 2 / (2.0 * 45.0 ** 2)))
+        + 0.04 * np.exp(-((xm_g - 85.0) ** 2 + (ym_g - 70.0) ** 2) / (2.0 * 4.5 ** 2))
+        + 0.03 * np.exp(-((xm_g - 125.0) ** 2 + (ym_g - 95.0) ** 2) / (2.0 * 5.5 ** 2))
+    )
+    mgc_ref = np.repeat(ifn_field[..., np.newaxis], 3, axis=2)
+    lp_ramp = (0.22 * (xm_g / 200.0) + 0.10 * (ym_g / 160.0))[..., np.newaxis]
+    mgc_tgt = np.clip(mgc_ref * 0.85 + lp_ramp, 0.0, 1.0).astype(np.float32)
+    mgc_out, _, mgc_info = multiscale_gradient_correction(mgc_tgt, mgc_ref, gradient_scale=0.35, amount=1.0)
+    corner_diff_before_m = abs(float(np.mean(mgc_tgt[-20:, -20:])) - float(np.mean(mgc_tgt[:20, :20])))
+    corner_diff_after_m = abs(float(np.mean(mgc_out[-20:, -20:])) - float(np.mean(mgc_out[:20, :20])))
+    ifn_c_true = (float(np.mean(mgc_ref[60:100, 80:120])) - float(np.mean(mgc_ref[10:25, 10:25]))) * 0.85
+    ifn_c_out = float(np.mean(mgc_out[60:100, 80:120])) - float(np.mean(mgc_out[10:25, 10:25]))
+    ifn_keep_pct = (ifn_c_out / max(ifn_c_true, 1e-6)) * 100.0
+    mgc_drop_pct = (1.0 - corner_diff_after_m / max(corner_diff_before_m, 1e-6)) * 100.0
+    checks.append(
+        _check_entry(
+            "mgc_reference_survey_ifn_preservation",
+            "MGC 参考巡天去光害与广域 IFN 暗星云保留",
+            mgc_drop_pct > 90.0 and 92.0 <= ifn_keep_pct <= 108.0 and abs(mgc_info["scale_factors"][0] - 0.85) < 0.05,
+            f"角梯度降={mgc_drop_pct:.1f}%, IFN保留={ifn_keep_pct:.1f}%, 匹配尺度={mgc_info['scale_factors'][0]:.3f}",
+            "角光害梯度降 > 90%, IFN 通量保留 92–108% 且参考尺度=0.85±0.05",
+            "在满幅广域微弱 IFN 星云叠加 0.22 斜坡光害，验证 MGC 对齐巡天参考帧消除光害且零误伤真 IFN",
+            t0,
+        )
+    )
+
     passed = sum(1 for c in checks if c["passed"])
     total = len(checks)
     return {

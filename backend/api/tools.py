@@ -43,6 +43,7 @@ from backend.engine.catalog_db import (
     import_custom_csv,
     query_stars_cone,
 )
+from backend.engine.color import spfc_calibrate
 from backend.engine.diagnostics import (
     aberration_inspector,
     render_tilt_heatmap_png,
@@ -51,6 +52,11 @@ from backend.engine.diagnostics import (
 )
 from backend.engine.io_handler import load_image_bytes
 from backend.engine.macos_native import build_macos_app, pick_local_path_macos
+from backend.engine.mgc import (
+    SURVEY_PRESETS,
+    fetch_hips_reference_survey,
+    multiscale_gradient_correction,
+)
 from backend.engine.mosaic import generate_synthetic_mosaic_panels, stitch_mosaic
 from backend.engine.preprocess import (
     measure_subframe_quality,
@@ -829,3 +835,117 @@ def export_blink_timelapse_api(req: BlinkTimelapseRequest) -> Response:
     )
     headers = {"Content-Disposition": 'attachment; filename="astrolab_timelapse.gif"'}
     return Response(content=gif_bytes, media_type="image/gif", headers=headers)
+
+
+class SPFCRequest(BaseModel):
+    doc_id: str
+    white_ref: str = "G2V"
+    sensor_profile: str = "generic_osc"
+    bg_upper_limit: float = 0.25
+    target_flux_scale: float = 1.0
+
+
+@router.post("/processes/spfc")
+def run_spfc_api(req: SPFCRequest) -> dict[str, Any]:
+    try:
+        doc = workspace.get_doc(req.doc_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    out, spfc_info = spfc_calibrate(
+        doc.data,
+        header=doc.header,
+        white_ref=req.white_ref,
+        sensor_profile=req.sensor_profile,
+        bg_upper_limit=req.bg_upper_limit,
+        target_flux_scale=req.target_flux_scale,
+    )
+    doc.header.update(spfc_info.get("header_updates", {}))
+    workspace.apply_with_mask(
+        doc,
+        f"SPFC 光谱通量定标 ({spfc_info['calibration_mode']})",
+        req.model_dump(exclude={"doc_id"}),
+        out,
+        op="spfc",
+    )
+    if doc.stf_enabled:
+        doc.refresh_auto_stf()
+    return {"document": doc.summary(), "spfc": spfc_info}
+
+
+@router.get("/mgc/surveys")
+def list_mgc_surveys_api() -> dict[str, Any]:
+    return {"surveys": SURVEY_PRESETS}
+
+
+class MGCRequest(BaseModel):
+    doc_id: str
+    reference_doc_id: str | None = None
+    survey: str | None = "dss2_color"
+    gradient_scale: float = 0.35
+    structure_separation: float = 0.65
+    amount: float = 1.0
+    edge_protect: bool = True
+    create_gradient_doc: bool = False
+
+
+@router.post("/processes/mgc")
+def run_mgc_api(req: MGCRequest) -> dict[str, Any]:
+    try:
+        doc = workspace.get_doc(req.doc_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    ref_hdr: dict[str, Any] | None = None
+    if req.reference_doc_id:
+        try:
+            ref_doc = workspace.get_doc(req.reference_doc_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        ref_arr = ref_doc.data
+        ref_hdr = dict(ref_doc.header)
+        ref_source = f"doc:{ref_doc.name}"
+    else:
+        sv = req.survey or "dss2_color"
+        try:
+            ref_arr, ref_hdr = fetch_hips_reference_survey(doc.header, doc.width, doc.height, survey=sv)
+            ref_source = f"hips:{sv}"
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        out, grad_vis, info = multiscale_gradient_correction(
+            doc.data,
+            ref_arr,
+            target_header=doc.header,
+            ref_header=ref_hdr,
+            gradient_scale=req.gradient_scale,
+            structure_separation=req.structure_separation,
+            amount=req.amount,
+            edge_protect=req.edge_protect,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"MGC 梯度提取失败: {exc}") from exc
+
+    info["reference_source"] = ref_source
+    workspace.apply_with_mask(
+        doc,
+        f"MGC 参考巡天去光害 ({ref_source})",
+        req.model_dump(exclude={"doc_id"}),
+        out,
+    )
+    if doc.stf_enabled:
+        doc.refresh_auto_stf()
+
+    grad_summary = None
+    if req.create_gradient_doc:
+        base = doc.name.rsplit(".", 1)[0]
+        g_doc = workspace.create_document(
+            f"{base}_MGC_Gradient.fits",
+            grad_vis,
+            header={"OBJECT": f"{doc.name} MGC Gradient Model"},
+            stf_enabled=False,
+            stf_linked=True,
+        )
+        grad_summary = g_doc.summary()
+
+    return {"document": doc.summary(), "mgc_info": info, "gradient_doc": grad_summary}

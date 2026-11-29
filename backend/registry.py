@@ -24,7 +24,9 @@ from backend.engine.color import (
     linear_fit,
     narrowband_normalization,
     scnr,
+    selective_color_correction,
     spcc_calibrate,
+    spfc_calibrate,
 )
 from backend.engine.denoise_sharpen import (
     acdnr_denoise,
@@ -32,6 +34,7 @@ from backend.engine.denoise_sharpen import (
     mlt_denoise,
     mmt_denoise,
     morphological_transform,
+    multiscale_tgv_denoise,
     rl_deconvolution,
     spatially_variant_deconvolution,
     star_reduction,
@@ -164,6 +167,17 @@ def _run_spcc(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str
     if data.ndim == 2:
         return data.copy(), {"skipped": "单色图像跳过 SPCC"}
     return spcc_calibrate(data, **p)
+
+
+def _run_spfc(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
+    return spfc_calibrate(
+        data,
+        header=p.get("header"),
+        white_ref=str(p.get("white_ref", "G2V")),
+        sensor_profile=str(p.get("sensor_profile", "generic_osc")),
+        bg_upper_limit=float(p.get("bg_upper_limit", 0.25)),
+        target_flux_scale=float(p.get("target_flux_scale", 1.0)),
+    )
 
 
 def _run_scnr(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
@@ -360,6 +374,22 @@ PROCESS_SPECS: list[ProcessSpec] = [
         fn=_run_spcc,
     ),
     ProcessSpec(
+        id="spfc",
+        name="SPFC 光谱通量定标",
+        category="背景与色彩 (线性)",
+        stage="linear",
+        tag="1.9新",
+        tip="基于 Gaia/SQLite 星表星等拟合各通道绝对光谱通量比例并写入 FITS SPFC 定标系数。",
+        custom_ui=True,
+        params=[
+            ParamSpec("white_ref", "白点光谱基准", "select", "G2V"),
+            ParamSpec("sensor_profile", "传感器/滤镜曲线", "select", "generic_osc"),
+            ParamSpec("bg_upper_limit", "背景亮度上限", "float", 0.25, 0.05, 0.6, 0.02),
+            ParamSpec("target_flux_scale", "目标通量倍率", "float", 1.0, 0.2, 3.0, 0.05),
+        ],
+        fn=_run_spfc,
+    ),
+    ProcessSpec(
         id="background_neutralization",
         name="背景中和",
         category="背景与色彩 (线性)",
@@ -444,6 +474,42 @@ PROCESS_SPECS: list[ProcessSpec] = [
             ParamSpec("bg_protect", "暗空噪声保护", "float", 0.25, 0.0, 1.0, 0.05),
         ],
         fn=_wrap_simple(color_saturation),
+    ),
+    ProcessSpec(
+        id="selective_color",
+        name="SelectiveColor 分色精调",
+        category="背景与色彩 (线性)",
+        stage="nonlinear",
+        tag="1.9新",
+        tip="PixInsight 1.9.x 同款按红/黄/绿/青/蓝/品红及亮暗调区单独调控 CMY 偏色、明度、饱和度与对比度。",
+        params=[
+            ParamSpec(
+                "target",
+                "目标色彩/影调范围",
+                "select",
+                "reds",
+                options=[
+                    {"value": "reds", "label": "红色系 (Reds / Ha)"},
+                    {"value": "yellows", "label": "黄色系 (Yellows / SII)"},
+                    {"value": "greens", "label": "绿色系 (Greens)"},
+                    {"value": "cyans", "label": "青色系 (Cyans / OIII)"},
+                    {"value": "blues", "label": "蓝色系 (Blues)"},
+                    {"value": "magentas", "label": "品红系 (Magentas)"},
+                    {"value": "highlights", "label": "高光 (Highlights)"},
+                    {"value": "midtones", "label": "中间调 (Midtones)"},
+                    {"value": "shadows", "label": "阴影 (Shadows)"},
+                ],
+            ),
+            ParamSpec("cyan", "青色调制 (Cyan)", "float", 0.0, -1.0, 1.0, 0.05),
+            ParamSpec("magenta", "品红调制 (Magenta)", "float", 0.0, -1.0, 1.0, 0.05),
+            ParamSpec("yellow", "黄色调制 (Yellow)", "float", 0.0, -1.0, 1.0, 0.05),
+            ParamSpec("luminance", "目标明度微调", "float", 0.0, -0.5, 0.5, 0.02),
+            ParamSpec("saturation", "目标饱和度增益", "float", 0.0, -1.0, 1.0, 0.05),
+            ParamSpec("contrast", "目标局部对比度", "float", 0.0, -0.5, 0.5, 0.02),
+            ParamSpec("smoothness", "色相过渡羽化", "float", 0.35, 0.05, 1.0, 0.05),
+            ParamSpec("protect_background", "暗空背景锁定保护", "bool", True),
+        ],
+        fn=_wrap_simple(selective_color_correction),
     ),
     # --- 2. Stretches & Dynamic Range ---
     ProcessSpec(
@@ -613,6 +679,23 @@ PROCESS_SPECS: list[ProcessSpec] = [
             ParamSpec("max_iter", "优化迭代次数", "int", 40, 15, 80, 5),
         ],
         fn=_wrap_simple(tgv_denoise),
+    ),
+    ProcessSpec(
+        id="multiscale_tgv",
+        name="MultiscaleTGV 多尺度保边降噪",
+        category="降噪、星云分离与锐化",
+        stage="linear",
+        tag="1.9.6",
+        tip="PixInsight 1.9.6 同款分尺度小波域 TGV 正则化平滑 + Sobel 边缘锁定保护，大尺度平滑暗场且毫发毕现保留星核与细丝。",
+        params=[
+            ParamSpec("n_scales", "小波分解层数", "int", 4, 2, 6, 1),
+            ParamSpec("strength", "基础 TV 降噪强度", "float", 0.045, 0.005, 0.20, 0.005),
+            ParamSpec("scale_decay", "尺度衰减系数", "float", 0.65, 0.35, 0.95, 0.05),
+            ParamSpec("edge_protection", "边缘与星核保护", "float", 0.70, 0.0, 0.98, 0.05),
+            ParamSpec("chrominance_boost", "色度增强倍率", "float", 1.8, 0.5, 4.0, 0.1),
+            ParamSpec("max_iter", "优化迭代次数", "int", 30, 10, 60, 5),
+        ],
+        fn=_wrap_simple(multiscale_tgv_denoise),
     ),
     ProcessSpec(
         id="dynamic_psf_deconv",

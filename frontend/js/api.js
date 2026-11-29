@@ -339,6 +339,22 @@ export const api = {
       body: JSON.stringify({ doc_ids: docIds, steps }),
     }),
 
+  getMgcSurveys: () => requestJSON("/api/mgc/surveys"),
+
+  runMgc: (payload) =>
+    requestJSON("/api/processes/mgc", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  runSpfc: (payload) =>
+    requestJSON("/api/processes/spfc", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   runStackingForm: (formData) =>
     requestJSON("/api/stacking/run", { method: "POST", body: formData }),
 

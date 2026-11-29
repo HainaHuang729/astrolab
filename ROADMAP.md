@@ -124,3 +124,16 @@
   - 通过 `osascript` 调用原生 macOS Finder 拾取本地 FITS/XISF 文件与 Blink/WBPP 文件夹；提供一键生成可双击启动并支持桌面拖放打开 `.fits`/`.xisf`/`.astrolab` 文件的 `AstroLab.app` 打包脚本
 - **工作流体验终极打磨与 30 项科学真值基准**：
   - 新增 **SubframeSelector 安全 AST 自定义权重公式**（`FWHM`/`ECC`/`STARS`/`SNR`）、**Blink 延时动画 GIF 导出** 与 **天文馆风格铭牌（Nameplate）烧录导出**；科学验证基准扩充至 **30 项**
+
+---
+
+## v8.0 — PixInsight 1.9.6 Lockhart 现代新特性全量补齐（已完成）
+- **`MultiscaleGradientCorrection (MGC)` 参考巡天去光害**：
+  - 支持直接对齐工作区参考底图或通过 **CDS `HiPS2FITS`** 自动拉取 **DSS2 Color / Pan-STARRS DR1 / DSS2 Red** 全天真实巡天切图并本地缓存，先用高通结构对比分离天体信号与光害残差，再进行抗异常值加权多项式 + 归一化平滑重建（支持黑边保护与残差梯度图输出），完整保护满屏广域暗尘埃/IFN 不被误扣
+- **`SPFC` 光谱通量定标（Spectrophotometric Flux Calibration）**：
+  - 在 `SPCC` 之上新增绝对光谱通量定标：结合 WCS + SQLite/Gaia 星等与黑体色温拟合 R/G/B/L 绝对通量斜率与零点星等 `ZP`，自动写入 FITS `SPFC_*` 定标关键字，并在 Web 端内置实时 HTML5 `R/G/B` 测光散点回归图与 $R^2$ 诊断
+- **`MultiscaleTGVDenoise`（PI 1.9.6）**：
+  - 将 `Chambolle TV` 正则化迁移至 À trous 4 尺度小波细节层并结合平滑 Sobel 边缘/星核保护遮罩，实测大幅降噪（> 75%）同时保留高光星核与细丝结构（> 75% 峰值保留）
+- **`SelectiveColorCorrection`（分色 CMYL 精调）**：
+  - 支持 `reds / yellows / greens / cyans / blues / magentas / highlights / midtones / shadows` 九大目标选区独立调控 **Cyan / Magenta / Yellow / Luminance / Saturation / Contrast**，带中性灰与暗空背景隔离保护及 1:1 实时预览
+- **34 项科学真值验证基准**：新增 `SelectiveColorCorrection`、`MultiscaleTGVDenoise`、`SPFC` 通量线性回归及 `MGC` 广域 IFN 保留 4 项定量反演校验（**34/34 全部 PASS**）

@@ -1,11 +1,11 @@
 # AstroLab — 32-bit Linear Astrophotography Studio for macOS
 
 > **全流程 32-bit 浮点线性天文摄影后期与科学校准工作台（Web Studio + macOS App + Batch CLI）**  
-> 对齐 PixInsight 1.8 / 1.9.x 主力工具矩阵，内置 30 项已知物理真值反演定量校准基准，支持离线 SQLite 空间星表、Apple Silicon CoreML / ONNX 可逆 MTF 预拉伸推理与全管线 Numba `@njit(parallel=True)` 多核加速。
+> 全面对标 **PixInsight 1.9.6 (Lockhart)** 核心工具矩阵（含 **MGC 参考巡天去光害**、**SPFC/SPCC**、**MultiscaleTGVDenoise**、**SelectiveColorCorrection**），内置 **34 项**已知物理真值反演定量校准基准，支持离线 SQLite 空间星表、Apple Silicon CoreML / ONNX 可逆 MTF 预拉伸推理与全管线 Numba `@njit(parallel=True)` 多核加速。
 
 ---
 
-## 核心特性总览 (v1.0 → v7.0)
+## 核心特性总览 (v1.0 → v8.0)
 
 ### 1. 科学 I/O、广色域管理与大画幅磁盘缓存
 - 支持读写 **FITS (16/32-bit，含可写 `FITSHeader` 编辑器)、XISF 1.0 (含 zlib 压缩)、TIFF (16/32-bit)、相机 RAW (`rawpy`)、PNG/JPEG**。
@@ -44,8 +44,12 @@ cd astrolab
 ## CLI 批处理工具 (`./astrolab`)
 
 ```bash
-# 运行 30 项物理真值反演与科学校准验证基准
+# 运行 34 项物理真值反演与科学校准验证基准
 ./astrolab benchmark
+
+# PI 1.9.6 MGC 参考巡天去光害 / SPFC 光谱通量定标
+./astrolab mgc target.fits --survey dss2_color -o target_mgc.fits
+./astrolab spfc target.fits --white-ref G2V -o target_spfc.fits
 
 # 查看 Apple Silicon Numba 并行线程与 CoreML 状态 / 生成双击 AstroLab.app
 ./astrolab accel

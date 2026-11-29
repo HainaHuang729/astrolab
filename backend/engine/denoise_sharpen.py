@@ -670,3 +670,68 @@ def noise_evaluation(data: np.ndarray) -> dict[str, Any]:
         "sigma_rgb": sig_rgb,
         "snr_db": round(snr_db, 2),
     }
+
+
+def multiscale_tgv_denoise(
+    data: np.ndarray,
+    n_scales: int = 4,
+    strength: float = 0.045,
+    scale_decay: float = 0.65,
+    edge_protection: float = 0.70,
+    chrominance_boost: float = 1.8,
+    max_iter: int = 30,
+) -> np.ndarray:
+    """PixInsight 1.9.6 MultiscaleTGVDenoise: Chambolle TV regularization across a trous wavelet scales with gradient edge protection."""
+    from skimage.restoration import denoise_tv_chambolle
+
+    from backend.engine.accel import tv_chambolle_numba_fast
+
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    scales = max(2, min(6, int(n_scales)))
+    w_base = float(np.clip(strength, 0.004, 0.25))
+    decay = float(np.clip(scale_decay, 0.35, 0.95))
+    ep = float(np.clip(edge_protection, 0.0, 0.98))
+    iters = max(10, min(60, int(max_iter)))
+
+    def _tv_plane(pl: np.ndarray, wt: float) -> np.ndarray:
+        nb = tv_chambolle_numba_fast(pl, weight=wt, max_iter=iters)
+        if nb is not None:
+            return nb
+        return denoise_tv_chambolle(pl.astype(np.float32), weight=wt, max_num_iter=iters).astype(np.float32)
+
+    def _mstgv_plane(plane: np.ndarray, base_wt: float) -> np.ndarray:
+        details, residual = atrous_b3_decompose(plane, n_layers=scales)
+        edge_src = cv2.GaussianBlur(plane, (0, 0), sigmaX=1.8)
+        gx = cv2.Sobel(edge_src, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(edge_src, cv2.CV_32F, 0, 1, ksize=3)
+        grad_mag = np.hypot(gx, gy)
+        noise_g = max(1.4826 * float(np.median(grad_mag)), 1e-4)
+        g_scale = max(float(np.percentile(grad_mag, 97.5)) * 0.45, 4.0 * noise_g)
+        prot = np.clip((grad_mag - 1.2 * noise_g) / max(g_scale - 1.2 * noise_g, 1e-4), 0.0, 1.0).astype(
+            np.float32
+        )
+
+        acc = _tv_plane(residual, min(0.22, base_wt * 1.4)) * (1.0 - ep * prot * 0.4) + residual * (ep * prot * 0.4)
+        for j, w_j in enumerate(details):
+            sigma_j = max(1.4826 * float(np.median(np.abs(w_j))), 1e-5)
+            w_max = max(float(np.max(np.abs(w_j))), 1e-4)
+            w_shift = (0.5 + w_j / (2.0 * w_max)).astype(np.float32)
+            # Match Chambolle TV threshold to noise jump size (sigma_j / w_max) inside [0, 1]
+            eff_wt = float(np.clip(base_wt * (28.0 * sigma_j / w_max) * (decay ** j), 0.010, 0.40))
+            w_tv_shift = _tv_plane(w_shift, eff_wt)
+            w_tv = (w_tv_shift - 0.5) * (2.0 * w_max)
+            blend_denoise = 1.0 - ep * prot * (0.85 ** j)
+            w_clean = w_j * (1.0 - blend_denoise) + w_tv * blend_denoise
+            acc = acc + w_clean
+        return np.clip(acc, 0.0, 1.0).astype(np.float32)
+
+    if work.ndim == 2:
+        return _mstgv_plane(work, w_base)
+
+    ycrcb = cv2.cvtColor(work, cv2.COLOR_RGB2YCrCb)
+    ycrcb[..., 0] = _mstgv_plane(ycrcb[..., 0], w_base)
+    w_chr = w_base * float(np.clip(chrominance_boost, 0.5, 4.0))
+    ycrcb[..., 1] = _mstgv_plane(ycrcb[..., 1], w_chr)
+    ycrcb[..., 2] = _mstgv_plane(ycrcb[..., 2], w_chr)
+    rgb = cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2RGB)
+    return np.clip(rgb, 0.0, 1.0).astype(np.float32)

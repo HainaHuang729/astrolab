@@ -171,34 +171,41 @@ def solve_with_astap(
         return {str(k): str(v) for k, v in hdr.items() if k and "CRVAL1" in hdr}
 
 
-def match_catalog_stars_for_spcc(
+def match_catalog_stars_with_mag(
     data: np.ndarray,
     header: dict[str, Any],
-) -> list[dict[str, float]]:
-    """Project SQLite/REF_STARS catalog via WCS and extract local aperture RGB fluxes + B-V color index."""
-    if data.ndim != 3 or data.shape[2] != 3:
-        return []
+) -> list[dict[str, Any]]:
+    """Project SQLite/REF_STARS catalog via WCS and extract local aperture fluxes, mag, and B-V."""
     h, w = data.shape[:2]
     wcs = parse_wcs(header, w, h)
     if wcs is None:
         return []
 
-    cand_stars: list[tuple[float, float, float]] = [
-        (float(ra_d), float(dec_d), float(bv)) for _, ra_d, dec_d, _, bv in REF_STARS
+    cand_stars: list[tuple[str, float, float, float, float]] = [
+        (str(name), float(ra_d), float(dec_d), float(mag), float(bv))
+        for name, ra_d, dec_d, mag, bv in REF_STARS
     ]
     try:
         sky_c = wcs.pixel_to_world_values(w * 0.5, h * 0.5)
         ra0, dec0 = float(sky_c[0]), float(sky_c[1])
         db_hits = query_stars_cone(ra0, dec0, radius_deg=8.0, max_mag=16.5, limit=300)
         for st in db_hits:
-            ra_f, dec_f, bv_f = float(st["ra_deg"]), float(st["dec_deg"]), float(st["bv"])
-            if not any(abs(ra_f - r0) < 0.002 and abs(dec_f - d0) < 0.002 for r0, d0, _ in cand_stars):
-                cand_stars.append((ra_f, dec_f, bv_f))
+            ra_f, dec_f = float(st["ra_deg"]), float(st["dec_deg"])
+            if not any(abs(ra_f - r0) < 0.002 and abs(dec_f - d0) < 0.002 for _, r0, d0, _, _ in cand_stars):
+                cand_stars.append(
+                    (str(st["name"]), ra_f, dec_f, float(st["mag"]), float(st["bv"]))
+                )
     except Exception:
         pass
 
-    matches: list[dict[str, float]] = []
-    for ra_d, dec_d, bv in cand_stars:
+    is_rgb = data.ndim == 3 and data.shape[2] >= 3
+    matches: list[dict[str, Any]] = []
+    yy, xx = np.mgrid[0:19, 0:19]
+    dist2 = (xx - 9.0) ** 2 + (yy - 9.0) ** 2
+    ap = dist2 <= 4.2 ** 2
+    ann = (dist2 >= 6.0 ** 2) & (dist2 <= 9.0 ** 2)
+
+    for sname, ra_d, dec_d, mag, bv in cand_stars:
         try:
             px, py = wcs.world_to_pixel_values(ra_d, dec_d)
             fx, fy = float(px), float(py)
@@ -210,8 +217,11 @@ def match_catalog_stars_for_spcc(
             continue
         cx, cy = int(round(fx)), int(round(fy))
         patch = data[cy - 9 : cy + 10, cx - 9 : cx + 10]
-        # Snap to brightest local peak within 5 px in case of minor WCS offset
-        lum_p = 0.2126 * patch[..., 0] + 0.7152 * patch[..., 1] + 0.0722 * patch[..., 2]
+        lum_p = (
+            (0.2126 * patch[..., 0] + 0.7152 * patch[..., 1] + 0.0722 * patch[..., 2])
+            if is_rgb
+            else patch
+        )
         py_loc, px_loc = np.unravel_index(int(np.argmax(lum_p)), lum_p.shape)
         sx = cx - 9 + int(px_loc)
         sy = cy - 9 + int(py_loc)
@@ -220,19 +230,60 @@ def match_catalog_stars_for_spcc(
         sub = data[sy - 9 : sy + 10, sx - 9 : sx + 10]
         if float(np.max(sub[5:14, 5:14])) >= 0.92:
             continue
-        yy, xx = np.mgrid[0:19, 0:19]
-        dist2 = (xx - 9.0) ** 2 + (yy - 9.0) ** 2
-        ap = dist2 <= 4.2 ** 2
-        ann = (dist2 >= 6.0 ** 2) & (dist2 <= 9.0 ** 2)
-        fluxes = [
-            float(np.sum(sub[..., c][ap] - float(np.median(sub[..., c][ann]))))
-            for c in range(3)
-        ]
-        if fluxes[0] > 0.03 and fluxes[1] > 0.03 and fluxes[2] > 0.03:
-            matches.append(
-                {"flux_r": fluxes[0], "flux_g": fluxes[1], "flux_b": fluxes[2], "bv": float(bv)}
-            )
+
+        if is_rgb:
+            fluxes = [
+                float(np.sum(sub[..., c][ap] - float(np.median(sub[..., c][ann]))))
+                for c in range(3)
+            ]
+            if fluxes[0] > 0.02 and fluxes[1] > 0.02 and fluxes[2] > 0.02:
+                flux_l = 0.2126 * fluxes[0] + 0.7152 * fluxes[1] + 0.0722 * fluxes[2]
+                matches.append(
+                    {
+                        "name": sname,
+                        "x": float(sx),
+                        "y": float(sy),
+                        "mag": mag,
+                        "bv": bv,
+                        "flux_r": fluxes[0],
+                        "flux_g": fluxes[1],
+                        "flux_b": fluxes[2],
+                        "flux_l": flux_l,
+                    }
+                )
+        else:
+            flux_l = float(np.sum(sub[ap] - float(np.median(sub[ann]))))
+            if flux_l > 0.02:
+                matches.append(
+                    {
+                        "name": sname,
+                        "x": float(sx),
+                        "y": float(sy),
+                        "mag": mag,
+                        "bv": bv,
+                        "flux_l": flux_l,
+                    }
+                )
     return matches
+
+
+def match_catalog_stars_for_spcc(
+    data: np.ndarray,
+    header: dict[str, Any],
+) -> list[dict[str, float]]:
+    """Project SQLite/REF_STARS catalog via WCS and extract local aperture RGB fluxes + B-V color index."""
+    if data.ndim != 3 or data.shape[2] != 3:
+        return []
+    return [
+        {
+            "flux_r": float(m["flux_r"]),
+            "flux_g": float(m["flux_g"]),
+            "flux_b": float(m["flux_b"]),
+            "bv": float(m["bv"]),
+        }
+        for m in match_catalog_stars_with_mag(data, header)
+        if m.get("flux_r", 0.0) > 0.03 and m.get("flux_g", 0.0) > 0.03 and m.get("flux_b", 0.0) > 0.03
+    ]
 
 
 _QUAD_CACHE: tuple[cKDTree, list[dict[str, Any]], np.ndarray] | None = None

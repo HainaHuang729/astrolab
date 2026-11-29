@@ -13,9 +13,11 @@ const PROCESS_CATEGORIES = [
     title: "背景与色彩 (线性)",
     items: [
       { id: "gc", name: "GC 多尺度去光害", tag: "1.9新" },
+      { id: "mgc", name: "MGC 参考巡天去光害", tag: "1.9.6" },
       { id: "abe", name: "ABE 自动背景提取", tag: "多项式" },
       { id: "dbe", name: "DBE 交互背景提取", tag: "TPS" },
       { id: "linear_fit", name: "LinearFit 线性通道拟合", tag: "LF" },
+      { id: "spfc", name: "SPFC 光谱通量定标", tag: "1.9.6" },
       { id: "spcc", name: "SPCC 光谱色彩校准", tag: "1.9新" },
       { id: "bg_neutral", name: "背景中和", tag: "BN" },
       { id: "color_calib", name: "传统色彩校准", tag: "CC" },
@@ -24,6 +26,7 @@ const PROCESS_CATEGORIES = [
       { id: "nbn", name: "NBN 窄带标准化", tag: "SHO/HOO" },
       { id: "scnr", name: "SCNR 去绿噪", tag: "去绿" },
       { id: "color_saturation", name: "色彩饱和度 (ColorSat)", tag: "饱和" },
+      { id: "selective_color", name: "SelectiveColor 分色精调", tag: "1.9.6" },
       { id: "channels", name: "通道拆分 / LRGB 合成", tag: "合成" },
     ],
   },
@@ -49,6 +52,7 @@ const PROCESS_CATEGORIES = [
       { id: "mlt", name: "MLT 多尺度小波降噪", tag: "小波" },
       { id: "mmt", name: "MMT 多尺度中值降噪", tag: "无振铃" },
       { id: "tgv_denoise", name: "TGV 保边降噪", tag: "TV保边" },
+      { id: "multiscale_tgv", name: "MultiscaleTGV 多尺度保边", tag: "1.9.6" },
       { id: "acdnr", name: "ACDNR 自适应降噪", tag: "保护遮罩" },
       { id: "debanding", name: "Canon/CMOS 条纹去噪", tag: "5.5新" },
       { id: "linear_defect", name: "LinearDefect 坏列修复", tag: "5.5新" },
@@ -635,9 +639,13 @@ function renderInspector() {
 
   const titles = {
     gc: "GC 多尺度自动去光害",
+    mgc: "MGC 参考巡天去光害 (MultiscaleGradientCorrection)",
     abe: "ABE 自动背景提取",
     dbe: "DBE 交互背景提取",
+    spfc: "SPFC 光谱通量定标",
     spcc: "SPCC 光谱色彩校准",
+    selective_color: "SelectiveColor 分色精调",
+    multiscale_tgv: "MultiscaleTGV 多尺度保边降噪",
     bg_neutral: "背景中和 (BackgroundNeutralization)",
     color_calib: "传统色彩校准 (ColorCalibration)",
     nbn: "NBN 窄带标准化 (SHO / HOO / Foraxx)",
@@ -692,6 +700,174 @@ function renderInspector() {
         correction: document.getElementById("gc-corr").value,
         create_bg_model: document.getElementById("gc-bg-doc").checked,
       });
+    });
+    return;
+  }
+
+  if (pid === "mgc") {
+    const refOpts = [
+      ...store.documents
+        .filter((d) => !doc || d.id !== doc.id)
+        .map((d) => `<option value="${d.id}">${d.name} (${d.width}×${d.height})</option>`),
+      ...(doc ? [`<option value="${doc.id}">当前图像自身 (${doc.name})</option>`] : []),
+    ].join("");
+    body.innerHTML = `
+      ${tipBox("PI 1.9.6 MGC 参考巡天去光害", "通过工作区参考底图或 CDS HiPS2FITS 全天巡天（DSS2/Pan-STARRS）进行恒星与暗星云(IFN)通量匹配，仅剥离真实光害梯度。")}
+      <div class="param-row">
+        <label>参考底图来源</label>
+        <select id="mgc-ref-mode">
+          <option value="local_doc">工作区已打开参考图像 (离线/零延迟)</option>
+          <option value="hips">CDS HiPS 在线巡天底图 (须已 WCS 求解)</option>
+        </select>
+      </div>
+      <div id="mgc-local-wrap" class="param-row">
+        <label>选择参考底图文档</label>
+        <select id="mgc-ref-doc">${refOpts || `<option value="">暂无参考文档</option>`}</select>
+      </div>
+      <div id="mgc-hips-wrap" class="param-row hidden">
+        <label>全天巡天数据源 (HiPS Survey)</label>
+        <select id="mgc-survey">
+          <option value="dss2_color">CDS DSS2 Color 全天彩色巡天</option>
+          <option value="panstarrs_color">Pan-STARRS DR1 (Dec > -30°)</option>
+          <option value="dss2_red">CDS DSS2 Red 红光单色巡天</option>
+        </select>
+      </div>
+      ${sliderField("mgc-scale", "梯度空间平滑尺度", 0.1, 1.0, 0.05, 0.35, (v) => v.toFixed(2))}
+      ${sliderField("mgc-sep", "高通结构分离权重", 0.1, 1.2, 0.05, 0.65, (v) => v.toFixed(2))}
+      ${sliderField("mgc-amount", "扣除混合强度", 0.1, 1.5, 0.05, 1.0, (v) => v.toFixed(2))}
+      <div class="checkbox-row"><label><input id="mgc-edge-prot" type="checkbox" checked /> 启用马赛克黑边/无效区保护</label></div>
+      <div class="checkbox-row"><label><input id="mgc-grad-doc" type="checkbox" /> 输出提取的光害梯度模型图</label></div>
+      <div class="action-bar">
+        <button id="btn-run-mgc" class="btn btn-amber">执行 MGC 参考去光害</button>
+      </div>`;
+    bindSliderReadout("mgc-scale", (v) => v.toFixed(2));
+    bindSliderReadout("mgc-sep", (v) => v.toFixed(2));
+    bindSliderReadout("mgc-amount", (v) => v.toFixed(2));
+    document.getElementById("mgc-ref-mode").addEventListener("change", (e) => {
+      const isHips = e.target.value === "hips";
+      document.getElementById("mgc-local-wrap").classList.toggle("hidden", isHips);
+      document.getElementById("mgc-hips-wrap").classList.toggle("hidden", !isHips);
+    });
+    document.getElementById("btn-run-mgc").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开一张图像", "warn");
+      const mode = document.getElementById("mgc-ref-mode").value;
+      const refDocId = mode === "local_doc" ? document.getElementById("mgc-ref-doc").value : null;
+      const survey = mode === "hips" ? document.getElementById("mgc-survey").value : null;
+      if (mode === "local_doc" && !refDocId) return showToast("请先打开或选择参考图像", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.runMgc({
+          doc_id: doc.id,
+          reference_doc_id: refDocId || null,
+          survey,
+          gradient_scale: parseFloat(document.getElementById("mgc-scale").value),
+          structure_separation: parseFloat(document.getElementById("mgc-sep").value),
+          amount: parseFloat(document.getElementById("mgc-amount").value),
+          edge_protect: document.getElementById("mgc-edge-prot").checked,
+          create_gradient_doc: document.getElementById("mgc-grad-doc").checked,
+        });
+        store.upsertDocument(res.document);
+        if (res.gradient_doc) store.upsertDocument(res.gradient_doc);
+        await refreshWorkspace(Boolean(res.gradient_doc));
+        showToast(`MGC 完成 (${res.mgc_info.reference_source} · 梯度降低 ${res.mgc_info.gradient_reduction_pct}%)`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "spfc") {
+    body.innerHTML = `
+      ${tipBox("PI 1.9.6 SPFC 光谱通量定标", "基于 WCS + Gaia/SQLite 星表星等标定 R/G/B 绝对物理通量斜率，写入 SPFC FITS 关键字并实时绘制测光回归散点图。")}
+      <div class="param-row">
+        <label>白点光谱参考</label>
+        <select id="spfc-white">
+          <option value="G2V">G2V 太阳型恒星 (通用默认)</option>
+          <option value="AverageSpiral">Average Spiral 平均漩涡星系</option>
+          <option value="PhotonicD65">D65 光子白点</option>
+        </select>
+      </div>
+      <div class="param-row">
+        <label>传感器量子效率曲线</label>
+        <select id="spfc-sensor">
+          <option value="generic_osc">Sony IMX533 / IMX571 / IMX2600 OSC</option>
+          <option value="sony_imx585">Sony IMX585 (红感增强)</option>
+          <option value="mono_rgb">Mono LRGB 滤镜轮</option>
+          <option value="photon_flux">理想光子计数响应</option>
+        </select>
+      </div>
+      ${sliderField("spfc-bg", "背景采样亮度上限", 0.05, 0.5, 0.02, 0.25, (v) => v.toFixed(2))}
+      ${sliderField("spfc-scale", "目标通量倍率", 0.2, 3.0, 0.05, 1.0, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-spfc" class="btn btn-amber">执行 SPFC 通量定标</button>
+      </div>
+      <div style="margin-top:6px;padding:6px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">
+        <div id="spfc-metrics" class="mono muted" style="font-size:11px;margin-bottom:4px;">运行 SPFC 查看星表测光回归曲线</div>
+        <canvas id="spfc-scatter-canvas" width="260" height="145" style="width:100%;height:145px;display:block;"></canvas>
+      </div>`;
+    bindSliderReadout("spfc-bg", (v) => v.toFixed(2));
+    bindSliderReadout("spfc-scale", (v) => v.toFixed(2));
+
+    const drawSpfcChart = (info) => {
+      const cvs = document.getElementById("spfc-scatter-canvas");
+      const metaEl = document.getElementById("spfc-metrics");
+      if (!cvs || !info) return;
+      const ctx = cvs.getContext("2d");
+      const cw = cvs.width;
+      const ch = cvs.height;
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.fillStyle = "#0b0f16";
+      ctx.fillRect(0, 0, cw, ch);
+      const pts = info.scatter_points || [];
+      if (metaEl) {
+        metaEl.textContent = `${info.calibration_mode} · ${info.stars_used}星 · R²=[${(info.r2_per_channel || []).join(",")}] · ZP=${info.zero_point_mag}m`;
+      }
+      if (!pts.length) return;
+      const lx = pts.map((p) => Math.log10(Math.max(p.f_cat, 1e-4)));
+      const ly = pts.map((p) => Math.log10(Math.max(p.f_meas, 1e-4)));
+      const minX = Math.min(...lx) - 0.15;
+      const maxX = Math.max(...lx) + 0.15;
+      const minY = Math.min(...ly) - 0.15;
+      const maxY = Math.max(...ly) + 0.15;
+      const sx = (v) => 16 + ((v - minX) / Math.max(maxX - minX, 0.1)) * (cw - 26);
+      const sy = (v) => ch - 14 - ((v - minY) / Math.max(maxY - minY, 0.1)) * (ch - 24);
+      ctx.strokeStyle = "rgba(180,190,210,0.3)";
+      ctx.beginPath();
+      ctx.moveTo(16, ch - 14);
+      ctx.lineTo(cw - 10, 10);
+      ctx.stroke();
+      const chCol = { R: "#f07178", G: "#80cbc4", B: "#82aaff", L: "#f7d494" };
+      for (let i = 0; i < pts.length; i++) {
+        ctx.fillStyle = chCol[pts[i].channel] || "#f7d494";
+        ctx.beginPath();
+        ctx.arc(sx(lx[i]), sy(ly[i]), 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    };
+
+    document.getElementById("btn-run-spfc").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开一张图像", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.runSpfc({
+          doc_id: doc.id,
+          white_ref: document.getElementById("spfc-white").value,
+          sensor_profile: document.getElementById("spfc-sensor").value,
+          bg_upper_limit: parseFloat(document.getElementById("spfc-bg").value),
+          target_flux_scale: parseFloat(document.getElementById("spfc-scale").value),
+        });
+        store.upsertDocument(res.document);
+        drawSpfcChart(res.spfc);
+        await refreshWorkspace(false);
+        showToast(`SPFC 定标完成 (${res.spfc.calibration_mode} · R²=${res.spfc.r2_per_channel[0]})`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
     });
     return;
   }

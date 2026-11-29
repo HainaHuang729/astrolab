@@ -18,9 +18,15 @@ from backend.engine.ai_onnx import AI_MODEL_PROFILES, run_ai_task
 from backend.engine.astrometry import invalidate_quad_cache, solve_astrometry
 from backend.engine.benchmark import run_calibration_benchmark
 from backend.engine.catalog_db import get_catalog_db_stats, import_custom_csv, query_stars_cone
+from backend.engine.color import spfc_calibrate
 from backend.engine.diagnostics import aberration_inspector, render_tilt_heatmap_png, smart_advisor_diagnose
 from backend.engine.io_handler import export_image_bytes, load_image_bytes
 from backend.engine.macos_native import build_macos_app
+from backend.engine.mgc import (
+    SURVEY_PRESETS,
+    fetch_hips_reference_survey,
+    multiscale_gradient_correction,
+)
 from backend.engine.mosaic import stitch_mosaic
 from backend.engine.pipeline import AUTO_PRESETS, execute_recipe
 from backend.engine.preprocess import (
@@ -508,6 +514,52 @@ def cmd_build_app(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_spfc(args: argparse.Namespace) -> int:
+    data, hdr = _load_file(Path(args.file))
+    out, info = spfc_calibrate(
+        data,
+        header=hdr,
+        white_ref=args.white_ref,
+        sensor_profile=args.sensor,
+        target_flux_scale=args.scale,
+    )
+    hdr_out = dict(hdr)
+    hdr_out.update(info.get("header_updates", {}))
+    saved = _save_file(out, hdr_out, Path(args.output), fmt=args.format)
+    print(
+        f"SPFC 光谱通量定标 ({info['calibration_mode']} · stars={info['stars_used']} · "
+        f"R2={info['r2_per_channel']} · gains={info['gains']}) -> {saved}"
+    )
+    return 0
+
+
+def cmd_mgc(args: argparse.Namespace) -> int:
+    tgt, tgt_hdr = _load_file(Path(args.file))
+    if args.ref:
+        ref, ref_hdr = _load_file(Path(args.ref))
+        ref_src = args.ref
+    else:
+        ref, ref_hdr = fetch_hips_reference_survey(
+            tgt_hdr, tgt.shape[1], tgt.shape[0], survey=args.survey
+        )
+        ref_src = args.survey
+    out, _, info = multiscale_gradient_correction(
+        tgt,
+        ref,
+        target_header=tgt_hdr,
+        ref_header=ref_hdr,
+        gradient_scale=args.scale,
+        structure_separation=args.sep,
+        amount=args.amount,
+    )
+    saved = _save_file(out, tgt_hdr, Path(args.output), fmt=args.format)
+    print(
+        f"MGC 参考去光害 (ref={ref_src} · scales={info['scale_factors']} · "
+        f"grad_drop={info['gradient_reduction_pct']}%) -> {saved}"
+    )
+    return 0
+
+
 def cmd_align(args: argparse.Namespace) -> int:
     tgt, _ = _load_file(Path(args.target))
     ref, ref_hdr = _load_file(Path(args.ref))
@@ -627,7 +679,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_run.set_defaults(func=cmd_run_op)
 
-    p_bm = sub.add_parser("benchmark", help="运行 30 项科学真值验证基准")
+    p_bm = sub.add_parser("benchmark", help="运行 34 项科学真值验证基准")
     p_bm.add_argument("-o", "--out", help="输出 JSON 报告路径")
     p_bm.set_defaults(func=cmd_benchmark)
 
@@ -746,6 +798,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_app.add_argument("--name", default="AstroLab")
     p_app.add_argument("--port", type=int, default=8766)
     p_app.set_defaults(func=cmd_build_app)
+
+    p_spfc = sub.add_parser("spfc", help="SPFC 光谱通量定标并写入 FITS SPFC 定标关键字")
+    p_spfc.add_argument("file")
+    p_spfc.add_argument("--white-ref", dest="white_ref", default="G2V")
+    p_spfc.add_argument("--sensor", default="generic_osc")
+    p_spfc.add_argument("--scale", type=float, default=1.0)
+    p_spfc.add_argument("-o", "--output", required=True)
+    p_spfc.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_spfc.set_defaults(func=cmd_spfc)
+
+    p_mgc = sub.add_parser("mgc", help="MultiscaleGradientCorrection 参考巡天/参考底图去光害")
+    p_mgc.add_argument("file")
+    p_mgc.add_argument("--ref", default=None, help="本地参考底图文件路径（不指定则自动从 HiPS 下载）")
+    p_mgc.add_argument("--survey", default="dss2_color", choices=list(SURVEY_PRESETS.keys()))
+    p_mgc.add_argument("--scale", type=float, default=0.35)
+    p_mgc.add_argument("--sep", type=float, default=0.65)
+    p_mgc.add_argument("--amount", type=float, default=1.0)
+    p_mgc.add_argument("-o", "--output", required=True)
+    p_mgc.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_mgc.set_defaults(func=cmd_mgc)
 
     return parser
 

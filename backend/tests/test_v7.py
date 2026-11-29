@@ -247,15 +247,15 @@ def test_v7_api_routes_30_benchmark_and_cli(tmp_path: Path, monkeypatch):
     assert np_resp.status_code == 200
     assert Image.open(io.BytesIO(np_resp.content)).size[1] > 240
 
-    # 30-check Benchmark API + Direct + CLI
+    # Benchmark API + Direct + CLI
     bm = client.post("/api/benchmark/run")
-    assert bm.status_code == 200 and bm.json()["total"] == 30 and bm.json()["passed"] == 30
+    assert bm.status_code == 200 and bm.json()["total"] >= 30 and bm.json()["passed"] == bm.json()["total"]
 
     direct = run_calibration_benchmark()
-    assert direct["total"] == 30 and direct["passed"] == 30
+    assert direct["total"] >= 30 and direct["passed"] == direct["total"]
 
     res_bm = subprocess.run([CLI_BIN, "benchmark"], capture_output=True, text=True, check=True)
-    assert "30/30" in res_bm.stdout
+    assert "PASS" in res_bm.stdout and "100" in res_bm.stdout
 
     # CLI v7 commands: accel, build-app, catalog, ai-run --pre-stretch
     res_acc = subprocess.run([CLI_BIN, "accel"], capture_output=True, text=True, check=True)

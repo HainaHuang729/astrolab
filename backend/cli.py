@@ -1,0 +1,626 @@
+"""AstroLab Batch CLI — inspect, stack (WBPP 2.x), auto-process, replay recipes, and convert astrophotography files."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import glob
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from backend.engine.advanced import comet_alignment, debanding_reduction, hdr_composition
+from backend.engine.ai_onnx import run_ai_task
+from backend.engine.astrometry import solve_astrometry
+from backend.engine.benchmark import run_calibration_benchmark
+from backend.engine.diagnostics import aberration_inspector, render_tilt_heatmap_png, smart_advisor_diagnose
+from backend.engine.io_handler import export_image_bytes, load_image_bytes
+from backend.engine.mosaic import stitch_mosaic
+from backend.engine.pipeline import AUTO_PRESETS, execute_recipe
+from backend.engine.preprocess import measure_subframe_quality, run_wbpp_pipeline
+from backend.engine.stf import compute_auto_stf
+from backend.registry import PROCESS_SPECS, get_process
+
+SUPPORTED_EXTS = {
+    ".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff",
+    ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".raf",
+}
+
+
+def _expand_inputs(items: list[str]) -> list[Path]:
+    """Expand files, directories, and glob patterns into sorted unique image paths."""
+    paths: list[Path] = []
+    seen: set[Path] = set()
+    for raw in items:
+        matched = glob.glob(raw, recursive=True)
+        candidates = [Path(m) for m in matched] if matched else [Path(raw)]
+        for p in candidates:
+            if p.is_dir():
+                for child in sorted(p.iterdir()):
+                    if child.is_file() and child.suffix.lower() in SUPPORTED_EXTS:
+                        rp = child.resolve()
+                        if rp not in seen:
+                            seen.add(rp)
+                            paths.append(child)
+            elif p.is_file():
+                rp = p.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    paths.append(p)
+    return paths
+
+
+def _load_file(path: Path) -> tuple[Any, dict[str, Any]]:
+    return load_image_bytes(path.name, path.read_bytes())
+
+
+def _save_file(
+    data: Any,
+    header: dict[str, Any],
+    out_path: Path,
+    fmt: str | None = None,
+    apply_stf: bool = False,
+    linked_stf: bool = True,
+) -> Path:
+    target_fmt = fmt or out_path.suffix.lstrip(".").lower() or "fits"
+    if target_fmt == "tif":
+        target_fmt = "tiff16"
+    stf_params = compute_auto_stf(data, linked=linked_stf) if apply_stf else None
+    raw, _, ext = export_image_bytes(
+        data,
+        header,
+        fmt=target_fmt,
+        stf_enabled=apply_stf,
+        stf_params=stf_params,
+    )
+    if out_path.suffix == "":
+        out_path = out_path.with_suffix(f".{ext}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(raw)
+    return out_path
+
+
+def cmd_info(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    data, header = _load_file(path)
+    q = measure_subframe_quality(data)
+    ch = 1 if data.ndim == 2 else data.shape[2]
+    print(f"文件: {path}")
+    print(f"尺寸: {data.shape[1]}x{data.shape[0]} · 通道: {ch} · float32 [0,1]")
+    print(
+        f"质量: 星点数={q['star_count']}  FWHM={q['median_fwhm']}px  "
+        f"拉线(Ecc)={q['median_eccentricity']}  噪声MAD={q['noise_mad']}  综合评分={q['quality_score']}"
+    )
+    if header:
+        print("FITS/元数据头:")
+        for k, v in list(header.items())[:20]:
+            print(f"  {k:12s} = {v}")
+    return 0
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    files = _expand_inputs(args.inputs)
+    if not files:
+        print("未找到匹配的图像文件。", file=sys.stderr)
+        return 1
+    rows: list[dict[str, Any]] = []
+    for f in files:
+        try:
+            data, _ = _load_file(f)
+            q = measure_subframe_quality(data)
+            rows.append({"file": f.name, "path": str(f), **q})
+        except Exception as exc:
+            print(f"跳过 {f.name}: {exc}", file=sys.stderr)
+
+    rows.sort(key=lambda r: -r["quality_score"])
+    print(f"{'文件名':32s} {'星点':>6s} {'FWHM':>7s} {'拉线':>7s} {'噪声MAD':>10s} {'评分':>9s}")
+    print("-" * 76)
+    for r in rows:
+        print(
+            f"{r['file'][:32]:32s} {r['star_count']:6d} {r['median_fwhm']:7.2f} "
+            f"{r['median_eccentricity']:7.2f} {r['noise_mad']:10.6f} {r['quality_score']:9.3f}"
+        )
+
+    if args.out:
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        if out_p.suffix.lower() == ".json":
+            out_p.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+        else:
+            with out_p.open("w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(rows[0].keys()) if rows else [])
+                writer.writeheader()
+                writer.writerows(rows)
+        print(f"已导出质量评估报告: {out_p}")
+    return 0
+
+
+def cmd_stack(args: argparse.Namespace) -> int:
+    light_paths = _expand_inputs(args.lights)
+    if not light_paths:
+        print("错误: 未找到亮场 (Light) 图像。", file=sys.stderr)
+        return 1
+
+    light_items = [(p.name, _load_file(p)[0]) for p in light_paths]
+    darks = [_load_file(p)[0] for p in _expand_inputs(args.darks)] if args.darks else None
+    flats = [_load_file(p)[0] for p in _expand_inputs(args.flats)] if args.flats else None
+    flat_darks = [_load_file(p)[0] for p in _expand_inputs(args.flat_darks)] if args.flat_darks else None
+    biases = [_load_file(p)[0] for p in _expand_inputs(args.biases)] if args.biases else None
+
+    pattern = None if args.debayer.upper() == "NONE" else args.debayer.upper()
+    master, diag = run_wbpp_pipeline(
+        light_items=light_items,
+        darks=darks,
+        flats=flats,
+        flat_darks=flat_darks,
+        biases=biases,
+        do_cosmetic=not args.no_cosmetic,
+        debayer_pattern=pattern,
+        do_align=not args.no_align,
+        distortion_correction=args.tps_distort,
+        dark_optimization=args.dark_opt,
+        pedestal=args.pedestal,
+        do_local_norm=args.local_norm,
+        drizzle_scale=args.drizzle,
+        use_quality_weights=not args.equal_weights,
+        max_fwhm=args.max_fwhm,
+        max_eccentricity=args.max_ecc,
+        integration_method=args.method,
+        sigma_low=args.sigma_low,
+        sigma_high=args.sigma_high,
+    )
+
+    print(f"{'帧文件':26s} {'角色':10s} {'星点':>5s} {'FWHM':>6s} {'拉线':>6s} {'权重':>7s} {'ΔX':>7s} {'ΔY':>7s} {'状态':8s}")
+    print("-" * 92)
+    for d in diag:
+        print(
+            f"{d['filename'][:26]:26s} {d['role']:10s} {d['stars']:5d} {d['fwhm']:6.2f} "
+            f"{d.get('eccentricity', 0):6.2f} {d.get('weight', 1):7.3f} "
+            f"{d['dx']:+7.2f} {d['dy']:+7.2f} {d['status']:8s}"
+        )
+
+    out_p = _save_file(
+        master,
+        {"OBJECT": "AstroLab CLI Master", "NFRAMES": str(len(light_items))},
+        Path(args.output),
+        fmt=args.format,
+    )
+    print(f"叠加完成，输出文件: {out_p}")
+    return 0
+
+
+def _batch_run_steps(
+    inputs: list[str],
+    output: str,
+    steps: list[dict[str, Any]],
+    fmt: str | None,
+) -> int:
+    files = _expand_inputs(inputs)
+    if not files:
+        print("未找到输入图像。", file=sys.stderr)
+        return 1
+    out_target = Path(output)
+    is_dir_mode = len(files) > 1 or out_target.is_dir() or output.endswith(("/", "\\")) or out_target.suffix == ""
+    if is_dir_mode:
+        out_target.mkdir(parents=True, exist_ok=True)
+
+    for f in files:
+        data, hdr = _load_file(f)
+        out_data, log = execute_recipe(data, steps)
+        total_ms = sum(item["elapsed_ms"] for item in log)
+        dest = (out_target / f.stem) if is_dir_mode else out_target
+        ext_fmt = fmt or (out_target.suffix.lstrip(".") if not is_dir_mode and out_target.suffix else "fits")
+        saved = _save_file(out_data, hdr, dest, fmt=ext_fmt)
+        print(f"[OK] {f.name} -> {saved} ({len(log)} 步, {total_ms:.0f} ms)")
+    return 0
+
+
+def cmd_auto(args: argparse.Namespace) -> int:
+    preset = AUTO_PRESETS.get(args.preset)
+    if preset is None:
+        print(f"未知预设: {args.preset}，可选: {', '.join(AUTO_PRESETS)}", file=sys.stderr)
+        return 1
+    return _batch_run_steps(args.inputs, args.output, preset["steps"], args.format)
+
+
+def cmd_process(args: argparse.Namespace) -> int:
+    recipe = json.loads(Path(args.recipe).read_text(encoding="utf-8"))
+    steps = recipe.get("steps") if isinstance(recipe, dict) else recipe
+    if not isinstance(steps, list) or not steps:
+        print("配方 JSON 中未找到有效的 steps 列表。", file=sys.stderr)
+        return 1
+    return _batch_run_steps(args.inputs, args.output, steps, args.format)
+
+
+def cmd_convert(args: argparse.Namespace) -> int:
+    files = _expand_inputs(args.inputs)
+    if not files:
+        print("未找到输入图像。", file=sys.stderr)
+        return 1
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for f in files:
+        data, hdr = _load_file(f)
+        saved = _save_file(
+            data,
+            hdr,
+            out_dir / f.stem,
+            fmt=args.to,
+            apply_stf=args.stf,
+            linked_stf=not args.unlink,
+        )
+        print(f"[CONVERT] {f.name} -> {saved}")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    root = Path(__file__).resolve().parent.parent
+    env = os.environ.copy()
+    env["ASTROLAB_PORT"] = str(args.port)
+    if args.no_browser:
+        cmd = [sys.executable, "-m", "uvicorn", "backend.main:app", "--host", "127.0.0.1", "--port", str(args.port)]
+        return subprocess.call(cmd, cwd=str(root), env=env)
+    return subprocess.call(["bash", str(root / "run.sh")], cwd=str(root), env=env)
+
+
+def cmd_list_ops(_: argparse.Namespace) -> int:
+    print(f"{'操作 ID':24s} {'阶段':10s} {'分类':22s} {'默认参数'}")
+    print("-" * 92)
+    for spec in PROCESS_SPECS:
+        defs = ", ".join(f"{p.name}={p.default}" for p in spec.params)
+        print(f"{spec.id:24s} {spec.stage:10s} {spec.category[:20]:22s} {defs}")
+    return 0
+
+
+def cmd_run_op(args: argparse.Namespace) -> int:
+    spec = get_process(args.op)
+    params: dict[str, Any] = {}
+    for kv in args.param or []:
+        if "=" not in kv:
+            print(f"参数格式错误 (应为 key=val): {kv}", file=sys.stderr)
+            return 1
+        k, v = kv.split("=", 1)
+        k = k.strip()
+        # Try JSON parse for lists/bools, else raw string coerced by registry
+        try:
+            params[k] = json.loads(v)
+        except Exception:
+            params[k] = v
+    step = {"op": spec.id, "label": spec.name, "params": params}
+    return _batch_run_steps(args.inputs, args.output, [step], args.format)
+
+
+def cmd_benchmark(args: argparse.Namespace) -> int:
+    report = run_calibration_benchmark()
+    print(f"AstroLab 科学算法校准基准 — 通过 {report['passed']}/{report['total']} ({report['score_pct']}%) · 耗时 {report['total_ms']} ms")
+    print("-" * 98)
+    print(f"{'检查项':34s} {'状态':6s} {'实测结果':34s} {'判定标准'}")
+    print("-" * 98)
+    for chk in report["checks"]:
+        flag = "PASS" if chk["passed"] else "FAIL"
+        print(f"{chk['name'][:32]:34s} {flag:6s} {chk['measured'][:32]:34s} {chk['threshold']}")
+    if args.out:
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"已写入基准报告: {out_p}")
+    return 0 if report["overall_pass"] else 1
+
+
+def cmd_solve(args: argparse.Namespace) -> int:
+    path = Path(args.file)
+    data, hdr = _load_file(path)
+    new_hdr, info = solve_astrometry(
+        data,
+        hdr,
+        object_hint=args.object,
+        ra_deg=args.ra,
+        dec_deg=args.dec,
+        focal_mm=args.focal_mm,
+        pixel_um=args.pixel_um,
+        pixel_scale_arcsec=args.scale,
+        rotation_deg=args.rotation,
+        blind=args.blind,
+        fit_sip=args.sip,
+    )
+    print(
+        f"WCS 解算成功 ({info.get('solver_engine', 'tan')}): 中心={info['ra_hms']} {info['dec_dms']} · "
+        f"像素尺度={info['pixel_scale_arcsec']}\"/px · 视场={info['fov_arcmin'][0]}×{info['fov_arcmin'][1]}′ · "
+        f"星点={info['detected_stars']} · 命中天体={info['catalog_objects_in_fov']}"
+    )
+    if args.output:
+        saved = _save_file(data, new_hdr, Path(args.output), fmt="fits")
+        print(f"已写入含 WCS 头的 FITS: {saved}")
+    return 0
+
+
+def cmd_mosaic(args: argparse.Namespace) -> int:
+    panel_paths = _expand_inputs(args.panels)
+    if len(panel_paths) < 2:
+        print("错误: 马赛克拼接至少需要 2 张重叠面板图像。", file=sys.stderr)
+        return 1
+    panels = [(p.name, _load_file(p)[0]) for p in panel_paths]
+    mosaic, info = stitch_mosaic(
+        panels,
+        feather_px=args.feather,
+        match_gradients=not args.no_match,
+        blend_mode=args.blend,
+    )
+    saved = _save_file(
+        mosaic,
+        {"OBJECT": "AstroLab Mosaic", "NPANELS": str(info["panels_placed"])},
+        Path(args.output),
+        fmt=args.format,
+    )
+    print(f"马赛克拼接完成: {info['width']}×{info['height']} ({info['panels_placed']} 面板) -> {saved}")
+    return 0
+
+
+def _parse_xy(raw: str | None) -> tuple[float, float] | None:
+    if not raw:
+        return None
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 2:
+        raise ValueError(f"坐标格式应为 x,y: {raw}")
+    return float(parts[0]), float(parts[1])
+
+
+def cmd_hdr(args: argparse.Namespace) -> int:
+    paths = _expand_inputs(args.files)
+    if len(paths) < 2:
+        print("错误: HDRComposition 至少需要 2 张不同曝光图像。", file=sys.stderr)
+        return 1
+    frames = [_load_file(p)[0] for p in paths]
+    out, info = hdr_composition(
+        frames,
+        binarizing_threshold=args.threshold,
+        mask_smoothness=args.smooth,
+    )
+    saved = _save_file(out, {"OBJECT": "AstroLab HDRComposite"}, Path(args.output), fmt=args.format)
+    print(f"HDRComposition 完成: 动态范围增益={info['dynamic_range_gain']}x -> {saved}")
+    return 0
+
+
+def cmd_comet(args: argparse.Namespace) -> int:
+    paths = _expand_inputs(args.files)
+    if len(paths) < 3:
+        print("错误: CometAlignment 至少需要 3 帧序列。", file=sys.stderr)
+        return 1
+    frames = [(p.name, _load_file(p)[0]) for p in paths]
+    res = comet_alignment(
+        frames,
+        start_xy=_parse_xy(args.start),
+        end_xy=_parse_xy(args.end),
+        star_subtract=not args.no_star_sub,
+    )
+    out_path = Path(args.output)
+    saved = _save_file(res["combined"], {"OBJECT": "AstroLab CometCombined"}, out_path, fmt=args.format)
+    if args.stars_out:
+        _save_file(res["stars_only"], {"OBJECT": "Comet StarsOnly"}, Path(args.stars_out), fmt=args.format)
+    if args.comet_out:
+        _save_file(res["comet_only"], {"OBJECT": "Comet Only"}, Path(args.comet_out), fmt=args.format)
+    print(f"CometAlignment 完成 ({res['n_frames']} 帧) -> {saved}")
+    return 0
+
+
+def cmd_deband(args: argparse.Namespace) -> int:
+    data, hdr = _load_file(Path(args.input))
+    out, info = debanding_reduction(
+        data,
+        amount=args.amount,
+        direction=args.direction,
+        sigma_protect=args.sigma_protect,
+        protect_highlights=not args.no_protect,
+    )
+    saved = _save_file(out, hdr, Path(args.output), fmt=args.format)
+    print(
+        f"DeBanding 完成 ({info['direction']}): 条纹 RMS {info['banding_rms_before']:.5f} → {info['banding_rms_after']:.5f} -> {saved}"
+    )
+    return 0
+
+
+def cmd_diagnose(args: argparse.Namespace) -> int:
+    data, hdr = _load_file(Path(args.file))
+    adv = smart_advisor_diagnose(data, hdr)
+    print(
+        f"光学诊断总分: {adv['overall_score']}/100 | FWHM={adv['metrics']['center_fwhm']}px | "
+        f"边角倾斜={adv['metrics']['corner_tilt_pct']}% | SNR={adv['metrics']['snr_db']} dB"
+    )
+    print(f"结论: {adv['metrics']['backfocus_diagnosis']}")
+    if args.aberration:
+        mosaic, _ = aberration_inspector(data)
+        saved_ab = _save_file(mosaic, hdr, Path(args.aberration), fmt="fits")
+        print(f"已导出 3×3 像场拼图: {saved_ab}")
+    if args.heatmap:
+        png_bytes, _ = render_tilt_heatmap_png(data)
+        Path(args.heatmap).write_bytes(png_bytes)
+        print(f"已导出 FWHM/Tilt 热力图: {args.heatmap}")
+    return 0
+
+
+def cmd_ai_run(args: argparse.Namespace) -> int:
+    data, hdr = _load_file(Path(args.file))
+    out, info = run_ai_task(
+        data,
+        task=args.task,
+        model_name=args.model,
+        tile_size=args.tile,
+        overlap=args.overlap,
+        blend_amount=args.blend,
+        prefer_coreml=not args.cpu,
+    )
+    saved = _save_file(out, hdr, Path(args.output), fmt=args.format)
+    print(f"AI 分块推理完成 ({info['engine']} · tiles={info['tiles_run']}) -> {saved}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="astrolab",
+        description="AstroLab macOS 天文摄影后期与批量校准 CLI 工具",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_info = sub.add_parser("info", help="查看单张图像元数据与星点质量")
+    p_info.add_argument("file")
+    p_info.set_defaults(func=cmd_info)
+
+    p_insp = sub.add_parser("inspect", help="批量评估文件夹/多张亮场质量 (FWHM / 拉线 / 噪声)")
+    p_insp.add_argument("inputs", nargs="+")
+    p_insp.add_argument("-o", "--out", help="输出 CSV 或 JSON 报告路径")
+    p_insp.set_defaults(func=cmd_inspect)
+
+    p_stack = sub.add_parser("stack", help="WBPP 2.x 批量校准、配准与叠加")
+    p_stack.add_argument("--lights", nargs="+", required=True)
+    p_stack.add_argument("--darks", nargs="*")
+    p_stack.add_argument("--flats", nargs="*")
+    p_stack.add_argument("--flat-darks", nargs="*", dest="flat_darks")
+    p_stack.add_argument("--biases", nargs="*")
+    p_stack.add_argument("--debayer", default="NONE", choices=["NONE", "RGGB", "BGGR", "GRBG", "GBRG"])
+    p_stack.add_argument(
+        "--method",
+        default="winsorized_sigma",
+        choices=["winsorized_sigma", "esd", "linear_fit", "sigma_clip", "fast", "median", "average"],
+    )
+    p_stack.add_argument("--sigma-low", type=float, default=2.8)
+    p_stack.add_argument("--sigma-high", type=float, default=2.8)
+    p_stack.add_argument("--tps-distort", action="store_true", dest="tps_distort", help="启用 2D TPS 非刚性镜头畸变配准")
+    p_stack.add_argument("--dark-opt", action="store_true", help="启用暗场自动热缩放优化")
+    p_stack.add_argument("--pedestal", type=float, default=0.0, help="输出防黑场截断 Pedestal")
+    p_stack.add_argument("--local-norm", action="store_true", help="启用局部梯度归一化 (LocalNormalization)")
+    p_stack.add_argument("--drizzle", type=int, default=1, choices=[1, 2], help="Drizzle 过采样倍率 (1 或 2)")
+    p_stack.add_argument("--max-fwhm", type=float, default=0.0, help="自动剔除 FWHM 超过阈值的帧")
+    p_stack.add_argument("--max-ecc", type=float, default=0.0, help="自动剔除拉线(Eccentricity)超过阈值的帧")
+    p_stack.add_argument("--equal-weights", action="store_true", help="关闭质量加权，使用等权叠加")
+    p_stack.add_argument("--no-cosmetic", action="store_true")
+    p_stack.add_argument("--no-align", action="store_true")
+    p_stack.add_argument("-o", "--output", default="Master_Light.fits")
+    p_stack.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_stack.set_defaults(func=cmd_stack)
+
+    p_auto = sub.add_parser("auto", help="一键智能批处理 (GC + SPCC/NBN + MLT + MAS)")
+    p_auto.add_argument("inputs", nargs="+")
+    p_auto.add_argument("--preset", default="broadband_nebula", choices=list(AUTO_PRESETS.keys()))
+    p_auto.add_argument("-o", "--output", required=True, help="输出文件或目录")
+    p_auto.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_auto.set_defaults(func=cmd_auto)
+
+    p_proc = sub.add_parser("process", help="使用 Web 导出的配方 JSON 批量处理图像")
+    p_proc.add_argument("inputs", nargs="+")
+    p_proc.add_argument("--recipe", required=True, help="配方 JSON 文件路径")
+    p_proc.add_argument("-o", "--output", required=True, help="输出文件或目录")
+    p_proc.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_proc.set_defaults(func=cmd_process)
+
+    p_conv = sub.add_parser("convert", help="批量格式转换 (支持可选自动 STF 拉伸)")
+    p_conv.add_argument("inputs", nargs="+")
+    p_conv.add_argument("--to", required=True, choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_conv.add_argument("-o", "--output", required=True, help="输出目录")
+    p_conv.add_argument("--stf", action="store_true", help="转换为 PNG/JPG 时应用 Auto-STF")
+    p_conv.add_argument("--unlink", action="store_true", help="使用非联动通道 STF")
+    p_conv.set_defaults(func=cmd_convert)
+
+    p_srv = sub.add_parser("serve", help="启动 AstroLab 本地 Web 工作台")
+    p_srv.add_argument("--port", type=int, default=8766)
+    p_srv.add_argument("--no-browser", action="store_true")
+    p_srv.set_defaults(func=cmd_serve)
+
+    p_lops = sub.add_parser("list-ops", help="列出所有标准化处理操作与参数默认值")
+    p_lops.set_defaults(func=cmd_list_ops)
+
+    p_run = sub.add_parser("run", help="对单张或整文件夹图像执行指定处理操作")
+    p_run.add_argument("op", help="操作 ID（可通过 list-ops 查看）")
+    p_run.add_argument("inputs", nargs="+")
+    p_run.add_argument("-p", "--param", action="append", help="覆盖参数 key=value（可多次指定）")
+    p_run.add_argument("-o", "--output", required=True, help="输出文件或目录")
+    p_run.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_run.set_defaults(func=cmd_run_op)
+
+    p_bm = sub.add_parser("benchmark", help="运行 22 项科学真值验证基准")
+    p_bm.add_argument("-o", "--out", help="输出 JSON 报告路径")
+    p_bm.set_defaults(func=cmd_benchmark)
+
+    p_solve = sub.add_parser("solve", help="天体测量 WCS 解算与四星盲解并写入 FITS WCS 头")
+    p_solve.add_argument("file")
+    p_solve.add_argument("--object", help="目标天体名（如 M42, M31, M45）")
+    p_solve.add_argument("--ra", type=float, help="中心赤经 (度)")
+    p_solve.add_argument("--dec", type=float, help="中心赤纬 (度)")
+    p_solve.add_argument("--focal-mm", type=float, dest="focal_mm", help="望远镜焦距 (mm)")
+    p_solve.add_argument("--pixel-um", type=float, dest="pixel_um", help="相机像元尺寸 (μm)")
+    p_solve.add_argument("--scale", type=float, help="像素尺度 (arcsec/px)")
+    p_solve.add_argument("--rotation", type=float, default=0.0, help="视场旋转角 (度)")
+    p_solve.add_argument("--blind", action="store_true", help="强制使用四星几何哈希无提示盲解星")
+    p_solve.add_argument("--sip", action="store_true", help="拟合并写入 TAN-SIP 2阶光学畸变多项式")
+    p_solve.add_argument("-o", "--output", help="输出带 WCS 头的 FITS 路径")
+    p_solve.set_defaults(func=cmd_solve)
+
+    p_mos = sub.add_parser("mosaic", help="多面板星野重叠配准与无缝马赛克拼接")
+    p_mos.add_argument("panels", nargs="+")
+    p_mos.add_argument("--feather", type=int, default=48, help="羽化融合宽度 (px)")
+    p_mos.add_argument("--blend", default="feather", choices=["feather", "poisson"], help="拼接融合算法")
+    p_mos.add_argument("--no-match", action="store_true", help="关闭重叠区亮度匹配")
+    p_mos.add_argument("-o", "--output", default="Mosaic_Stitched.fits")
+    p_mos.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_mos.set_defaults(func=cmd_mosaic)
+
+    p_hdr = sub.add_parser("hdr", help="HDRComposition 多曝光高动态范围线性融合")
+    p_hdr.add_argument("files", nargs="+")
+    p_hdr.add_argument("--threshold", type=float, default=0.80, help="二值化过曝替换阈值")
+    p_hdr.add_argument("--smooth", type=float, default=3.0, help="掩膜过渡羽化半径 (px)")
+    p_hdr.add_argument("-o", "--output", default="HDR_Composite.fits")
+    p_hdr.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_hdr.set_defaults(func=cmd_hdr)
+
+    p_cmt = sub.add_parser("comet", help="CometAlignment 移动彗星与静止背景星场分离叠加")
+    p_cmt.add_argument("files", nargs="+")
+    p_cmt.add_argument("--start", help="首帧彗核坐标 x,y（省略则自动跟踪）")
+    p_cmt.add_argument("--end", help="末帧彗核坐标 x,y")
+    p_cmt.add_argument("--no-star-sub", action="store_true", dest="no_star_sub")
+    p_cmt.add_argument("--stars-out", dest="stars_out")
+    p_cmt.add_argument("--comet-out", dest="comet_out")
+    p_cmt.add_argument("-o", "--output", default="Comet_Combined.fits")
+    p_cmt.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_cmt.set_defaults(func=cmd_comet)
+
+    p_deb = sub.add_parser("deband", help="CanonBandingReduction / CMOS 传感器条纹降噪")
+    p_deb.add_argument("input")
+    p_deb.add_argument("--direction", default="horizontal", choices=["horizontal", "vertical", "both"])
+    p_deb.add_argument("--amount", type=float, default=0.8)
+    p_deb.add_argument("--sigma-protect", type=float, default=1.5, dest="sigma_protect")
+    p_deb.add_argument("--no-protect", action="store_true", dest="no_protect")
+    p_deb.add_argument("-o", "--output", required=True)
+    p_deb.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_deb.set_defaults(func=cmd_deband)
+
+    p_diag = sub.add_parser("diagnose", help="光学像场 3×3 诊断、Tilt 热力图与智能处理建议")
+    p_diag.add_argument("file")
+    p_diag.add_argument("--aberration", help="导出 3×3 像场拼图 FITS 路径")
+    p_diag.add_argument("--heatmap", help="导出 FWHM/Tilt 等高线热力图 PNG 路径")
+    p_diag.set_defaults(func=cmd_diagnose)
+
+    p_ai = sub.add_parser("ai-run", help="本地 ONNX Runtime / CoreML 分块滑窗 AI 推理")
+    p_ai.add_argument("file")
+    p_ai.add_argument("--task", default="starless", choices=["starless", "denoise", "bg_extract", "custom"])
+    p_ai.add_argument("--model", default="builtin", help="builtin 或 .onnx 模型路径")
+    p_ai.add_argument("--tile", type=int, default=256)
+    p_ai.add_argument("--overlap", type=int, default=32)
+    p_ai.add_argument("--blend", type=float, default=1.0)
+    p_ai.add_argument("--cpu", action="store_true", help="仅使用 CPUExecutionProvider")
+    p_ai.add_argument("-o", "--output", required=True)
+    p_ai.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_ai.set_defaults(func=cmd_ai_run)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

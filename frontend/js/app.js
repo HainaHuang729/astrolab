@@ -1,0 +1,2870 @@
+/** Main AstroLab 2.0 application controller. */
+
+import { api } from "./api.js";
+import { initBlinkModal } from "./blink.js";
+import { CurvesEditor } from "./curves.js";
+import { renderHistogram } from "./histogram.js";
+import { initStackingModal } from "./stacking.js";
+import { showToast, store } from "./store.js";
+import { ViewportController } from "./viewport.js";
+
+const PROCESS_CATEGORIES = [
+  {
+    title: "背景与色彩 (线性)",
+    items: [
+      { id: "gc", name: "GC 多尺度去光害", tag: "1.9新" },
+      { id: "abe", name: "ABE 自动背景提取", tag: "多项式" },
+      { id: "dbe", name: "DBE 交互背景提取", tag: "TPS" },
+      { id: "linear_fit", name: "LinearFit 线性通道拟合", tag: "LF" },
+      { id: "spcc", name: "SPCC 光谱色彩校准", tag: "1.9新" },
+      { id: "bg_neutral", name: "背景中和", tag: "BN" },
+      { id: "color_calib", name: "传统色彩校准", tag: "CC" },
+      { id: "channel_match", name: "ChannelMatch 通道对齐", tag: "色散" },
+      { id: "correct_magenta_stars", name: "品红星点校正", tag: "去品红" },
+      { id: "nbn", name: "NBN 窄带标准化", tag: "SHO/HOO" },
+      { id: "scnr", name: "SCNR 去绿噪", tag: "去绿" },
+      { id: "color_saturation", name: "色彩饱和度 (ColorSat)", tag: "饱和" },
+      { id: "channels", name: "通道拆分 / LRGB 合成", tag: "合成" },
+    ],
+  },
+  {
+    title: "拉伸与动态范围",
+    items: [
+      { id: "mas", name: "MAS 多尺度自适应拉伸", tag: "1.9新" },
+      { id: "masked_stretch", name: "MaskedStretch 保护拉伸", tag: "防膨胀" },
+      { id: "histogram", name: "直方图变换 (MTF)", tag: "HT" },
+      { id: "curves", name: "曲线变换 (Curves)", tag: "样条" },
+      { id: "arcsinh", name: "Arcsinh 保色拉伸", tag: "星色" },
+      { id: "ghs", name: "广义双曲拉伸 (GHS)", tag: "非线性" },
+      { id: "exp_transform", name: "ExponentialTransform 暗晕", tag: "5.5新" },
+      { id: "hdrmt", name: "HDR 多尺度压缩", tag: "防过曝" },
+      { id: "dark_structure_enhance", name: "暗尘埃结构增强", tag: "DSE" },
+      { id: "lhe", name: "局部对比度增强", tag: "LHE" },
+    ],
+  },
+  {
+    title: "降噪、星云分离与锐化",
+    items: [
+      { id: "mlt", name: "MLT 多尺度小波降噪", tag: "小波" },
+      { id: "mmt", name: "MMT 多尺度中值降噪", tag: "无振铃" },
+      { id: "tgv_denoise", name: "TGV 保边降噪", tag: "TV保边" },
+      { id: "acdnr", name: "ACDNR 自适应降噪", tag: "保护遮罩" },
+      { id: "debanding", name: "Canon/CMOS 条纹去噪", tag: "5.5新" },
+      { id: "linear_defect", name: "LinearDefect 坏列修复", tag: "5.5新" },
+      { id: "cosmetic_correction", name: "坏点 / 热噪修复", tag: "Cosm" },
+      { id: "star_sep", name: "星点/星云分离与回填", tag: "32-bit" },
+      { id: "dynamic_psf_deconv", name: "DynamicPSF 自动反卷积", tag: "自动PSF" },
+      { id: "spatially_variant_deconv", name: "3×3 Moffat 空间反卷积", tag: "5.0新" },
+      { id: "deconv", name: "Richardson-Lucy 反卷积", tag: "锐化" },
+      { id: "unsharp_mask", name: "UnsharpMask 非锐化掩膜", tag: "USM" },
+      { id: "star_reduce", name: "星点缩星", tag: "缩星" },
+      { id: "morphological_transform", name: "形态学核变换", tag: "Morph" },
+    ],
+  },
+  {
+    title: "几何、像素数学与蒙版",
+    items: [
+      { id: "astrometry", name: "WCS 天体测量与星图标注", tag: "4.0新" },
+      { id: "debayer", name: "Bayer 拜耳解马赛克", tag: "CFA" },
+      { id: "geometry", name: "几何裁剪 / 旋转 / Binning", tag: "Crop" },
+      { id: "pixelmath", name: "PixelMath 公式编辑器", tag: "AST" },
+      { id: "mask", name: "蒙版生成与绑定", tag: "Mask" },
+      { id: "clone_stamp", name: "CloneStamp 32-bit 修补", tag: "4.0新" },
+    ],
+  },
+  {
+    title: "高阶多帧与专项 (5.5)",
+    items: [
+      { id: "hdr_comp", name: "HDRComposition 多曝光融合", tag: "5.5新" },
+      { id: "comet_align", name: "CometAlignment 彗星分离", tag: "5.5新" },
+      { id: "dynamic_align", name: "DynamicAlignment 控制点配准", tag: "5.5新" },
+    ],
+  },
+  {
+    title: "像场诊断与本地 AI (6.0)",
+    items: [
+      { id: "aberration", name: "光学像场诊断与智能顾问", tag: "6.0新" },
+      { id: "ai_onnx", name: "本地 ONNX / CoreML 推理", tag: "6.0新" },
+    ],
+  },
+];
+
+let viewport = null;
+let curvesEditor = null;
+let catalogMap = {};
+let astrometryCatalog = [];
+let editingStepState = null;
+let livePreviewTimer = null;
+
+function docSelectOptions(allowNone = false) {
+  const opts = allowNone ? [`<option value="">无</option>`] : [];
+  for (const d of store.documents) {
+    opts.push(`<option value="${d.id}">${d.name} (${d.width}×${d.height})</option>`);
+  }
+  return opts.join("");
+}
+
+function sliderField(id, label, min, max, step, value, fmt = (v) => v) {
+  return `
+    <div class="param-group">
+      <div class="param-header">
+        <label for="${id}">${label}</label>
+        <span id="${id}-val" class="mono muted">${fmt(value)}</span>
+      </div>
+      <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" />
+    </div>
+  `;
+}
+
+function tipBox(stage, text) {
+  return `<div class="tip-banner"><strong>${stage}</strong>：${text}</div>`;
+}
+
+function bindSliderReadout(id, fmt = (v) => v) {
+  const el = document.getElementById(id);
+  const valEl = document.getElementById(`${id}-val`);
+  if (!el || !valEl) return;
+  el.addEventListener("input", () => {
+    valEl.textContent = fmt(parseFloat(el.value));
+  });
+}
+
+async function refreshWorkspace(fitIfNewDoc = false) {
+  const active = store.getActiveDoc();
+  const emptyEl = document.getElementById("viewport-empty");
+  if (emptyEl) emptyEl.classList.toggle("hidden", Boolean(active));
+
+  renderDocuments();
+  renderHistory();
+  updateTopbarControls();
+  syncManualStfControls();
+
+  if (active) {
+    try {
+      store.histogramData = await api.getHistogram(active.id, 0.0, 1.0 / (store.histZoom || 1));
+    } catch (_) {
+      store.histogramData = null;
+    }
+    if (store.wcsOverlay) {
+      try {
+        store.wcsAnnotations = await api.getAnnotations(active.id, store.wcsLayers);
+      } catch (_) {
+        store.wcsAnnotations = null;
+      }
+    } else {
+      store.wcsAnnotations = null;
+    }
+    renderHistogram();
+    if (curvesEditor) curvesEditor.draw();
+    await viewport.loadPreview(fitIfNewDoc);
+  } else {
+    store.histogramData = null;
+    store.wcsAnnotations = null;
+    renderHistogram();
+    await viewport.loadPreview(false);
+  }
+}
+
+function syncManualStfControls() {
+  const doc = store.getActiveDoc();
+  const shEl = document.getElementById("stf-sl-shadows");
+  const mtEl = document.getElementById("stf-sl-midtones");
+  const hiEl = document.getElementById("stf-sl-highlights");
+  const shVal = document.getElementById("stf-sl-shadows-val");
+  const mtVal = document.getElementById("stf-sl-midtones-val");
+  const hiVal = document.getElementById("stf-sl-highlights-val");
+  if (!shEl || !mtEl || !hiEl) return;
+  const disabled = !doc;
+  shEl.disabled = disabled;
+  mtEl.disabled = disabled;
+  hiEl.disabled = disabled;
+  const resetBtn = document.getElementById("btn-stf-auto-reset");
+  if (resetBtn) resetBtn.disabled = disabled;
+  if (!doc || !doc.stf_params) return;
+  const sh = Number(doc.stf_params.shadows?.[0] ?? 0);
+  const mt = Number(doc.stf_params.midtones?.[0] ?? 0.5);
+  const hi = Number(doc.stf_params.highlights?.[0] ?? 1);
+  shEl.value = String(Math.max(0, Math.min(0.5, sh)));
+  mtEl.value = String(Math.max(0.002, Math.min(0.998, mt)));
+  hiEl.value = String(Math.max(0.5, Math.min(1.0, hi)));
+  if (shVal) shVal.textContent = sh.toFixed(3);
+  if (mtVal) mtVal.textContent = mt.toFixed(3);
+  if (hiVal) hiVal.textContent = hi.toFixed(3);
+}
+
+function updateTopbarControls() {
+  const doc = store.getActiveDoc();
+  const stfBtn = document.getElementById("btn-stf-toggle");
+  const linkBtn = document.getElementById("btn-stf-link");
+  const bakeBtn = document.getElementById("btn-stf-bake");
+  const splitBtn = document.getElementById("btn-split-toggle");
+  const maskBtn = document.getElementById("btn-mask-overlay");
+  const wcsBtn = document.getElementById("btn-wcs-overlay");
+  const undoBtn = document.getElementById("btn-undo");
+  const redoBtn = document.getElementById("btn-redo");
+  const exportBtn = document.getElementById("btn-export-modal");
+  const saveRecipeBtn = document.getElementById("btn-save-recipe");
+  const saveProjBtn = document.getElementById("btn-save-project");
+  const syncViewBtn = document.getElementById("btn-sync-view");
+
+  stfBtn.classList.toggle("active", Boolean(doc && doc.stf_enabled));
+  linkBtn.classList.toggle("active", Boolean(doc && doc.stf_linked));
+  splitBtn.classList.toggle("active", store.splitMode);
+  maskBtn.classList.toggle("active", Boolean(doc && doc.mask_show_overlay));
+  if (syncViewBtn) syncViewBtn.classList.toggle("active", Boolean(store.syncView));
+  if (wcsBtn) {
+    wcsBtn.classList.toggle("active", Boolean(doc && store.wcsOverlay));
+    wcsBtn.disabled = !doc;
+  }
+
+  stfBtn.disabled = !doc;
+  linkBtn.disabled = !doc;
+  bakeBtn.disabled = !doc || !doc.stf_enabled;
+  splitBtn.disabled = !doc || doc.history_index === 0;
+  maskBtn.disabled = !doc || !doc.mask_doc_id;
+  undoBtn.disabled = !doc || doc.history_index <= 0;
+  redoBtn.disabled = !doc || doc.history_index >= doc.history.length - 1;
+  exportBtn.disabled = !doc;
+  if (saveRecipeBtn) saveRecipeBtn.disabled = !doc || doc.history_index <= 0;
+  if (saveProjBtn) saveProjBtn.disabled = !doc;
+
+  const dbeBanner = document.getElementById("dbe-hint-banner");
+  if (dbeBanner) {
+    dbeBanner.classList.toggle("hidden", !(doc && store.activeProcessId === "dbe"));
+  }
+  const roiBanner = document.getElementById("roi-hint-banner");
+  if (roiBanner) {
+    roiBanner.classList.toggle("hidden", !(doc && store.roiMode));
+  }
+  const cloneBanner = document.getElementById("clone-hint-banner");
+  if (cloneBanner) {
+    cloneBanner.classList.toggle("hidden", !(doc && store.activeProcessId === "clone_stamp"));
+  }
+  const rulerBtn = document.getElementById("btn-ruler-mode");
+  if (rulerBtn) {
+    rulerBtn.classList.toggle("active", Boolean(doc && store.rulerMode));
+    rulerBtn.disabled = !doc;
+  }
+  const rulerBanner = document.getElementById("ruler-hint-banner");
+  if (rulerBanner) {
+    rulerBanner.classList.toggle("hidden", !(doc && store.rulerMode));
+  }
+  const gameBanner = document.getElementById("game-hint-banner");
+  if (gameBanner) {
+    gameBanner.classList.toggle("hidden", !(doc && store.activeProcessId === "mask" && store.gameMode));
+  }
+
+  document.querySelectorAll(".wf-pill").forEach((pill) => {
+    pill.classList.toggle("active", pill.dataset.wf === store.activeProcessId);
+  });
+}
+
+async function openQualityModal(docId) {
+  const modal = document.getElementById("quality-modal");
+  const titleEl = document.getElementById("quality-modal-title");
+  const bodyEl = document.getElementById("quality-modal-body");
+  modal.classList.remove("hidden");
+  bodyEl.innerHTML = `<div class="muted">正在分析星点与图像质量...</div>`;
+  try {
+    const res = await api.getDocumentQuality(docId);
+    const q = res.quality;
+    titleEl.textContent = `图像质量与元数据 — ${res.name}`;
+    const hdrRows = Object.entries(res.header || {})
+      .slice(0, 30)
+      .map(([k, v]) => `<tr><td class="mono">${k}</td><td class="mono">${v}</td></tr>`)
+      .join("");
+    bodyEl.innerHTML = `
+      <div class="quality-grid">
+        <div class="quality-stat"><div class="q-label">检测星点数</div><div class="q-val mono">${q.star_count}</div></div>
+        <div class="quality-stat"><div class="q-label">中位 FWHM (px)</div><div class="q-val mono">${q.median_fwhm}</div></div>
+        <div class="quality-stat"><div class="q-label">星点拉线 Eccentricity</div><div class="q-val mono">${q.median_eccentricity}</div></div>
+        <div class="quality-stat"><div class="q-label">背景噪声 MAD / σ</div><div class="q-val mono">${q.noise_mad} / ${q.sigma_lum ?? "—"}</div></div>
+        <div class="quality-stat"><div class="q-label">定量信噪比 SNR</div><div class="q-val mono">${q.snr_db ?? "—"} dB</div></div>
+        <div class="quality-stat"><div class="q-label">Moffat β / 边角像场斜率</div><div class="q-val mono">β=${q.moffat_beta ?? "—"} · ${q.corner_tilt_pct ?? 0}%</div></div>
+      </div>
+      <div class="section-header" style="border:1px solid var(--border-hair);border-radius:4px 4px 0 0;">
+        <span>FITS / 元数据头</span>
+        <span class="mono muted">${res.width}×${res.height} · ${res.channels === 1 ? "Mono" : "RGB"}</span>
+      </div>
+      <div class="table-wrap" style="max-height:220px;border:1px solid var(--border-hair);border-top:none;">
+        <table class="diag-table">
+          <tbody>${hdrRows || '<tr><td colspan="2" class="muted">无额外 FITS 头信息</td></tr>'}</tbody>
+        </table>
+      </div>
+    `;
+  } catch (err) {
+    bodyEl.innerHTML = `<div style="color:var(--accent-red)">读取失败: ${err.message}</div>`;
+  }
+}
+
+function renderDocuments() {
+  const list = document.getElementById("document-list");
+  const countEl = document.getElementById("doc-count");
+  countEl.textContent = String(store.documents.length);
+  if (!store.documents.length) {
+    list.innerHTML = `<div class="empty-hint">暂未打开图像</div>`;
+    return;
+  }
+  list.innerHTML = store.documents
+    .map(
+      (d) => `
+    <div class="doc-item ${d.id === store.activeDocId ? "active" : ""}" data-doc-id="${d.id}">
+      <div class="doc-meta">
+        <div class="doc-name" title="${d.name}">${d.name}</div>
+        <div class="doc-dims mono">${d.width}×${d.height} · ${d.channels === 1 ? "Mono" : "RGB"}${d.mask_doc_id ? " · [蒙版]" : ""}</div>
+      </div>
+      <div class="doc-actions">
+        <button class="icon-btn" data-action="info" data-id="${d.id}" title="质量检测与 FITS 信息">ⓘ</button>
+        <button class="icon-btn" data-action="dup" data-id="${d.id}" title="复制">⎘</button>
+        <button class="icon-btn" data-action="close" data-id="${d.id}" title="关闭">✕</button>
+      </div>
+    </div>`
+    )
+    .join("");
+
+  list.querySelectorAll(".doc-item").forEach((el) => {
+    el.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button");
+      if (btn) {
+        e.stopPropagation();
+        const id = btn.dataset.id;
+        if (btn.dataset.action === "info") {
+          openQualityModal(id);
+        } else if (btn.dataset.action === "dup") {
+          const res = await api.duplicateDocument(id);
+          store.upsertDocument(res.document);
+          store.activeDocId = res.document.id;
+          await refreshWorkspace(true);
+        } else if (btn.dataset.action === "close") {
+          await api.deleteDocument(id);
+          store.documents = store.documents.filter((d) => d.id !== id);
+          if (store.activeDocId === id) {
+            store.activeDocId = store.documents[0]?.id || null;
+          }
+          await refreshWorkspace(true);
+        }
+        return;
+      }
+      store.activeDocId = el.dataset.docId;
+      store.dbeSamples = [];
+      store.roi = null;
+      store.cloneSource = null;
+      store.cloneStrokes = [];
+      store.wcsAnnotations = null;
+      await refreshWorkspace(true);
+      renderInspector();
+    });
+  });
+}
+
+function openEditStepModal(doc, entry) {
+  const modal = document.getElementById("edit-step-modal");
+  const titleEl = document.getElementById("edit-step-title");
+  const bodyEl = document.getElementById("edit-step-body");
+  if (!modal || !titleEl || !bodyEl) return;
+
+  editingStepState = { docId: doc.id, index: entry.index, op: entry.op, params: entry.params || {} };
+  titleEl.textContent = `编辑步骤 #${entry.index} — ${entry.label}`;
+
+  const spec = catalogMap[entry.op];
+  const params = entry.params || {};
+  const editableEntries = Object.entries(params).filter(
+    ([, v]) => typeof v === "number" || typeof v === "boolean" || typeof v === "string"
+  );
+
+  if (spec && Array.isArray(spec.params)) {
+    bodyEl.innerHTML = spec.params
+      .map((p) => {
+        const fid = `edit-step-${p.name}`;
+        const cur = params[p.name] !== undefined ? params[p.name] : p.default;
+        if (p.type === "float" || p.type === "int") {
+          const fmt = p.type === "int" ? (v) => String(Math.round(v)) : (v) => Number(v).toFixed(p.step && p.step < 0.01 ? 3 : 2);
+          return sliderField(fid, p.label, p.min ?? 0, p.max ?? 1, p.step ?? 0.05, cur, fmt);
+        }
+        if (p.type === "bool") {
+          return `<div class="checkbox-row"><label><input id="${fid}" type="checkbox" ${cur ? "checked" : ""} /> ${p.label}</label></div>`;
+        }
+        if (p.type === "select") {
+          const opts = (p.options || [])
+            .map((o) => `<option value="${o.value}" ${String(o.value) === String(cur) ? "selected" : ""}>${o.label}</option>`)
+            .join("");
+          return `<div class="param-row"><label>${p.label}</label><select id="${fid}">${opts}</select></div>`;
+        }
+        return "";
+      })
+      .join("");
+    editingStepState.spec = spec;
+    for (const p of spec.params) {
+      if (p.type === "float" || p.type === "int") {
+        const fmt = p.type === "int" ? (v) => String(Math.round(v)) : (v) => Number(v).toFixed(p.step && p.step < 0.01 ? 3 : 2);
+        bindSliderReadout(`edit-step-${p.name}`, fmt);
+      }
+    }
+  } else if (editableEntries.length > 0) {
+    editingStepState.spec = null;
+    bodyEl.innerHTML = editableEntries
+      .map(([k, v]) => {
+        const fid = `edit-raw-${k}`;
+        if (typeof v === "boolean") {
+          return `<div class="checkbox-row"><label><input id="${fid}" type="checkbox" ${v ? "checked" : ""} /> ${k}</label></div>`;
+        }
+        if (typeof v === "number") {
+          const step = Number.isInteger(v) ? "1" : "0.05";
+          return `<div class="param-row"><label>${k}</label><input id="${fid}" type="number" step="${step}" value="${v}" /></div>`;
+        }
+        return `<div class="param-row"><label>${k}</label><input id="${fid}" type="text" value="${String(v)}" /></div>`;
+      })
+      .join("");
+  } else {
+    editingStepState.spec = null;
+    bodyEl.innerHTML = `<div class="muted">该步骤暂无可直接编辑的标量参数</div>`;
+  }
+  modal.classList.remove("hidden");
+}
+
+function renderHistory() {
+  const list = document.getElementById("history-list");
+  const countEl = document.getElementById("history-count");
+  const doc = store.getActiveDoc();
+  if (!doc) {
+    countEl.textContent = "0";
+    list.innerHTML = `<div class="empty-hint">无历史步骤</div>`;
+    return;
+  }
+  countEl.textContent = String(doc.history.length);
+  list.innerHTML = doc.history
+    .map((h) => {
+      const cls = [
+        h.index === doc.history_index ? "active" : h.index > doc.history_index ? "future" : "",
+        h.enabled === false ? "muted-step" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const canEdit =
+        h.index > 0 &&
+        h.params &&
+        Object.values(h.params).some(
+          (v) => typeof v === "number" || typeof v === "boolean" || typeof v === "string"
+        );
+      const actionsHtml =
+        h.index > 0
+          ? `<div class="hist-actions">
+              <button class="icon-btn" data-hact="toggle" data-idx="${h.index}" title="${h.enabled === false ? "启用此步" : "暂时跳过此步"}">${h.enabled === false ? "○" : "👁"}</button>
+              ${canEdit ? `<button class="icon-btn" data-hact="edit" data-idx="${h.index}" title="修改参数并重算下游">✎</button>` : ""}
+              <button class="icon-btn" data-hact="delete" data-idx="${h.index}" title="删除此步并重算下游">×</button>
+            </div>`
+          : `<span class="mono muted">#0</span>`;
+      return `<div class="hist-item ${cls}" data-idx="${h.index}">
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${h.label}</span>
+        ${actionsHtml}
+      </div>`;
+    })
+    .join("");
+
+  list.querySelectorAll(".hist-item").forEach((el) => {
+    el.addEventListener("click", async (e) => {
+      const actBtn = e.target.closest("button[data-hact]");
+      if (actBtn) {
+        e.stopPropagation();
+        const idx = parseInt(actBtn.dataset.idx, 10);
+        const hact = actBtn.dataset.hact;
+        try {
+          if (hact === "toggle") {
+            const res = await api.toggleHistoryStep(doc.id, idx);
+            store.upsertDocument(res.document);
+            await refreshWorkspace(false);
+            showToast(`步骤 #${idx} 已重算管线`);
+          } else if (hact === "delete") {
+            const res = await api.deleteHistoryStep(doc.id, idx);
+            store.upsertDocument(res.document);
+            await refreshWorkspace(false);
+            showToast(`已删除步骤 #${idx} 并重算下游`);
+          } else if (hact === "edit") {
+            const entry = doc.history.find((item) => item.index === idx);
+            if (entry) openEditStepModal(doc, entry);
+          }
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+        return;
+      }
+      const idx = parseInt(el.dataset.idx, 10);
+      const res = await api.jumpHistory(doc.id, idx);
+      store.upsertDocument(res.document);
+      await refreshWorkspace(false);
+    });
+  });
+}
+
+function renderProcessExplorer() {
+  const container = document.getElementById("process-explorer");
+  container.innerHTML = PROCESS_CATEGORIES.map(
+    (cat) => `
+    <div class="process-cat">
+      <div class="process-cat-title">${cat.title}</div>
+      ${cat.items
+        .map(
+          (item) => `
+        <button class="process-btn ${store.activeProcessId === item.id ? "active" : ""}" data-proc="${item.id}">
+          <span>${item.name}</span>
+          <span class="process-tag mono">${item.tag}</span>
+        </button>`
+        )
+        .join("")}
+    </div>`
+  ).join("");
+
+  container.querySelectorAll(".process-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      store.activeProcessId = btn.dataset.proc;
+      store.roiMode = false;
+      viewport.clearLivePreview();
+      renderProcessExplorer();
+      renderInspector();
+      updateTopbarControls();
+      viewport.draw();
+    });
+  });
+}
+
+async function execProcess(btnEl, endpoint, payload, postCb) {
+  const doc = store.getActiveDoc();
+  if (!doc && !endpoint.startsWith("channel-combine") && !endpoint.startsWith("star-recombine")) {
+    showToast("请先打开或加载一张图像", "warn");
+    return;
+  }
+  if (btnEl) btnEl.disabled = true;
+  const status = document.getElementById("status-message");
+  if (status) status.textContent = "正在计算处理...";
+  try {
+    const res = await api.runProcess(endpoint, payload);
+    if (res.document) {
+      store.upsertDocument(res.document);
+      store.activeDocId = res.document.id;
+    }
+    if (res.created_documents) {
+      for (const cd of res.created_documents) store.upsertDocument(cd);
+    }
+    if (res.mask_document) store.upsertDocument(res.mask_document);
+    if (res.target_document) store.upsertDocument(res.target_document);
+    if (postCb) postCb(res);
+    await refreshWorkspace(Boolean(res.created_new));
+    renderInspector();
+    if (status) status.textContent = "处理完成 — 按住空格键可对比处理前后";
+  } catch (err) {
+    showToast(err.message, "error");
+    if (status) status.textContent = `错误: ${err.message}`;
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+function roiSelectorBlock() {
+  const txt = store.roi
+    ? `x=${store.roi.x}, y=${store.roi.y}, ${store.roi.w}×${store.roi.h}`
+    : "自动检测暗空背景";
+  return `
+    <div class="param-row">
+      <label>背景参考选区 (ROI): <span id="roi-readout" class="mono muted">${txt}</span></label>
+      <div class="action-bar">
+        <button id="btn-pick-roi" class="btn btn-cyan">${store.roiMode ? "请在画布拖拽..." : "框选背景区域"}</button>
+        <button id="btn-clear-roi" class="btn btn-subtle">清除选区</button>
+      </div>
+    </div>
+  `;
+}
+
+function bindRoiButtons() {
+  document.getElementById("btn-pick-roi")?.addEventListener("click", () => {
+    if (!store.getActiveDoc()) return showToast("请先打开图像", "warn");
+    store.roiMode = !store.roiMode;
+    updateTopbarControls();
+    renderInspector();
+  });
+  document.getElementById("btn-clear-roi")?.addEventListener("click", () => {
+    store.roi = null;
+    store.roiMode = false;
+    updateTopbarControls();
+    renderInspector();
+    viewport.draw();
+  });
+}
+
+function renderInspector() {
+  const titleEl = document.getElementById("inspector-title");
+  const body = document.getElementById("inspector-body");
+  const pid = store.activeProcessId;
+  const doc = store.getActiveDoc();
+  curvesEditor = null;
+
+  const titles = {
+    gc: "GC 多尺度自动去光害",
+    abe: "ABE 自动背景提取",
+    dbe: "DBE 交互背景提取",
+    spcc: "SPCC 光谱色彩校准",
+    bg_neutral: "背景中和 (BackgroundNeutralization)",
+    color_calib: "传统色彩校准 (ColorCalibration)",
+    nbn: "NBN 窄带标准化 (SHO / HOO / Foraxx)",
+    scnr: "SCNR 去绿噪",
+    channels: "通道拆分与 LRGB / SHO 合成",
+    mas: "MAS 多尺度自适应拉伸",
+    histogram: "直方图变换 (HistogramTransformation)",
+    curves: "曲线变换 (CurvesTransformation)",
+    arcsinh: "Arcsinh 保色拉伸",
+    ghs: "广义双曲拉伸 (GHS)",
+    hdrmt: "HDR 多尺度压缩 (HDRMT)",
+    lhe: "局部对比度增强 (LHE)",
+    pixelmath: "PixelMath 公式编辑器",
+    mask: "蒙版生成与绑定",
+    astrometry: "WCS 天体测量与星图标注",
+    clone_stamp: "CloneStamp 32-bit 仿制图章",
+    mlt: "MLT 多尺度小波降噪",
+    star_sep: "星点/星云分离与 Screen 回填",
+    deconv: "Richardson-Lucy 反卷积",
+    star_reduce: "星点缩星 (StarReduction)",
+  };
+  titleEl.textContent = titles[pid] || "处理参数面板";
+
+  if (pid === "gc") {
+    body.innerHTML = `
+      ${tipBox("线性第②步", "无需手动选点，自动识别星点与星云结构并剥离城市光害梯度。")}
+      ${sliderField("gc-scale", "梯度空间尺度 (Scale)", 1.0, 8.0, 0.5, 4.0, (v) => v.toFixed(1))}
+      ${sliderField("gc-smooth", "TPS 平滑度", 0.1, 2.5, 0.1, 0.6, (v) => v.toFixed(1))}
+      ${sliderField("gc-prot", "星云/星点结构保护", 0.2, 1.4, 0.1, 0.8, (v) => v.toFixed(1))}
+      <div class="param-row">
+        <label>校正方式</label>
+        <select id="gc-corr">
+          <option value="subtract">减去光害梯度 (最常用)</option>
+          <option value="divide">除以暗角梯度</option>
+        </select>
+      </div>
+      <div class="checkbox-row">
+        <label><input id="gc-bg-doc" type="checkbox" /> 输出提取的背景梯度图</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-gc" class="btn btn-amber">应用 GC 去光害</button>
+      </div>`;
+    bindSliderReadout("gc-scale", (v) => v.toFixed(1));
+    bindSliderReadout("gc-smooth", (v) => v.toFixed(1));
+    bindSliderReadout("gc-prot", (v) => v.toFixed(1));
+    document.getElementById("btn-run-gc").addEventListener("click", (e) => {
+      execProcess(e.target, "gradient-correction", {
+        doc_id: doc?.id,
+        scale: parseFloat(document.getElementById("gc-scale").value),
+        smoothness: parseFloat(document.getElementById("gc-smooth").value),
+        structure_protection: parseFloat(document.getElementById("gc-prot").value),
+        correction: document.getElementById("gc-corr").value,
+        create_bg_model: document.getElementById("gc-bg-doc").checked,
+      });
+    });
+    return;
+  }
+
+  if (pid === "spcc") {
+    body.innerHTML = `
+      ${tipBox("线性第③步", "检测视场内未饱和恒星孔径光度并中和天光，还原真实的星色与星云色彩。")}
+      <div class="param-row">
+        <label>白点光谱基准 (White Reference)</label>
+        <select id="spcc-wr">
+          <option value="G2V" selected>G2V 太阳型恒星 (通用默认)</option>
+          <option value="spiral_galaxy">平均旋涡星系光谱</option>
+          <option value="photon_flux">Photon Flux 均衡</option>
+        </select>
+      </div>
+      <div class="param-row">
+        <label>传感器/滤镜曲线</label>
+        <select id="spcc-sp">
+          <option value="generic_osc" selected>通用彩色天文相机 (OSC)</option>
+          <option value="sony_imx571">Sony IMX571 / IMX533 / IMX585</option>
+          <option value="dslr_uvir">普通数码单反 + UV/IR Cut</option>
+          <option value="broadband_lrgb">单色 LRGB 宽带滤镜</option>
+        </select>
+      </div>
+      ${roiSelectorBlock()}
+      ${sliderField("spcc-upper", "背景暗空亮度上限", 0.05, 0.6, 0.02, 0.25, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-spcc" class="btn btn-amber">执行 SPCC 色彩校准</button>
+      </div>`;
+    bindSliderReadout("spcc-upper", (v) => v.toFixed(2));
+    bindRoiButtons();
+    document.getElementById("btn-run-spcc").addEventListener("click", (e) => {
+      execProcess(
+        e.target,
+        "spcc",
+        {
+          doc_id: doc?.id,
+          white_ref: document.getElementById("spcc-wr").value,
+          sensor_profile: document.getElementById("spcc-sp").value,
+          bg_roi: store.roi,
+          bg_upper_limit: parseFloat(document.getElementById("spcc-upper").value),
+        },
+        (res) => {
+          if (res.calibration) {
+            const c = res.calibration;
+            showToast(`SPCC 完成: 参考 ${c.stars_used} 颗星, RGB 增益 [${c.gains.join(", ")}]`);
+          }
+        }
+      );
+    });
+    return;
+  }
+
+  if (pid === "nbn") {
+    body.innerHTML = `
+      ${tipBox("窄带专用", "自动均衡偏弱的 OIII/SII 与强 Ha 信号，一键呈现哈勃 SHO / HOO / Foraxx 动态色板。")}
+      <div class="param-row">
+        <label>色板模式 (假设输入 R/G/B 已对应 SII/Ha/OIII 或 Ha/OIII/OIII)</label>
+        <select id="nbn-pal">
+          <option value="SHO" selected>SHO (经典哈勃金蓝色板)</option>
+          <option value="HOO">HOO (双窄带自然红青)</option>
+          <option value="HSO">HSO (Ha-SII-OIII)</option>
+          <option value="Foraxx">Foraxx (动态非线性色板)</option>
+        </select>
+      </div>
+      ${sliderField("nbn-oiii", "OIII 通道增益", 0.4, 3.0, 0.05, 1.4, (v) => v.toFixed(2))}
+      ${sliderField("nbn-sii", "SII 通道增益", 0.4, 3.0, 0.05, 1.2, (v) => v.toFixed(2))}
+      ${sliderField("nbn-ha", "Ha 通道增益", 0.4, 2.5, 0.05, 1.0, (v) => v.toFixed(2))}
+      ${sliderField("nbn-scnr", "绿噪抑制 (SCNR)", 0.0, 1.0, 0.05, 0.75, (v) => v.toFixed(2))}
+      ${sliderField("nbn-hp", "高光防过曝压缩", 0.0, 1.0, 0.05, 0.6, (v) => v.toFixed(2))}
+      <div class="param-row">
+        <label>亮度注入</label>
+        <select id="nbn-lum">
+          <option value="off">关闭</option>
+          <option value="Ha">以 Ha 作为细节亮度层</option>
+        </select>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-nbn" class="btn btn-amber">应用 NBN 窄带标准化</button>
+      </div>`;
+    ["nbn-oiii", "nbn-sii", "nbn-ha", "nbn-scnr", "nbn-hp"].forEach((id) =>
+      bindSliderReadout(id, (v) => v.toFixed(2))
+    );
+    document.getElementById("btn-run-nbn").addEventListener("click", (e) => {
+      execProcess(e.target, "nbn", {
+        doc_id: doc?.id,
+        palette: document.getElementById("nbn-pal").value,
+        oiii_boost: parseFloat(document.getElementById("nbn-oiii").value),
+        sii_boost: parseFloat(document.getElementById("nbn-sii").value),
+        ha_boost: parseFloat(document.getElementById("nbn-ha").value),
+        scnr_amount: parseFloat(document.getElementById("nbn-scnr").value),
+        highlight_protect: parseFloat(document.getElementById("nbn-hp").value),
+        lightness_mode: document.getElementById("nbn-lum").value,
+      });
+    });
+    return;
+  }
+
+  if (pid === "mas") {
+    body.innerHTML = `
+      ${tipBox("非线性第⑤步", "PixInsight 1.9.4+ 自适应多尺度拉伸：自动计算背景电平，提亮暗弱星云同时保护高亮核心与星色。")}
+      ${sliderField("mas-bg", "目标背景亮度", 0.08, 0.35, 0.01, 0.20, (v) => v.toFixed(2))}
+      ${sliderField("mas-agg", "拉伸强度 (Aggressiveness)", 0.1, 1.0, 0.05, 0.65, (v) => v.toFixed(2))}
+      ${sliderField("mas-hp", "多尺度高光保护", 0.0, 1.0, 0.05, 0.75, (v) => v.toFixed(2))}
+      ${sliderField("mas-cp", "星点保色比例", 0.0, 1.0, 0.05, 0.80, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-mas" class="btn btn-amber">应用 MAS 自适应拉伸</button>
+      </div>`;
+    ["mas-bg", "mas-agg", "mas-hp", "mas-cp"].forEach((id) =>
+      bindSliderReadout(id, (v) => v.toFixed(2))
+    );
+    document.getElementById("btn-run-mas").addEventListener("click", (e) => {
+      execProcess(e.target, "mas", {
+        doc_id: doc?.id,
+        target_bg: parseFloat(document.getElementById("mas-bg").value),
+        aggressiveness: parseFloat(document.getElementById("mas-agg").value),
+        highlight_protect: parseFloat(document.getElementById("mas-hp").value),
+        color_preserve: parseFloat(document.getElementById("mas-cp").value),
+      });
+    });
+    return;
+  }
+
+  if (pid === "star_sep") {
+    body.innerHTML = `
+      ${tipBox("星云分离工作流", "无损分离 Starless 星云层与 Stars 星点层，独立拉伸/锐化星云后再以 Screen 模式回填星点。")}
+      ${sliderField("sep-sens", "星点检测灵敏度 (σ, 越低抓越暗星)", 1.8, 7.0, 0.2, 3.5, (v) => v.toFixed(1))}
+      ${sliderField("sep-rad", "星芒晕斑扩展半径 (px)", 1, 7, 1, 3)}
+      <div class="action-bar">
+        <button id="btn-run-sep" class="btn btn-amber">分离 Starless + Stars</button>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
+      <div class="param-row"><label>Starless 无星图层</label><select id="rec-sl">${docSelectOptions()}</select></div>
+      <div class="param-row"><label>Stars 星点图层</label><select id="rec-st">${docSelectOptions()}</select></div>
+      ${sliderField("rec-str", "回填星点强度", 0.1, 1.5, 0.05, 1.0, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-rec" class="btn btn-cyan">Screen 混合回填</button>
+      </div>`;
+    bindSliderReadout("sep-sens", (v) => v.toFixed(1));
+    bindSliderReadout("sep-rad");
+    bindSliderReadout("rec-str", (v) => v.toFixed(2));
+    // Auto-select matching _Starless and _Stars documents if present
+    const slDoc = store.documents.find((d) => d.name.endsWith("_Starless"));
+    const stDoc = store.documents.find((d) => d.name.endsWith("_Stars"));
+    if (slDoc) document.getElementById("rec-sl").value = slDoc.id;
+    if (stDoc) document.getElementById("rec-st").value = stDoc.id;
+
+    document.getElementById("btn-run-sep").addEventListener("click", (e) => {
+      execProcess(
+        e.target,
+        "star-separate",
+        {
+          doc_id: doc?.id,
+          sensitivity: parseFloat(document.getElementById("sep-sens").value),
+          halo_radius: parseInt(document.getElementById("sep-rad").value, 10),
+        },
+        () => showToast("已生成 Starless 与 Stars 两个独立图层")
+      );
+    });
+    document.getElementById("btn-run-rec").addEventListener("click", (e) => {
+      const slId = document.getElementById("rec-sl").value;
+      const stId = document.getElementById("rec-st").value;
+      if (!slId || !stId) return showToast("请选择 Starless 与 Stars 图层", "warn");
+      execProcess(e.target, "star-recombine", {
+        starless_doc_id: slId,
+        stars_doc_id: stId,
+        star_strength: parseFloat(document.getElementById("rec-str").value),
+      });
+    });
+    return;
+  }
+
+  if (pid === "abe") {
+    body.innerHTML = `
+      ${tipBox("线性去梯度", "以低阶二维多项式拟合大尺度天光梯度。")}
+      ${sliderField("abe-deg", "多项式阶数", 1, 4, 1, 2)}
+      ${sliderField("abe-rad", "采样框半径 (px)", 4, 40, 2, 12)}
+      ${sliderField("abe-tol", "暗背景容差 (MAD σ)", 0.5, 4.0, 0.1, 1.5, (v) => v.toFixed(1))}
+      <div class="param-row">
+        <label>校正方式</label>
+        <select id="abe-corr">
+          <option value="subtract">减去梯度 (光害/天光)</option>
+          <option value="divide">除以梯度 (暗角平坦化)</option>
+        </select>
+      </div>
+      <div class="checkbox-row">
+        <label><input id="abe-bg-doc" type="checkbox" /> 输出拟合背景模型图</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-abe" class="btn btn-amber">应用 ABE</button>
+      </div>`;
+    bindSliderReadout("abe-deg");
+    bindSliderReadout("abe-rad");
+    bindSliderReadout("abe-tol", (v) => v.toFixed(1));
+    document.getElementById("btn-run-abe").addEventListener("click", (e) => {
+      execProcess(e.target, "abe", {
+        doc_id: doc?.id,
+        degree: parseInt(document.getElementById("abe-deg").value, 10),
+        box_radius: parseInt(document.getElementById("abe-rad").value, 10),
+        tolerance: parseFloat(document.getElementById("abe-tol").value),
+        correction: document.getElementById("abe-corr").value,
+        create_bg_model: document.getElementById("abe-bg-doc").checked,
+      });
+    });
+    return;
+  }
+
+  if (pid === "dbe") {
+    body.innerHTML = `
+      ${tipBox("交互去梯度", "在画布暗空区域点击放置采样点，避开星云与亮星后进行 TPS 曲面扣除。")}
+      <div class="param-row">
+        <span class="muted">当前采样点: <strong id="dbe-count" class="mono">${store.dbeSamples.length}</strong> 个（画布点击添加/移除）</span>
+      </div>
+      <div class="action-bar">
+        <button id="btn-dbe-auto" class="btn btn-cyan">智能自动采样</button>
+        <button id="btn-dbe-clear" class="btn btn-subtle">清空点位</button>
+      </div>
+      ${sliderField("dbe-rad", "采样半径 (px)", 4, 40, 2, store.dbeRadius)}
+      ${sliderField("dbe-smooth", "TPS 平滑因子", 0.0, 3.0, 0.1, 0.5, (v) => v.toFixed(1))}
+      <div class="param-row">
+        <label>插值模型</label>
+        <select id="dbe-method">
+          <option value="tps">Thin Plate Spline (薄板样条)</option>
+          <option value="poly">2D 多项式拟合</option>
+        </select>
+      </div>
+      <div class="param-row">
+        <label>校正方式</label>
+        <select id="dbe-corr">
+          <option value="subtract">减去背景</option>
+          <option value="divide">除以背景</option>
+        </select>
+      </div>
+      <div class="checkbox-row">
+        <label><input id="dbe-bg-doc" type="checkbox" /> 输出拟合背景模型</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-dbe" class="btn btn-amber">应用 DBE</button>
+      </div>`;
+    bindSliderReadout("dbe-rad");
+    bindSliderReadout("dbe-smooth", (v) => v.toFixed(1));
+    document.getElementById("dbe-rad").addEventListener("input", (e) => {
+      store.dbeRadius = parseInt(e.target.value, 10);
+      viewport.draw();
+    });
+    document.getElementById("btn-dbe-auto").addEventListener("click", async () => {
+      if (!doc) return showToast("请先打开图像", "warn");
+      const res = await api.runProcess("dbe/auto-samples", {
+        doc_id: doc.id,
+        box_radius: store.dbeRadius,
+      });
+      store.dbeSamples = res.samples || [];
+      document.getElementById("dbe-count").textContent = String(store.dbeSamples.length);
+      viewport.draw();
+    });
+    document.getElementById("btn-dbe-clear").addEventListener("click", () => {
+      store.dbeSamples = [];
+      document.getElementById("dbe-count").textContent = "0";
+      viewport.draw();
+    });
+    document.getElementById("btn-run-dbe").addEventListener("click", (e) => {
+      execProcess(e.target, "dbe", {
+        doc_id: doc?.id,
+        samples: store.dbeSamples,
+        sample_radius: store.dbeRadius,
+        smoothing: parseFloat(document.getElementById("dbe-smooth").value),
+        method: document.getElementById("dbe-method").value,
+        correction: document.getElementById("dbe-corr").value,
+        create_bg_model: document.getElementById("dbe-bg-doc").checked,
+      });
+    });
+    return;
+  }
+
+  if (pid === "bg_neutral") {
+    body.innerHTML = `
+      ${tipBox("线性色彩", "将 R/G/B 暗空背景中位数对齐为中性灰黑。")}
+      ${roiSelectorBlock()}
+      ${sliderField("bn-upper", "背景亮度上限", 0.02, 0.8, 0.02, 0.25, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-bn" class="btn btn-amber">执行背景中和</button>
+      </div>`;
+    bindSliderReadout("bn-upper", (v) => v.toFixed(2));
+    bindRoiButtons();
+    document.getElementById("btn-run-bn").addEventListener("click", (e) => {
+      execProcess(e.target, "background-neutralization", {
+        doc_id: doc?.id,
+        upper_limit: parseFloat(document.getElementById("bn-upper").value),
+        roi: store.roi,
+      });
+    });
+    return;
+  }
+
+  if (pid === "color_calib") {
+    body.innerHTML = `
+      ${tipBox("线性色彩", "自动背景中和并基于亮星白点参考进行通道增益平衡。")}
+      ${sliderField("cc-white", "白点参考分位数 (%)", 90.0, 99.8, 0.2, 99.2, (v) => v.toFixed(1))}
+      ${sliderField("cc-upper", "背景像素上限", 0.02, 0.8, 0.02, 0.25, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-cc" class="btn btn-amber">执行色彩校准</button>
+      </div>`;
+    bindSliderReadout("cc-white", (v) => v.toFixed(1));
+    bindSliderReadout("cc-upper", (v) => v.toFixed(2));
+    document.getElementById("btn-run-cc").addEventListener("click", (e) => {
+      execProcess(e.target, "color-calibration", {
+        doc_id: doc?.id,
+        white_percentile: parseFloat(document.getElementById("cc-white").value),
+        upper_limit: parseFloat(document.getElementById("cc-upper").value),
+      });
+    });
+    return;
+  }
+
+  if (pid === "scnr") {
+    body.innerHTML = `
+      ${tipBox("非线性第⑥步", "快速消除暗部或窄带合成中多余的绿色偏色噪点。")}
+      <div class="param-row">
+        <label>目标抑制通道</label>
+        <select id="scnr-ch">
+          <option value="G" selected>Green (绿色 — 最常用)</option>
+          <option value="R">Red (红色)</option>
+          <option value="B">Blue (蓝色)</option>
+        </select>
+      </div>
+      <div class="param-row">
+        <label>保护方法</label>
+        <select id="scnr-method">
+          <option value="average_neutral" selected>Average Neutral</option>
+          <option value="maximum_neutral">Maximum Neutral</option>
+          <option value="minimum_neutral">Minimum Neutral</option>
+        </select>
+      </div>
+      ${sliderField("scnr-amt", "抑制强度", 0.0, 1.0, 0.05, 1.0, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-scnr" class="btn btn-amber">应用 SCNR</button>
+      </div>`;
+    bindSliderReadout("scnr-amt", (v) => v.toFixed(2));
+    document.getElementById("btn-run-scnr").addEventListener("click", (e) => {
+      execProcess(e.target, "scnr", {
+        doc_id: doc?.id,
+        channel: document.getElementById("scnr-ch").value,
+        method: document.getElementById("scnr-method").value,
+        amount: parseFloat(document.getElementById("scnr-amt").value),
+      });
+    });
+    return;
+  }
+
+  if (pid === "channels") {
+    body.innerHTML = `
+      ${tipBox("通道合成", "拆分 R/G/B/L 单色图，或将 SII/Ha/OIII/L 合成 LRGB 与窄带伪彩色图。")}
+      <div class="param-row">
+        <label>通道拆分（将当前图拆分为独立单色通道文档）</label>
+        <div class="action-bar">
+          <button id="btn-split-rgb" class="btn btn-cyan">拆分为 R / G / B</button>
+          <button id="btn-split-l" class="btn btn-subtle">提取亮度 L</button>
+        </div>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
+      <div class="param-row"><label>LRGB / 窄带 (SHO・HOO) 通道合成</label></div>
+      <div class="param-row"><label>Red / SII / Ha</label><select id="comb-r">${docSelectOptions()}</select></div>
+      <div class="param-row"><label>Green / Ha / OIII</label><select id="comb-g">${docSelectOptions()}</select></div>
+      <div class="param-row"><label>Blue / OIII</label><select id="comb-b">${docSelectOptions()}</select></div>
+      <div class="param-row"><label>Luminance (L, 可选)</label><select id="comb-l">${docSelectOptions(true)}</select></div>
+      ${sliderField("comb-lw", "Luminance 融合权重", 0.1, 1.0, 0.05, 0.7, (v) => v.toFixed(2))}
+      <div class="param-row"><label>输出名称</label><input id="comb-name" type="text" value="SHO_LRGB_Combined" /></div>
+      <div class="action-bar">
+        <button id="btn-run-combine" class="btn btn-amber">合成新图像</button>
+      </div>`;
+    bindSliderReadout("comb-lw", (v) => v.toFixed(2));
+    document.getElementById("btn-split-rgb").addEventListener("click", (e) => {
+      execProcess(e.target, "channel-extract", { doc_id: doc?.id, mode: "RGB" }, (res) => {
+        showToast(`已拆分为 ${res.created_documents.length} 个通道文档`);
+      });
+    });
+    document.getElementById("btn-split-l").addEventListener("click", (e) => {
+      execProcess(e.target, "channel-extract", { doc_id: doc?.id, mode: "L" }, () => {
+        showToast("已提取亮度 L 文档");
+      });
+    });
+    document.getElementById("btn-run-combine").addEventListener("click", (e) => {
+      const rId = document.getElementById("comb-r").value;
+      const gId = document.getElementById("comb-g").value;
+      const bId = document.getElementById("comb-b").value;
+      if (!rId || !gId || !bId) return showToast("请选择 R/G/B 三个通道文档", "warn");
+      execProcess(e.target, "channel-combine", {
+        r_doc_id: rId,
+        g_doc_id: gId,
+        b_doc_id: bId,
+        l_doc_id: document.getElementById("comb-l").value || null,
+        l_weight: parseFloat(document.getElementById("comb-lw").value),
+        name: document.getElementById("comb-name").value,
+      });
+    });
+    return;
+  }
+
+  if (pid === "histogram") {
+    body.innerHTML = `
+      ${tipBox("非线性拉伸", "经典黑场/中间调/白场 MTF 拉伸，可一键导入当前 STF 参数固化。")}
+      <div class="param-row">
+        <label>目标通道</label>
+        <select id="ht-ch">
+          <option value="RGB">RGB / K</option>
+          <option value="R">Red</option>
+          <option value="G">Green</option>
+          <option value="B">Blue</option>
+        </select>
+      </div>
+      ${sliderField("ht-sh", "黑场裁切 (Shadows)", 0.0, 0.5, 0.002, 0.0, (v) => v.toFixed(3))}
+      ${sliderField("ht-mt", "中间调 MTF (Midtones)", 0.005, 0.995, 0.005, 0.25, (v) => v.toFixed(3))}
+      ${sliderField("ht-hi", "白场 (Highlights)", 0.5, 1.0, 0.005, 1.0, (v) => v.toFixed(3))}
+      <div class="action-bar">
+        <button id="btn-ht-from-stf" class="btn btn-cyan">导入当前 STF 参数</button>
+        <button id="btn-run-ht" class="btn btn-amber">应用直方图变换</button>
+      </div>`;
+    bindSliderReadout("ht-sh", (v) => v.toFixed(3));
+    bindSliderReadout("ht-mt", (v) => v.toFixed(3));
+    bindSliderReadout("ht-hi", (v) => v.toFixed(3));
+    document.getElementById("btn-ht-from-stf").addEventListener("click", () => {
+      if (!doc || !doc.stf_params) return;
+      const sh = doc.stf_params.shadows[0] || 0;
+      const mt = doc.stf_params.midtones[0] || 0.5;
+      const hi = doc.stf_params.highlights[0] || 1;
+      document.getElementById("ht-sh").value = sh;
+      document.getElementById("ht-mt").value = mt;
+      document.getElementById("ht-hi").value = hi;
+      document.getElementById("ht-sh-val").textContent = sh.toFixed(3);
+      document.getElementById("ht-mt-val").textContent = mt.toFixed(3);
+      document.getElementById("ht-hi-val").textContent = hi.toFixed(3);
+    });
+    document.getElementById("btn-run-ht").addEventListener("click", (e) => {
+      execProcess(e.target, "histogram", {
+        doc_id: doc?.id,
+        channel: document.getElementById("ht-ch").value,
+        shadows: parseFloat(document.getElementById("ht-sh").value),
+        midtones: parseFloat(document.getElementById("ht-mt").value),
+        highlights: parseFloat(document.getElementById("ht-hi").value),
+      });
+    });
+    return;
+  }
+
+  if (pid === "curves") {
+    body.innerHTML = `
+      ${tipBox("非线性第⑥步", "自由调整对比度 (RGB/K)、亮度 (L) 或饱和度 (S) 曲线。")}
+      <div class="param-row">
+        <label>曲线通道</label>
+        <select id="curves-ch">
+          <option value="RGB">RGB / K</option>
+          <option value="L">Luminance (保色亮度)</option>
+          <option value="S">Saturation (饱和度)</option>
+          <option value="R">Red</option>
+          <option value="G">Green</option>
+          <option value="B">Blue</option>
+        </select>
+      </div>
+      <div class="curves-canvas-wrap">
+        <canvas id="curves-canvas" width="292" height="210"></canvas>
+      </div>
+      <div class="preset-row">
+        <button id="btn-curve-s" class="mini-btn">S 对比度</button>
+        <button id="btn-curve-lift" class="mini-btn">暗部提亮</button>
+        <button id="btn-curve-reset" class="mini-btn">重置线性</button>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-curves" class="btn btn-amber">应用曲线</button>
+      </div>
+      <span class="muted">提示：单击空白添加控制点，双击非端点可删除</span>`;
+    curvesEditor = new CurvesEditor(document.getElementById("curves-canvas"));
+    document.getElementById("btn-curve-s").addEventListener("click", () => curvesEditor.setPreset("s_curve"));
+    document.getElementById("btn-curve-lift").addEventListener("click", () => curvesEditor.setPreset("lift_mid"));
+    document.getElementById("btn-curve-reset").addEventListener("click", () => curvesEditor.reset());
+    document.getElementById("btn-run-curves").addEventListener("click", (e) => {
+      execProcess(e.target, "curves", {
+        doc_id: doc?.id,
+        channel: document.getElementById("curves-ch").value,
+        points: curvesEditor.points,
+      });
+    });
+    return;
+  }
+
+  if (pid === "arcsinh") {
+    body.innerHTML = `
+      ${tipBox("保色拉伸", "保留恒星与星云原始色彩比率的经典双曲正弦拉伸。")}
+      ${sliderField("as-factor", "拉伸系数 (Stretch Factor)", 1, 200, 1, 25)}
+      ${sliderField("as-bp", "黑点裁切 (Black Point)", 0.0, 0.2, 0.002, 0.0, (v) => v.toFixed(3))}
+      <div class="checkbox-row">
+        <label><input id="as-lum" type="checkbox" checked /> Rec.709 人眼亮度加权</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-as" class="btn btn-amber">应用 Arcsinh 拉伸</button>
+      </div>`;
+    bindSliderReadout("as-factor");
+    bindSliderReadout("as-bp", (v) => v.toFixed(3));
+    document.getElementById("btn-run-as").addEventListener("click", (e) => {
+      execProcess(e.target, "arcsinh", {
+        doc_id: doc?.id,
+        stretch_factor: parseFloat(document.getElementById("as-factor").value),
+        black_point: parseFloat(document.getElementById("as-bp").value),
+        human_luminance: document.getElementById("as-lum").checked,
+      });
+    });
+    return;
+  }
+
+  if (pid === "ghs") {
+    body.innerHTML = `
+      ${tipBox("精密非线性拉伸", "精细控制对称枢轴 SP 与暗部/高光保护区间。")}
+      ${sliderField("ghs-d", "拉伸强度 D", 0.0, 10.0, 0.1, 2.5, (v) => v.toFixed(1))}
+      ${sliderField("ghs-b", "局部聚焦 b (Local Intensity)", -0.8, 8.0, 0.1, 1.2, (v) => v.toFixed(1))}
+      ${sliderField("ghs-sp", "对称枢轴 SP (Symmetry Point)", 0.0, 0.8, 0.005, 0.05, (v) => v.toFixed(3))}
+      ${sliderField("ghs-lp", "暗部保护 LP", 0.0, 0.5, 0.005, 0.0, (v) => v.toFixed(3))}
+      ${sliderField("ghs-hp", "高光保护 HP", 0.5, 1.0, 0.01, 1.0, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-ghs" class="btn btn-amber">应用 GHS 拉伸</button>
+      </div>`;
+    bindSliderReadout("ghs-d", (v) => v.toFixed(1));
+    bindSliderReadout("ghs-b", (v) => v.toFixed(1));
+    bindSliderReadout("ghs-sp", (v) => v.toFixed(3));
+    bindSliderReadout("ghs-lp", (v) => v.toFixed(3));
+    bindSliderReadout("ghs-hp", (v) => v.toFixed(2));
+    document.getElementById("btn-run-ghs").addEventListener("click", (e) => {
+      execProcess(e.target, "ghs", {
+        doc_id: doc?.id,
+        D: parseFloat(document.getElementById("ghs-d").value),
+        b: parseFloat(document.getElementById("ghs-b").value),
+        SP: parseFloat(document.getElementById("ghs-sp").value),
+        LP: parseFloat(document.getElementById("ghs-lp").value),
+        HP: parseFloat(document.getElementById("ghs-hp").value),
+      });
+    });
+    return;
+  }
+
+  if (pid === "hdrmt") {
+    body.innerHTML = `
+      ${tipBox("非线性细节", "压缩星系/星云明亮核心动态范围，凸显隐藏暗尘埃带。")}
+      ${sliderField("hdr-layers", "小波层数 (Layers)", 3, 8, 1, 6)}
+      ${sliderField("hdr-iters", "迭代次数", 1, 4, 1, 1)}
+      ${sliderField("hdr-amt", "融合强度", 0.1, 1.0, 0.05, 0.65, (v) => v.toFixed(2))}
+      <div class="checkbox-row">
+        <label><input id="hdr-lum" type="checkbox" checked /> 仅作用于亮度 (保护色彩)</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-hdr" class="btn btn-amber">应用 HDRMT</button>
+      </div>`;
+    bindSliderReadout("hdr-layers");
+    bindSliderReadout("hdr-iters");
+    bindSliderReadout("hdr-amt", (v) => v.toFixed(2));
+    document.getElementById("btn-run-hdr").addEventListener("click", (e) => {
+      execProcess(e.target, "hdrmt", {
+        doc_id: doc?.id,
+        n_layers: parseInt(document.getElementById("hdr-layers").value, 10),
+        iterations: parseInt(document.getElementById("hdr-iters").value, 10),
+        amount: parseFloat(document.getElementById("hdr-amt").value),
+        lightness_only: document.getElementById("hdr-lum").checked,
+      });
+    });
+    return;
+  }
+
+  if (pid === "lhe") {
+    body.innerHTML = `
+      ${tipBox("非线性细节", "局部直方图均衡化，增强星云丝状纹理对比度。")}
+      ${sliderField("lhe-rad", "核半径 (px)", 16, 200, 8, 64)}
+      ${sliderField("lhe-lim", "对比度限制", 1.1, 6.0, 0.1, 2.0, (v) => v.toFixed(1))}
+      ${sliderField("lhe-amt", "混合比例", 0.05, 1.0, 0.05, 0.45, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-run-lhe" class="btn btn-amber">应用 LHE</button>
+      </div>`;
+    bindSliderReadout("lhe-rad");
+    bindSliderReadout("lhe-lim", (v) => v.toFixed(1));
+    bindSliderReadout("lhe-amt", (v) => v.toFixed(2));
+    document.getElementById("btn-run-lhe").addEventListener("click", (e) => {
+      execProcess(e.target, "lhe", {
+        doc_id: doc?.id,
+        kernel_radius: parseInt(document.getElementById("lhe-rad").value, 10),
+        contrast_limit: parseFloat(document.getElementById("lhe-lim").value),
+        amount: parseFloat(document.getElementById("lhe-amt").value),
+      });
+    });
+    return;
+  }
+
+  if (pid === "pixelmath") {
+    body.innerHTML = `
+      ${tipBox("像素数学", "安全 AST 沙箱表达式，支持 $T、多图 ID、~ 取反及 mtf/iif 函数。")}
+      <div class="preset-row">
+        <button class="mini-btn pm-preset" data-expr="mtf(0.18, $T)">MTF 拉伸</button>
+        <button class="mini-btn pm-preset" data-expr="~(~$T * ~$T)">Screen 提亮</button>
+        <button class="mini-btn pm-preset" data-expr="iif($T > med($T), $T * 1.15, $T * 0.9)">条件增强</button>
+      </div>
+      <div class="checkbox-row">
+        <label><input id="pm-single" type="checkbox" checked /> 使用统一 RGB/K 表达式</label>
+      </div>
+      <div id="pm-single-wrap" class="param-row">
+        <label>RGB / K 表达式</label>
+        <textarea id="pm-expr-rgb" class="code-input">$T</textarea>
+      </div>
+      <div id="pm-split-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+        <div class="param-row"><label>R</label><input id="pm-expr-r" class="mono" type="text" value="$T[0]" /></div>
+        <div class="param-row"><label>G</label><input id="pm-expr-g" class="mono" type="text" value="$T[1]" /></div>
+        <div class="param-row"><label>B</label><input id="pm-expr-b" class="mono" type="text" value="$T[2]" /></div>
+      </div>
+      <div class="checkbox-row">
+        <label><input id="pm-new" type="checkbox" /> 输出为新图像文档</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-pm" class="btn btn-amber">执行 PixelMath</button>
+      </div>`;
+    const singleChk = document.getElementById("pm-single");
+    singleChk.addEventListener("change", () => {
+      document.getElementById("pm-single-wrap").classList.toggle("hidden", !singleChk.checked);
+      document.getElementById("pm-split-wrap").classList.toggle("hidden", singleChk.checked);
+    });
+    body.querySelectorAll(".pm-preset").forEach((b) => {
+      b.addEventListener("click", () => {
+        document.getElementById("pm-expr-rgb").value = b.dataset.expr;
+      });
+    });
+    document.getElementById("btn-run-pm").addEventListener("click", (e) => {
+      execProcess(e.target, "pixelmath", {
+        doc_id: doc?.id,
+        use_single: singleChk.checked,
+        expr_rgb: document.getElementById("pm-expr-rgb").value,
+        expr_r: document.getElementById("pm-expr-r").value,
+        expr_g: document.getElementById("pm-expr-g").value,
+        expr_b: document.getElementById("pm-expr-b").value,
+        create_new: document.getElementById("pm-new").checked,
+      });
+    });
+    return;
+  }
+
+  if (pid === "astrometry") {
+    const sum = store.astrometrySummary || { messier: 110, caldwell_ngc: 65, sharpless: 35, barnard: 25, photometric_stars: 165 };
+    const catOpts = [
+      `<option value="">自动 / 四星盲解或 FITS 头</option>`,
+      ...astrometryCatalog.map(
+        (o) => `<option value="${o.id}">${o.id} — ${o.cn_name} (${o.type})</option>`
+      ),
+    ].join("");
+    const wcsHeaderRa = doc?.header?.CRVAL1 ? `${Number(doc.header.CRVAL1).toFixed(4)}°` : "未解算";
+    const wcsHeaderDec = doc?.header?.CRVAL2 ? `${Number(doc.header.CRVAL2).toFixed(4)}°` : "未解算";
+    const layerDefs = [
+      ["messier", `Messier (${sum.messier})`],
+      ["caldwell_ngc", `Caldwell/NGC (${sum.caldwell_ngc})`],
+      ["sharpless", `Sharpless Sh2 (${sum.sharpless})`],
+      ["barnard", `暗星云 B/LDN (${sum.barnard})`],
+      ["stars", `光度星表 (${sum.photometric_stars})`],
+      ["grid", "RA/Dec 天球网格"],
+      ["compass", "N-E 指北针与比例尺"],
+    ];
+    body.innerHTML = `
+      ${tipBox("WCS 天体测量 (5.0 全星表)", `内置 M(${sum.messier})/C·NGC(${sum.caldwell_ngc})/Sh2(${sum.sharpless})/Barnard(${sum.barnard}) 全天目录与四星盲解星，支持 TAN-SIP 畸变拟合与星图烧录导出。`)}
+      <div class="param-row">
+        <label>当前图像天球中心 (CRVAL1/2 · ${doc?.header?.CTYPE1 || "TAN"})</label>
+        <div class="mono muted">RA: ${wcsHeaderRa} · Dec: ${wcsHeaderDec}</div>
+      </div>
+      <div class="param-row">
+        <label>目标天体提示 (可选，留空尝试盲解)</label>
+        <select id="ast-object-hint">${catOpts}</select>
+      </div>
+      <div class="param-row-2">
+        <div><label>望远镜焦距 (mm)</label><input id="ast-focal" type="number" step="10" value="400" /></div>
+        <div><label>像元尺寸 (μm)</label><input id="ast-pixel" type="number" step="0.1" value="3.76" /></div>
+      </div>
+      <div class="param-row-2">
+        <div><label>手动 RA (° 可选)</label><input id="ast-ra" type="number" step="0.01" placeholder="留空自动" /></div>
+        <div><label>手动 Dec (° 可选)</label><input id="ast-dec" type="number" step="0.01" placeholder="留空自动" /></div>
+      </div>
+      <div class="checkbox-row">
+        <label><input id="ast-blind" type="checkbox" /> 优先四星盲解 (Quad-Hash)</label>
+        <label><input id="ast-sip" type="checkbox" /> 拟合 TAN-SIP 镜头畸变</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-solve" class="btn btn-amber">求解 WCS 并开启星图</button>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
+      <div class="param-row">
+        <label>星表叠加图层过滤</label>
+        <div class="checkbox-row" style="gap:6px 10px;">
+          ${layerDefs
+            .map(
+              ([k, lbl]) =>
+                `<label><input type="checkbox" class="ast-layer-chk" data-layer="${k}" ${store.wcsLayers[k] !== false ? "checked" : ""} /> ${lbl}</label>`
+            )
+            .join("")}
+        </div>
+      </div>
+      <div class="action-bar">
+        <button id="btn-gaia-query" class="btn btn-cyan">在线 Gaia 查询</button>
+        <button id="btn-export-annotated" class="btn btn-subtle">导出烧录星图 PNG</button>
+      </div>`;
+
+    document.querySelectorAll(".ast-layer-chk").forEach((chk) => {
+      chk.addEventListener("change", async () => {
+        store.wcsLayers[chk.dataset.layer] = chk.checked;
+        if (doc && store.wcsOverlay) {
+          store.wcsAnnotations = await api.getAnnotations(doc.id, store.wcsLayers);
+          viewport.draw();
+        }
+      });
+    });
+
+    document.getElementById("btn-gaia-query").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开或加载图像", "warn");
+      const btn = e.target;
+      btn.disabled = true;
+      try {
+        const res = await api.queryGaia(doc.id);
+        showToast(`星表检索完成 (${res.source}): 返回 ${res.count} 颗带色指数恒星`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-export-annotated").addEventListener("click", () => {
+      if (!doc) return showToast("请先打开或加载图像", "warn");
+      window.location.href = api.exportAnnotatedUrl(doc.id, store.wcsLayers);
+      showToast("正在导出含矢量星图烧录的 PNG 成片");
+    });
+
+    document.getElementById("btn-run-solve").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开或加载图像", "warn");
+      const btn = e.target;
+      btn.disabled = true;
+      try {
+        const raVal = document.getElementById("ast-ra").value.trim();
+        const decVal = document.getElementById("ast-dec").value.trim();
+        const isBlind = document.getElementById("ast-blind").checked;
+        const hintVal = document.getElementById("ast-object-hint").value;
+        const res = await api.solveAstrometry({
+          doc_id: doc.id,
+          object_hint: isBlind ? (hintVal || null) : (hintVal || doc.header?.OBJECT || "M42"),
+          ra_deg: raVal === "" ? null : parseFloat(raVal),
+          dec_deg: decVal === "" ? null : parseFloat(decVal),
+          focal_mm: parseFloat(document.getElementById("ast-focal").value) || 400,
+          pixel_um: parseFloat(document.getElementById("ast-pixel").value) || 3.76,
+          blind: isBlind,
+          fit_sip: document.getElementById("ast-sip").checked,
+        });
+        store.upsertDocument(res.document);
+        store.wcsOverlay = true;
+        store.wcsAnnotations = await api.getAnnotations(doc.id, store.wcsLayers);
+        await refreshWorkspace(false);
+        renderInspector();
+        const count = store.wcsAnnotations?.objects?.length || 0;
+        showToast(`WCS (${res.solve.solver_engine}) 完成 · ${res.solve.pixel_scale_arcsec}"/px · 标注 ${count} 天体`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "clone_stamp") {
+    const srcText = store.cloneSource
+      ? `(${store.cloneSource.x}, ${store.cloneSource.y})`
+      : "未设置 (请在画布 Shift+点击 取样)";
+    body.innerHTML = `
+      ${tipBox("32-bit 仿制图章", "在浮点线性空间柔和修补残留卫星线、热噪点或传感器瑕疵，避免普通 8-bit 修图造成的色阶断层。")}
+      <div class="param-row">
+        <label>当前克隆源点：<span id="clone-source-readout" class="mono muted">${srcText}</span></label>
+        <div class="mono muted">已绘制笔触数：<span id="clone-stroke-count">${store.cloneStrokes.length}</span></div>
+      </div>
+      ${sliderField("cs-radius", "画笔半径 (px)", 4, 64, 1, store.cloneRadius)}
+      ${sliderField("cs-opacity", "不透明度", 0.1, 1.0, 0.05, store.cloneOpacity, (v) => v.toFixed(2))}
+      ${sliderField("cs-soft", "边缘羽化", 0.1, 1.0, 0.05, store.cloneSoftness, (v) => v.toFixed(2))}
+      <div class="action-bar">
+        <button id="btn-cs-pick" class="btn btn-cyan">${store.clonePickingSource ? "请在画布点击源点..." : "重设取样源点"}</button>
+        <button id="btn-cs-undo-stroke" class="btn btn-subtle">撤销上笔</button>
+        <button id="btn-cs-clear" class="btn btn-subtle">清空</button>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-cs" class="btn btn-amber">应用 CloneStamp 修补</button>
+      </div>`;
+    bindSliderReadout("cs-radius");
+    bindSliderReadout("cs-opacity", (v) => v.toFixed(2));
+    bindSliderReadout("cs-soft", (v) => v.toFixed(2));
+    document.getElementById("cs-radius").addEventListener("input", (e) => {
+      store.cloneRadius = parseInt(e.target.value, 10);
+      viewport.draw();
+    });
+    document.getElementById("cs-opacity").addEventListener("input", (e) => {
+      store.cloneOpacity = parseFloat(e.target.value);
+    });
+    document.getElementById("cs-soft").addEventListener("input", (e) => {
+      store.cloneSoftness = parseFloat(e.target.value);
+    });
+    document.getElementById("btn-cs-pick").addEventListener("click", () => {
+      store.clonePickingSource = true;
+      renderInspector();
+    });
+    document.getElementById("btn-cs-undo-stroke").addEventListener("click", () => {
+      store.cloneStrokes.pop();
+      document.getElementById("clone-stroke-count").textContent = String(store.cloneStrokes.length);
+      viewport.draw();
+    });
+    document.getElementById("btn-cs-clear").addEventListener("click", () => {
+      store.cloneStrokes = [];
+      document.getElementById("clone-stroke-count").textContent = "0";
+      viewport.draw();
+    });
+    document.getElementById("btn-run-cs").addEventListener("click", (e) => {
+      if (!store.cloneStrokes.length) {
+        return showToast("请先在画布 Shift+点击 取样后涂抹目标区域", "warn");
+      }
+      const strokes = [...store.cloneStrokes];
+      execProcess(e.target, "clone-stamp", { doc_id: doc?.id, strokes }, () => {
+        store.cloneStrokes = [];
+      });
+    });
+    return;
+  }
+
+  if (pid === "mask") {
+    body.innerHTML = `
+      ${tipBox("蒙版保护", "生成星点/亮度/色相选区蒙版并绑定到当前图像，红色区域受保护不受后续算法影响。")}
+      <div class="param-row">
+        <label>生成蒙版类型</label>
+        <select id="mask-mode">
+          <option value="star">StarMask (小波星点蒙版)</option>
+          <option value="range">RangeSelection (亮度范围蒙版)</option>
+          <option value="color">ColorMask (色相选区蒙版 · 4.0新)</option>
+          <option value="game">GAME 几何椭圆蒙版 (5.5新)</option>
+          <option value="luminance">Luminance (亮度蒙版)</option>
+        </select>
+      </div>
+      <div id="mask-star-opts">
+        ${sliderField("mk-sigma", "星点检测阈值 (σ)", 1.5, 8.0, 0.5, 4.0, (v) => v.toFixed(1))}
+        ${sliderField("mk-dilate", "膨胀半径 (px)", 0, 5, 1, 2)}
+        ${sliderField("mk-blur", "羽化平滑 (σ)", 0.5, 6.0, 0.5, 2.0, (v) => v.toFixed(1))}
+      </div>
+      <div id="mask-range-opts" class="hidden">
+        ${sliderField("mk-low", "亮度下限", 0.0, 0.9, 0.02, 0.2, (v) => v.toFixed(2))}
+        ${sliderField("mk-high", "亮度上限", 0.1, 1.0, 0.02, 1.0, (v) => v.toFixed(2))}
+        ${sliderField("mk-fuzz", "过渡羽化", 0.02, 0.4, 0.02, 0.1, (v) => v.toFixed(2))}
+      </div>
+      <div id="mask-color-opts" class="hidden">
+        <div class="param-row">
+          <label>目标色相预设</label>
+          <select id="mk-hue-preset">
+            <option value="red_ha">Ha 氢α 红 (0°)</option>
+            <option value="gold_sii">SII / 琥珀金 (35°)</option>
+            <option value="green">绿色通道 (120°)</option>
+            <option value="cyan_oiii">OIII 青蓝 (195°)</option>
+            <option value="blue">纯蓝 (235°)</option>
+            <option value="magenta">品红 (305°)</option>
+            <option value="custom">自定义色相角</option>
+          </select>
+        </div>
+        ${sliderField("mk-hue-center", "中心色相角 (°)", 0, 360, 5, 0)}
+        ${sliderField("mk-hue-width", "色相容差宽度 (°)", 10, 120, 5, 35)}
+        ${sliderField("mk-min-sat", "最低饱和度门限", 0.02, 0.6, 0.02, 0.12, (v) => v.toFixed(2))}
+      </div>
+      <div id="mask-game-opts" class="hidden">
+        <div class="param-row">
+          <label>GAME 渐变模式</label>
+          <select id="mk-game-mode">
+            <option value="gradient">平滑高斯渐变 (Gradient)</option>
+            <option value="binary">边界羽化二值 (Binary)</option>
+            <option value="brightness">联合图像亮度调制 (Brightness)</option>
+          </select>
+        </div>
+        ${sliderField("mk-game-angle", "椭圆倾角 (°)", -90, 90, 5, store.gameAngle || 0)}
+        ${sliderField("mk-game-feather", "边缘羽化系数", 0.05, 0.9, 0.05, store.gameFeather || 0.35, (v) => v.toFixed(2))}
+        <div class="action-bar">
+          <button id="btn-game-toggle" class="btn btn-cyan">${store.gameMode ? "停止画布绘制" : "开启画布拖拽椭圆"}</button>
+          <button id="btn-game-clear" class="btn btn-subtle">清除椭圆</button>
+          <span class="mono muted">已绘 <span id="mk-game-count">${store.gameEllipses.length}</span></span>
+        </div>
+      </div>
+      <div class="action-bar">
+        <button id="btn-create-mask" class="btn btn-amber">生成并绑定蒙版</button>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
+      <div class="param-row">
+        <label>当前图像绑定状态：${doc && doc.mask_doc_id ? "已绑定" : "未绑定"}</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-invert-mask" class="btn btn-cyan" ${!doc || !doc.mask_doc_id ? "disabled" : ""}>反转蒙版 (${doc && doc.mask_inverted ? "已反转" : "正常"})</button>
+        <button id="btn-detach-mask" class="btn btn-subtle" ${!doc || !doc.mask_doc_id ? "disabled" : ""}>解除蒙版</button>
+      </div>`;
+    bindSliderReadout("mk-sigma", (v) => v.toFixed(1));
+    bindSliderReadout("mk-dilate");
+    bindSliderReadout("mk-blur", (v) => v.toFixed(1));
+    bindSliderReadout("mk-low", (v) => v.toFixed(2));
+    bindSliderReadout("mk-high", (v) => v.toFixed(2));
+    bindSliderReadout("mk-fuzz", (v) => v.toFixed(2));
+    bindSliderReadout("mk-hue-center");
+    bindSliderReadout("mk-hue-width");
+    bindSliderReadout("mk-min-sat", (v) => v.toFixed(2));
+    bindSliderReadout("mk-game-angle");
+    bindSliderReadout("mk-game-feather", (v) => v.toFixed(2));
+    document.getElementById("mk-game-angle")?.addEventListener("input", (e) => {
+      store.gameAngle = parseFloat(e.target.value);
+    });
+    document.getElementById("mk-game-feather")?.addEventListener("input", (e) => {
+      store.gameFeather = parseFloat(e.target.value);
+    });
+    const modeSel = document.getElementById("mask-mode");
+    modeSel.addEventListener("change", () => {
+      document.getElementById("mask-star-opts").classList.toggle("hidden", modeSel.value !== "star");
+      document.getElementById("mask-range-opts").classList.toggle("hidden", modeSel.value !== "range");
+      document.getElementById("mask-color-opts").classList.toggle("hidden", modeSel.value !== "color");
+      document.getElementById("mask-game-opts").classList.toggle("hidden", modeSel.value !== "game");
+      store.gameMode = modeSel.value === "game";
+      updateTopbarControls();
+      const tBtn = document.getElementById("btn-game-toggle");
+      if (tBtn) tBtn.textContent = store.gameMode ? "停止画布绘制" : "开启画布拖拽椭圆";
+      viewport.draw();
+    });
+    document.getElementById("btn-game-toggle")?.addEventListener("click", (e) => {
+      store.gameMode = !store.gameMode;
+      e.target.textContent = store.gameMode ? "停止画布绘制" : "开启画布拖拽椭圆";
+      updateTopbarControls();
+    });
+    document.getElementById("btn-game-clear")?.addEventListener("click", () => {
+      store.gameEllipses = [];
+      const cnt = document.getElementById("mk-game-count");
+      if (cnt) cnt.textContent = "0";
+      viewport.draw();
+    });
+    document.getElementById("btn-create-mask").addEventListener("click", (e) => {
+      const ellipsesPayload =
+        modeSel.value === "game" && store.gameEllipses.length > 0
+          ? store.gameEllipses
+          : modeSel.value === "game"
+            ? [{ cx: 0.5, cy: 0.5, rx: 0.28, ry: 0.22, angle_deg: store.gameAngle || 0, feather: store.gameFeather || 0.35 }]
+            : null;
+      execProcess(e.target, "mask/create", {
+        doc_id: doc?.id,
+        mode: modeSel.value,
+        threshold_sigma: parseFloat(document.getElementById("mk-sigma").value),
+        dilate_radius: parseInt(document.getElementById("mk-dilate").value, 10),
+        blur_sigma: parseFloat(document.getElementById("mk-blur").value),
+        low: parseFloat(document.getElementById("mk-low").value),
+        high: parseFloat(document.getElementById("mk-high").value),
+        fuzziness: parseFloat(document.getElementById("mk-fuzz").value),
+        hue_preset: document.getElementById("mk-hue-preset").value,
+        hue_center: parseFloat(document.getElementById("mk-hue-center").value),
+        hue_width: parseFloat(document.getElementById("mk-hue-width").value),
+        min_sat: parseFloat(document.getElementById("mk-min-sat").value),
+        game_mode: document.getElementById("mk-game-mode")?.value || "gradient",
+        ellipses: ellipsesPayload,
+        auto_attach: true,
+      }, () => {
+        store.gameMode = false;
+      });
+    });
+    document.getElementById("btn-invert-mask")?.addEventListener("click", (e) => {
+      if (!doc || !doc.mask_doc_id) return;
+      execProcess(e.target, "mask/attach", {
+        doc_id: doc.id,
+        mask_doc_id: doc.mask_doc_id,
+        enabled: true,
+        inverted: !doc.mask_inverted,
+        show_overlay: doc.mask_show_overlay,
+      });
+    });
+    document.getElementById("btn-detach-mask")?.addEventListener("click", (e) => {
+      if (!doc) return;
+      execProcess(e.target, "mask/detach", { doc_id: doc.id });
+    });
+    return;
+  }
+
+  if (pid === "mlt") {
+    const defaults = [
+      { sigma: 3.0, amount: 0.75, bias: 0.0 },
+      { sigma: 2.0, amount: 0.5, bias: 0.0 },
+      { sigma: 1.2, amount: 0.3, bias: 0.05 },
+      { sigma: 0.6, amount: 0.15, bias: 0.05 },
+    ];
+    body.innerHTML = `
+      ${tipBox("线性第④步", "在 À trous 小波空间按尺度抑制背景噪点，避免涂抹星点与细节。")}
+      ${defaults
+        .map(
+          (l, idx) => `
+        <div class="layer-card">
+          <div class="param-header">
+            <strong>尺度层 ${idx + 1} (${1 << idx} px)</strong>
+            <label><input id="mlt-en-${idx}" type="checkbox" checked /> 启用</label>
+          </div>
+          <div class="param-row-2">
+            <div><label>阈值 σ</label><input id="mlt-s-${idx}" type="number" step="0.2" value="${l.sigma}" /></div>
+            <div><label>降噪强度</label><input id="mlt-a-${idx}" type="number" step="0.05" min="0" max="1" value="${l.amount}" /></div>
+          </div>
+        </div>`
+        )
+        .join("")}
+      <div class="action-bar">
+        <button id="btn-run-mlt" class="btn btn-amber">应用 MLT 小波降噪</button>
+      </div>`;
+    document.getElementById("btn-run-mlt").addEventListener("click", (e) => {
+      const layers = defaults.map((d, idx) => ({
+        enabled: document.getElementById(`mlt-en-${idx}`).checked,
+        sigma: parseFloat(document.getElementById(`mlt-s-${idx}`).value),
+        amount: parseFloat(document.getElementById(`mlt-a-${idx}`).value),
+        bias: d.bias,
+      }));
+      execProcess(e.target, "mlt", { doc_id: doc?.id, layers });
+    });
+    return;
+  }
+
+  if (pid === "deconv") {
+    body.innerHTML = `
+      ${tipBox("线性锐化", "通过 Richardson-Lucy 反卷积还原大气视宁度模糊的星云与星点细节。")}
+      ${sliderField("dc-sigma", "PSF 高斯半径 (σ)", 0.5, 3.5, 0.1, 1.4, (v) => v.toFixed(1))}
+      ${sliderField("dc-iters", "RL 迭代次数", 2, 30, 1, 10)}
+      ${sliderField("dc-dering", "防振铃抑制 (Deringing)", 0.0, 0.08, 0.005, 0.01, (v) => v.toFixed(3))}
+      <div class="checkbox-row">
+        <label><input id="dc-lum" type="checkbox" checked /> 仅在亮度通道锐化</label>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-dc" class="btn btn-amber">应用反卷积锐化</button>
+      </div>`;
+    bindSliderReadout("dc-sigma", (v) => v.toFixed(1));
+    bindSliderReadout("dc-iters");
+    bindSliderReadout("dc-dering", (v) => v.toFixed(3));
+    document.getElementById("btn-run-dc").addEventListener("click", (e) => {
+      execProcess(e.target, "deconvolution", {
+        doc_id: doc?.id,
+        psf_sigma: parseFloat(document.getElementById("dc-sigma").value),
+        iterations: parseInt(document.getElementById("dc-iters").value, 10),
+        deringing: parseFloat(document.getElementById("dc-dering").value),
+        luminance_only: document.getElementById("dc-lum").checked,
+      });
+    });
+    return;
+  }
+
+  if (pid === "star_reduce") {
+    body.innerHTML = `
+      ${tipBox("非线性缩星", "用形态学星点蒙版收敛过大的星点直径，让星云主体更突出。")}
+      ${sliderField("sr-str", "缩星混合强度", 0.05, 1.0, 0.05, 0.45, (v) => v.toFixed(2))}
+      ${sliderField("sr-rad", "腐蚀核半径 (px)", 1, 5, 1, 2)}
+      ${sliderField("sr-sig", "星点检测阈值 (σ)", 2.0, 8.0, 0.5, 4.0, (v) => v.toFixed(1))}
+      <div class="action-bar">
+        <button id="btn-run-sr" class="btn btn-amber">应用缩星</button>
+      </div>`;
+    bindSliderReadout("sr-str", (v) => v.toFixed(2));
+    bindSliderReadout("sr-rad");
+    bindSliderReadout("sr-sig", (v) => v.toFixed(1));
+    document.getElementById("btn-run-sr").addEventListener("click", (e) => {
+      execProcess(e.target, "star-reduction", {
+        doc_id: doc?.id,
+        strength: parseFloat(document.getElementById("sr-str").value),
+        radius: parseInt(document.getElementById("sr-rad").value, 10),
+        threshold_sigma: parseFloat(document.getElementById("sr-sig").value),
+      });
+    });
+    return;
+  }
+
+  if (pid === "hdr_comp") {
+    const docChecks = store.documents.length
+      ? store.documents.map((d) => `<label><input class="hdr-doc-chk" type="checkbox" value="${d.id}" checked /> ${d.name} (${d.width}×${d.height})</label>`).join("")
+      : `<div class="empty-hint">请先打开长/短曝光多帧，或直接点击下方内置演示</div>`;
+    body.innerHTML = `
+      ${tipBox("HDRComposition 5.5", "将长曝光星云主体与短曝光无过曝核心线性斜率标定并无缝融合，彻底抢救 M42 核心四合星等高动态细节。")}
+      <div class="param-row"><label>勾选参与融合的不同曝光文档 (>=2 帧)</label><div style="display:flex;flex-direction:column;gap:4px;">${docChecks}</div></div>
+      ${sliderField("hdr-comp-thr", "过曝替换门限", 0.50, 0.95, 0.02, 0.80, (v) => v.toFixed(2))}
+      ${sliderField("hdr-comp-sm", "过渡掩膜羽化 (σ)", 1.0, 10.0, 0.5, 3.0, (v) => v.toFixed(1))}
+      <div class="action-bar">
+        <button id="btn-demo-hdr" class="btn btn-cyan">生成 M42 长/短曝光演示并融合</button>
+        <button id="btn-run-hdr-comp" class="btn btn-amber">执行 HDR 线性融合</button>
+      </div>`;
+    bindSliderReadout("hdr-comp-thr", (v) => v.toFixed(2));
+    bindSliderReadout("hdr-comp-sm", (v) => v.toFixed(1));
+    document.getElementById("btn-demo-hdr").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const res = await api.hdrDemo();
+        for (const s of res.source_docs || []) store.upsertDocument(s);
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        renderInspector();
+        showToast(`HDRComposition 演示完成 · 动态范围增益 ${res.hdr_info.dynamic_range_gain}x`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    document.getElementById("btn-run-hdr-comp").addEventListener("click", async (e) => {
+      const ids = Array.from(document.querySelectorAll(".hdr-doc-chk:checked")).map((c) => c.value);
+      if (ids.length < 2) return showToast("请至少勾选 2 个图像文档", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.hdrCompose({
+          doc_ids: ids,
+          binarizing_threshold: parseFloat(document.getElementById("hdr-comp-thr").value),
+          mask_smoothness: parseFloat(document.getElementById("hdr-comp-sm").value),
+        });
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`HDRComposition 完成 · 增益 ${res.hdr_info.dynamic_range_gain}x`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "comet_align") {
+    const docChecks = store.documents.length
+      ? store.documents.map((d) => `<label><input class="comet-doc-chk" type="checkbox" value="${d.id}" /> ${d.name} (${d.width}×${d.height})</label>`).join("")
+      : `<div class="empty-hint">请加载 >=3 帧彗星序列，或运行内置 5 帧演示</div>`;
+    body.innerHTML = `
+      ${tipBox("CometAlignment 5.5", "双路分治叠加：静止背景星场 Sigma 剔除拖线彗星，同时按速度向量对齐彗核并扣除静止恒星后叠加，最终无痕合成为双清晰作品。")}
+      <div class="param-row"><label>勾选时间序彗星帧 (>=3 帧)</label><div style="display:flex;flex-direction:column;gap:4px;">${docChecks}</div></div>
+      <div class="param-row-2">
+        <div><label>首帧彗核 X,Y (留空自动)</label><input id="comet-start" type="text" placeholder="如 92,145" /></div>
+        <div><label>末帧彗核 X,Y (留空自动)</label><input id="comet-end" type="text" placeholder="如 156,109" /></div>
+      </div>
+      <div class="checkbox-row"><label><input id="comet-star-sub" type="checkbox" checked /> 对齐彗核时扣除静止背景星点防星轨拖尾</label></div>
+      <div class="action-bar">
+        <button id="btn-demo-comet" class="btn btn-cyan">运行 5 帧移动彗星演示</button>
+        <button id="btn-run-comet" class="btn btn-amber">执行彗星分离叠加</button>
+      </div>`;
+    const parsePair = (txt) => {
+      const m = (txt || "").trim().split(/[,，\s]+/);
+      return m.length === 2 && Number.isFinite(Number(m[0])) && Number.isFinite(Number(m[1]))
+        ? [Number(m[0]), Number(m[1])]
+        : null;
+    };
+    document.getElementById("btn-demo-comet").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const res = await api.cometDemo();
+        store.upsertDocument(res.stars_doc);
+        store.upsertDocument(res.comet_doc);
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        renderInspector();
+        showToast(`彗星分离叠加完成：生成仅星点 / 仅彗星 / 无痕合成图`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    document.getElementById("btn-run-comet").addEventListener("click", async (e) => {
+      const ids = Array.from(document.querySelectorAll(".comet-doc-chk:checked")).map((c) => c.value);
+      if (ids.length < 3) return showToast("请至少勾选 3 个时间序列帧", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.cometAlign({
+          doc_ids: ids,
+          start_xy: parsePair(document.getElementById("comet-start").value),
+          end_xy: parsePair(document.getElementById("comet-end").value),
+          star_subtract: document.getElementById("comet-star-sub").checked,
+        });
+        store.upsertDocument(res.stars_doc);
+        store.upsertDocument(res.comet_doc);
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast("CometAlignment 叠加完成");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "dynamic_align") {
+    body.innerHTML = `
+      ${tipBox("DynamicAlignment 5.5", "通过手动控制点对对跨夜大旋转、极少星点或局部扭曲面板进行精确相似/仿射/单应/TPS 配准。")}
+      <div class="param-row">
+        <label>参考基准图像 (Reference)</label>
+        <select id="dyn-ref-doc">${docSelectOptions(false)}</select>
+      </div>
+      <div class="param-row">
+        <label>几何变换模型</label>
+        <select id="dyn-mode">
+          <option value="similarity">2D 相似变换 (旋转+等比缩放+平移)</option>
+          <option value="affine">Affine 仿射变换 (含剪切)</option>
+          <option value="homography">Homography 投影单应 (>=4点)</option>
+          <option value="tps">2D TPS 非刚性样条微调</option>
+        </select>
+      </div>
+      <div class="param-row">
+        <label>控制点配对 (每行: 源x,源y -> 目标x,目标y，至少 3 对)</label>
+        <textarea id="dyn-points" class="code-input" rows="5">100,100 -> 108,96
+220,100 -> 228,96
+160,200 -> 168,196
+220,200 -> 228,196</textarea>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-dynalign" class="btn btn-amber">执行控制点配准</button>
+      </div>`;
+    document.getElementById("btn-run-dynalign").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先选择待配准目标图像", "warn");
+      const refId = document.getElementById("dyn-ref-doc").value;
+      const mode = document.getElementById("dyn-mode").value;
+      const lines = document.getElementById("dyn-points").value.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+      const srcPts = [];
+      const dstPts = [];
+      for (const ln of lines) {
+        const parts = ln.split(/->|=>/);
+        if (parts.length !== 2) continue;
+        const a = parts[0].split(/[,\s]+/).map(Number);
+        const b = parts[1].split(/[,\s]+/).map(Number);
+        if (a.length >= 2 && b.length >= 2 && a.every(Number.isFinite) && b.every(Number.isFinite)) {
+          srcPts.push([a[0], a[1]]);
+          dstPts.push([b[0], b[1]]);
+        }
+      }
+      if (srcPts.length < 3) return showToast("至少需要 3 对有效控制点坐标", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.dynamicAlign({
+          target_doc_id: doc.id,
+          reference_doc_id: refId,
+          src_points: srcPts,
+          dst_points: dstPts,
+          mode,
+        });
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`DynamicAlignment 完成 (${res.align_info.mode} · RMS=${res.align_info.rms_px}px)`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "aberration") {
+    const hmSrc = doc ? api.tiltHeatmapUrl(doc.id, Date.now()) : "";
+    body.innerHTML = `
+      ${tipBox("光学像场诊断 6.0", "一键生成 3×3 边角/中心 100% 像场拼图、FWHM/Tilt 等高线热力图，并给出后截距诊断与智能流程推荐。")}
+      <div class="param-row">
+        <label>九宫格单区尺寸 (px)</label>
+        <select id="ab-tile-size">
+          <option value="96">96 × 96 px</option>
+          <option value="128" selected>128 × 128 px</option>
+          <option value="192">192 × 192 px</option>
+        </select>
+      </div>
+      <div class="action-bar">
+        <button id="btn-run-aberration" class="btn btn-cyan">生成 3×3 像场拼图</button>
+        <button id="btn-run-advisor" class="btn btn-amber">运行智能诊断顾问</button>
+      </div>
+      <div id="tilt-heatmap-wrap" style="margin-top:8px;${doc ? "" : "display:none;"}">
+        <div class="muted" style="font-size:11px;margin-bottom:4px;">全画幅 Moffat FWHM / Tilt 热力图：</div>
+        <img id="tilt-heatmap-img" src="${hmSrc}" alt="FWHM Tilt Heatmap" style="width:100%;border-radius:4px;border:1px solid var(--border-hair);background:#0f1318;" />
+      </div>
+      <div id="advisor-report" class="param-row" style="margin-top:8px;"></div>`;
+
+    document.getElementById("btn-run-aberration").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开一张图像", "warn");
+      e.target.disabled = true;
+      try {
+        const ts = parseInt(document.getElementById("ab-tile-size").value, 10);
+        const res = await api.aberrationInspector(doc.id, ts);
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        const ab = res.aberration;
+        showToast(`3×3 像场拼图生成完成 · 中心 FWHM=${ab.center_fwhm}px · 倾斜=${ab.corner_tilt_pct}%`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-run-advisor").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开一张图像", "warn");
+      e.target.disabled = true;
+      const repEl = document.getElementById("advisor-report");
+      try {
+        const hmEl = document.getElementById("tilt-heatmap-img");
+        if (hmEl) hmEl.src = api.tiltHeatmapUrl(doc.id, Date.now());
+        const adv = await api.smartAdvisor(doc.id);
+        const fHtml = (adv.findings || [])
+          .map((f) => `<div style="font-size:11.5px;margin:3px 0;"><strong>[${f.severity.toUpperCase()}] ${f.title}</strong>：${f.detail}</div>`)
+          .join("");
+        const recHtml = (adv.recommended_pipeline || [])
+          .map((r, i) => `<div class="mono muted" style="font-size:11px;">${i + 1}. ${r.label} — ${r.reason}</div>`)
+          .join("");
+        repEl.innerHTML = `
+          <div style="padding:8px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong>综合诊断评分：${adv.overall_score}/100</strong>
+              <span class="mono muted">${adv.is_linear ? "线性底图" : "已拉伸"} · SNR=${adv.metrics.snr_db}dB</span>
+            </div>
+            <div style="font-size:11.5px;color:#f0c27b;margin-bottom:6px;">${adv.metrics.backfocus_diagnosis}</div>
+            ${fHtml}
+            <hr style="border:none;border-top:1px solid var(--border-hair);margin:6px 0;" />
+            <div style="font-size:11.5px;margin-bottom:4px;">推荐处理步骤：</div>
+            ${recHtml}
+            <div class="action-bar" style="margin-top:6px;">
+              <button id="btn-apply-advisor" class="btn btn-amber">一键执行首步建议</button>
+            </div>
+          </div>`;
+        document.getElementById("btn-apply-advisor")?.addEventListener("click", async (btnEv) => {
+          const firstRec = (adv.recommended_pipeline || [])[0];
+          if (!firstRec) return;
+          btnEv.target.disabled = true;
+          try {
+            const runRes = await api.runGenericProcess(doc.id, firstRec.op, firstRec.params || {});
+            store.upsertDocument(runRes.document);
+            await refreshWorkspace(false);
+            showToast(`已执行智能建议：${firstRec.label}`);
+          } catch (err) {
+            showToast(err.message, "error");
+          } finally {
+            btnEv.target.disabled = false;
+          }
+        });
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "ai_onnx") {
+    body.innerHTML = `
+      ${tipBox("本地 ONNX / CoreML 宿主 6.0", "支持重叠 Hann 羽化分块在 32-bit 浮点空间运行用户 .onnx 模型（如 StarNet/去星/降噪），优先调用 Apple Silicon CoreML 加速。")}
+      <div id="ai-rt-status" class="mono muted" style="font-size:11px;">正在检测 ONNX Runtime 环境...</div>
+      <div class="param-row">
+        <label>上传自定义 .onnx 模型（本地保存至 models/）</label>
+        <input id="ai-onnx-file" type="file" accept=".onnx" />
+      </div>
+      <div class="param-row">
+        <label>模型引擎选择</label>
+        <select id="ai-model-select"><option value="builtin">内置 32-bit 分块平滑宿主 (Builtin Tiled)</option></select>
+      </div>
+      <div class="param-row">
+        <label>推理任务类型</label>
+        <select id="ai-task-select">
+          <option value="starless">AI 无损去星 (Starless)</option>
+          <option value="denoise">深度多尺度降噪 (Denoise)</option>
+          <option value="bg_extract">大尺度光害剥离 (Background Extract)</option>
+          <option value="custom">自定义 ONNX 模型直通 (Custom .onnx)</option>
+        </select>
+      </div>
+      ${sliderField("ai-tile-size", "滑窗分块尺寸 (px)", 64, 512, 32, 256)}
+      ${sliderField("ai-overlap", "羽化重叠宽度 (px)", 16, 96, 8, 32)}
+      ${sliderField("ai-blend", "混合比例", 0.1, 1.0, 0.05, 1.0, (v) => v.toFixed(2))}
+      <div class="checkbox-row"><label><input id="ai-coreml" type="checkbox" checked /> 优先启用 Apple Silicon CoreML 加速</label></div>
+      <div class="checkbox-row"><label><input id="ai-create-new" type="checkbox" /> 输出为新图像文档</label></div>
+      <div class="action-bar">
+        <button id="btn-run-ai" class="btn btn-amber">执行分块 AI 推理</button>
+      </div>`;
+
+    bindSliderReadout("ai-tile-size");
+    bindSliderReadout("ai-overlap");
+    bindSliderReadout("ai-blend", (v) => v.toFixed(2));
+
+    const refreshAiStatus = async () => {
+      try {
+        const st = await api.aiStatus();
+        const stEl = document.getElementById("ai-rt-status");
+        if (stEl) {
+          stEl.textContent = st.available
+            ? `ONNX Runtime ${st.version} · ${st.coreml_available ? "CoreML 就绪" : "CPU"}`
+            : "ONNX Runtime 未安装";
+        }
+        const sel = document.getElementById("ai-model-select");
+        if (sel) {
+          const cur = sel.value;
+          sel.innerHTML = `<option value="builtin">内置 32-bit 分块宿主 (Builtin Tiled)</option>` +
+            (st.models || []).map((m) => `<option value="${m.name}">${m.name} (${m.size_kb} KB)</option>`).join("");
+          if ([...sel.options].some((o) => o.value === cur)) sel.value = cur;
+        }
+      } catch (_) {}
+    };
+    refreshAiStatus();
+
+    document.getElementById("ai-onnx-file").addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const up = await api.aiUploadModel(f);
+        await refreshAiStatus();
+        const sel = document.getElementById("ai-model-select");
+        if (sel) sel.value = up.model.name;
+        showToast(`模型 ${up.model.name} 加载成功`);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      e.target.value = "";
+    });
+
+    document.getElementById("btn-run-ai").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开一张图像", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.aiRun({
+          doc_id: doc.id,
+          task: document.getElementById("ai-task-select").value,
+          model_name: document.getElementById("ai-model-select").value,
+          tile_size: parseInt(document.getElementById("ai-tile-size").value, 10),
+          overlap: parseInt(document.getElementById("ai-overlap").value, 10),
+          blend_amount: parseFloat(document.getElementById("ai-blend").value),
+          prefer_coreml: document.getElementById("ai-coreml").checked,
+          create_new: document.getElementById("ai-create-new").checked,
+        });
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(Boolean(res.created_new));
+        showToast(`分块推理完成 (${res.ai_info.provider || res.ai_info.engine} · ${res.ai_info.tiles_run} 块)`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  // Schema-driven standardized inspector for v3 processes (geometry, linear_fit, color_saturation, masked_stretch, mmt, tgv_denoise, unsharp_mask, dynamic_psf_deconv)
+  const spec = catalogMap[pid];
+  if (spec) {
+    renderSchemaInspector(spec, titleEl, body, doc);
+  }
+}
+
+function renderSchemaInspector(spec, titleEl, body, doc) {
+  titleEl.textContent = spec.name;
+  const stageName = spec.stage === "linear" ? "线性阶段" : spec.stage === "nonlinear" ? "非线性阶段" : "通用几何";
+
+  const fieldsHtml = spec.params
+    .map((p) => {
+      const fid = `sch-${spec.id}-${p.name}`;
+      if (p.type === "float" || p.type === "int") {
+        const fmt = p.type === "int" ? (v) => String(Math.round(v)) : (v) => Number(v).toFixed(p.step && p.step < 0.01 ? 3 : 2);
+        return sliderField(fid, p.label, p.min ?? 0, p.max ?? 1, p.step ?? 0.05, p.default, fmt);
+      }
+      if (p.type === "bool") {
+        return `<div class="checkbox-row"><label><input id="${fid}" type="checkbox" ${p.default ? "checked" : ""} /> ${p.label}</label></div>`;
+      }
+      if (p.type === "select") {
+        const opts = (p.options || [])
+          .map((o) => `<option value="${o.value}" ${String(o.value) === String(p.default) ? "selected" : ""}>${o.label}</option>`)
+          .join("");
+        return `<div class="param-row"><label>${p.label}</label><select id="${fid}">${opts}</select></div>`;
+      }
+      return "";
+    })
+    .join("");
+
+  const psfMeasureHtml =
+    spec.id === "dynamic_psf_deconv"
+      ? `<div class="action-bar"><button id="btn-measure-psf" class="btn btn-cyan">测量视场星点 PSF</button><span id="psf-readout" class="mono muted"></span></div>`
+      : "";
+
+  body.innerHTML = `
+    ${tipBox(stageName, spec.tip)}
+    ${psfMeasureHtml}
+    ${fieldsHtml}
+    <div class="checkbox-row">
+      <label><input id="sch-live-preview" type="checkbox" /> 实时预览效果（不修改历史，可搭配分屏对比）</label>
+    </div>
+    <div class="action-bar">
+      <button id="btn-run-schema" class="btn btn-amber">应用 ${spec.tag}</button>
+    </div>`;
+
+  const readParams = () => {
+    const out = {};
+    for (const p of spec.params) {
+      const el = document.getElementById(`sch-${spec.id}-${p.name}`);
+      if (!el) continue;
+      if (p.type === "bool") out[p.name] = el.checked;
+      else if (p.type === "int") out[p.name] = parseInt(el.value, 10);
+      else if (p.type === "float") out[p.name] = parseFloat(el.value);
+      else out[p.name] = el.value;
+    }
+    return out;
+  };
+
+  const triggerPreview = () => {
+    const liveChk = document.getElementById("sch-live-preview");
+    if (!liveChk || !liveChk.checked || !doc) return;
+    clearTimeout(livePreviewTimer);
+    livePreviewTimer = setTimeout(async () => {
+      try {
+        const blob = await api.previewGenericProcess(doc.id, spec.id, readParams());
+        await viewport.setLivePreviewBlob(blob);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    }, 150);
+  };
+
+  for (const p of spec.params) {
+    const fid = `sch-${spec.id}-${p.name}`;
+    const el = document.getElementById(fid);
+    if (!el) continue;
+    if (p.type === "float" || p.type === "int") {
+      const fmt = p.type === "int" ? (v) => String(Math.round(v)) : (v) => Number(v).toFixed(p.step && p.step < 0.01 ? 3 : 2);
+      bindSliderReadout(fid, fmt);
+    }
+    el.addEventListener("input", triggerPreview);
+    el.addEventListener("change", triggerPreview);
+  }
+
+  document.getElementById("sch-live-preview")?.addEventListener("change", (e) => {
+    if (e.target.checked) {
+      if (!doc) {
+        e.target.checked = false;
+        return showToast("请先打开或加载图像", "warn");
+      }
+      triggerPreview();
+    } else {
+      viewport.clearLivePreview();
+    }
+  });
+
+  document.getElementById("btn-measure-psf")?.addEventListener("click", async () => {
+    if (!doc) return showToast("请先打开图像", "warn");
+    const res = await api.getDynamicPsf(doc.id);
+    const psf = res.psf;
+    document.getElementById("psf-readout").textContent = `FWHM=${psf.median_fwhm}px · σ=${psf.psf_sigma} (${psf.star_count}星)`;
+  });
+
+  document.getElementById("btn-run-schema").addEventListener("click", async (e) => {
+    if (!doc) return showToast("请先打开或加载图像", "warn");
+    const btn = e.target;
+    btn.disabled = true;
+    const liveChk = document.getElementById("sch-live-preview");
+    if (liveChk) liveChk.checked = false;
+    viewport.clearLivePreview();
+    try {
+      const res = await api.runGenericProcess(doc.id, spec.id, readParams());
+      store.upsertDocument(res.document);
+      await refreshWorkspace(spec.id === "geometry");
+      if (res.meta && res.meta.effective_sigma) {
+        showToast(`${spec.name} 完成 (实测 PSF σ=${res.meta.effective_sigma})`);
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+async function loadDemoNebula() {
+  const res = await api.createDemoDocument();
+  store.upsertDocument(res.document);
+  store.activeDocId = res.document.id;
+  await refreshWorkspace(true);
+  renderInspector();
+  showToast("已生成 M42 合成线性星云 (含光害梯度与星点)");
+}
+
+async function handleFileUploads(files) {
+  for (const f of files) {
+    try {
+      const res = await api.uploadDocument(f);
+      store.upsertDocument(res.document);
+      store.activeDocId = res.document.id;
+      showToast(`已打开 ${res.document.name}`);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  }
+  await refreshWorkspace(true);
+  renderInspector();
+}
+
+function initWorkflowAndRecipes() {
+  // Guided Workflow Ribbon clicks
+  document.querySelectorAll(".wf-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      const target = pill.dataset.wf;
+      if (target === "stacking") {
+        document.getElementById("btn-open-stacking").click();
+        return;
+      }
+      if (target === "export") {
+        const doc = store.getActiveDoc();
+        if (!doc) return showToast("请先打开或生成图像", "warn");
+        document.getElementById("btn-export-modal").click();
+        return;
+      }
+      store.activeProcessId = target;
+      store.roiMode = false;
+      renderProcessExplorer();
+      renderInspector();
+      updateTopbarControls();
+      viewport.draw();
+    });
+  });
+
+  // 1-Click Auto Pipeline
+  document.getElementById("btn-auto-pipeline").addEventListener("click", async (e) => {
+    const doc = store.getActiveDoc();
+    if (!doc) return showToast("请先打开或生成一张线性图像", "warn");
+    const preset = document.getElementById("auto-preset-select").value;
+    const btn = e.target;
+    btn.disabled = true;
+    const status = document.getElementById("status-message");
+    if (status) status.textContent = "正在执行一键智能后期流程...";
+    try {
+      const res = await api.runProcess("auto-pipeline", { doc_id: doc.id, preset });
+      store.upsertDocument(res.document);
+      await refreshWorkspace(false);
+      renderInspector();
+      showToast(`已完成「${res.preset}」，可在左侧历史记录查看或撤销任意步骤`);
+      if (status) status.textContent = "一键智能后期完成 — 按住空格键对比原图/上一步";
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Save Recipe JSON
+  document.getElementById("btn-save-recipe").addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    try {
+      const recipe = await api.getDocumentRecipe(doc.id);
+      if (!recipe.steps || recipe.steps.length === 0) {
+        return showToast("当前历史无可导出配方步骤", "warn");
+      }
+      const blob = new Blob([JSON.stringify(recipe, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${recipe.name || "astrolab_recipe"}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`已保存 ${recipe.steps.length} 步处理配方（可用于 ./astrolab process 批处理）`);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  // Import & Replay Recipe JSON
+  document.getElementById("recipe-upload-input").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    const doc = store.getActiveDoc();
+    if (!doc) return showToast("请先打开一张目标图像", "warn");
+    try {
+      const parsed = JSON.parse(await file.text());
+      const steps = Array.isArray(parsed) ? parsed : parsed.steps;
+      if (!Array.isArray(steps) || !steps.length) {
+        return showToast("配方 JSON 格式无效", "error");
+      }
+      const res = await api.runProcess("recipe/run", { doc_id: doc.id, steps });
+      store.upsertDocument(res.document);
+      await refreshWorkspace(false);
+      showToast(`已成功回放配方 (${steps.length} 步)`);
+    } catch (err) {
+      showToast(`配方执行失败: ${err.message}`, "error");
+    }
+  });
+
+  // Quality modal close
+  document.getElementById("btn-close-quality").addEventListener("click", () => {
+    document.getElementById("quality-modal").classList.add("hidden");
+  });
+
+  // Benchmark modal
+  const bmModal = document.getElementById("benchmark-modal");
+  document.getElementById("btn-open-benchmark")?.addEventListener("click", () => bmModal.classList.remove("hidden"));
+  document.getElementById("btn-close-benchmark")?.addEventListener("click", () => bmModal.classList.add("hidden"));
+  document.getElementById("btn-run-benchmark")?.addEventListener("click", async (e) => {
+    const btn = e.target;
+    const bodyEl = document.getElementById("benchmark-body");
+    const sumEl = document.getElementById("benchmark-summary");
+    btn.disabled = true;
+    sumEl.textContent = "正在运行 16 项物理真值反演测试...";
+    try {
+      const res = await api.runBenchmark();
+      sumEl.textContent = `通过 ${res.passed}/${res.total} (${res.score_pct}%) · 总耗时 ${res.total_ms} ms`;
+      sumEl.style.color = res.overall_pass ? "var(--accent-green)" : "var(--accent-red)";
+      bodyEl.innerHTML = res.checks
+        .map(
+          (c) => `
+        <tr>
+          <td title="${c.detail}">${c.name}</td>
+          <td class="${c.passed ? "badge-pass" : "badge-fail"}">${c.passed ? "PASS" : "FAIL"}</td>
+          <td>${c.measured}</td>
+          <td class="muted">${c.threshold}</td>
+          <td>${c.elapsed_ms} ms</td>
+        </tr>`
+        )
+        .join("");
+    } catch (err) {
+      sumEl.textContent = `运行失败: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Mosaic modal
+  const mosaicModal = document.getElementById("mosaic-modal");
+  document.getElementById("btn-open-mosaic")?.addEventListener("click", () => mosaicModal.classList.remove("hidden"));
+  document.getElementById("btn-close-mosaic")?.addEventListener("click", () => mosaicModal.classList.add("hidden"));
+  document.getElementById("btn-demo-mosaic")?.addEventListener("click", async (e) => {
+    const btn = e.target;
+    const statusEl = document.getElementById("mosaic-status");
+    const featherPx = parseInt(document.getElementById("mosaic-feather")?.value || "48", 10);
+    const matchGrad = document.getElementById("mosaic-match")?.checked ?? true;
+    const blendMode = document.getElementById("mosaic-blend")?.value || "feather";
+    btn.disabled = true;
+    statusEl.textContent = `正在生成 2 帧重叠面板并执行 (${blendMode}) 拼接...`;
+    try {
+      const res = await api.runMosaicDemo(featherPx, matchGrad, blendMode);
+      for (const pd of res.panel_docs || []) store.upsertDocument(pd);
+      store.upsertDocument(res.document);
+      store.activeDocId = res.document.id;
+      mosaicModal.classList.add("hidden");
+      await refreshWorkspace(true);
+      renderInspector();
+      showToast(`马赛克拼接完成 (${res.mosaic_info.width}×${res.mosaic_info.height} · ${blendMode})`);
+    } catch (err) {
+      statusEl.textContent = `失败: ${err.message}`;
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  document.getElementById("btn-run-mosaic")?.addEventListener("click", async (e) => {
+    const files = document.getElementById("mosaic-files")?.files;
+    if (!files || files.length < 2) {
+      return showToast("请至少选择 2 张有重叠区域的面板图像", "warn");
+    }
+    const btn = e.target;
+    const statusEl = document.getElementById("mosaic-status");
+    const fd = new FormData();
+    for (const f of files) fd.append("panels", f);
+    fd.append("feather_px", document.getElementById("mosaic-feather")?.value || "48");
+    fd.append("match_gradients", document.getElementById("mosaic-match")?.checked ? "true" : "false");
+    fd.append("blend_mode", document.getElementById("mosaic-blend")?.value || "feather");
+    btn.disabled = true;
+    statusEl.textContent = `正在配准并融合 ${files.length} 个面板...`;
+    try {
+      const res = await api.stitchMosaicForm(fd);
+      store.upsertDocument(res.document);
+      store.activeDocId = res.document.id;
+      mosaicModal.classList.add("hidden");
+      await refreshWorkspace(true);
+      renderInspector();
+      showToast(`马赛克拼接完成 (${res.mosaic_info.width}×${res.mosaic_info.height})`);
+    } catch (err) {
+      statusEl.textContent = `拼接失败: ${err.message}`;
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Save & Load .astrolab project files
+  document.getElementById("btn-save-project")?.addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return showToast("请先打开或生成图像", "warn");
+    window.location.href = api.projectSaveUrl(doc.id);
+    showToast("正在导出 .astrolab 工程归档（含完整历史与蒙版）");
+  });
+
+  document.getElementById("project-upload-input")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const res = await api.loadProjectFile(file);
+      store.upsertDocument(res.document);
+      store.activeDocId = res.document.id;
+      await refreshWorkspace(true);
+      renderInspector();
+      showToast(`已非破坏式恢复工程 ${res.document.name} (${res.document.history.length} 节点)`);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  // Batch Processing Container Modal
+  const batchModal = document.getElementById("batch-modal");
+  document.getElementById("btn-open-batch")?.addEventListener("click", () => {
+    const listEl = document.getElementById("batch-doc-list");
+    if (!store.documents.length) {
+      listEl.innerHTML = `<div class="empty-hint">暂无已打开图像</div>`;
+    } else {
+      listEl.innerHTML = store.documents
+        .map(
+          (d) => `<label style="display:flex;align-items:center;gap:6px;padding:3px 2px;cursor:pointer;">
+            <input type="checkbox" class="batch-doc-chk" value="${d.id}" checked />
+            <span>${d.name}</span>
+            <span class="mono muted">(${d.width}×${d.height})</span>
+          </label>`
+        )
+        .join("");
+    }
+    batchModal.classList.remove("hidden");
+  });
+  document.getElementById("btn-close-batch")?.addEventListener("click", () => batchModal.classList.add("hidden"));
+  document.getElementById("btn-run-batch")?.addEventListener("click", async (e) => {
+    const docIds = Array.from(document.querySelectorAll(".batch-doc-chk:checked")).map((el) => el.value);
+    if (!docIds.length) return showToast("请至少勾选 1 个目标图像", "warn");
+    const src = document.getElementById("batch-source").value;
+    const btn = e.target;
+    btn.disabled = true;
+    try {
+      let steps = [];
+      if (src === "current_recipe") {
+        const active = store.getActiveDoc();
+        if (!active) throw new Error("当前没有活动图像可提取配方");
+        const rec = await api.getRecipe(active.id);
+        steps = rec.steps || [];
+      } else {
+        const presetId = src.split(":")[1];
+        const presetMap = {
+          broadband_nebula: [
+            { op: "gradient_correction", label: "GC 自动去光害", params: { scale: 4.0, smoothness: 0.6, structure_protection: 0.8 } },
+            { op: "spcc", label: "SPCC 光谱色彩校准", params: { white_ref: "G2V", sensor_profile: "generic_osc" } },
+            { op: "mas", label: "MAS 自适应拉伸", params: { target_bg: 0.2, aggressiveness: 0.65, highlight_protect: 0.75, color_preserve: 0.85 } },
+          ],
+          narrowband_sho: [
+            { op: "gradient_correction", label: "GC 自动去光害", params: { scale: 4.0, smoothness: 0.6, structure_protection: 0.8 } },
+            { op: "nbn", label: "NBN (SHO)", params: { palette: "SHO", oiii_boost: 1.45, sii_boost: 1.25 } },
+            { op: "mas", label: "MAS 自适应拉伸", params: { target_bg: 0.18, aggressiveness: 0.7 } },
+          ],
+          galaxy_detail: [
+            { op: "gradient_correction", label: "GC 自动去光害", params: { scale: 4.0, smoothness: 0.6, structure_protection: 0.8 } },
+            { op: "dynamic_psf_deconv", label: "DynamicPSF 反卷积", params: { iterations: 8, deringing: 0.015 } },
+            { op: "mas", label: "MAS 自适应拉伸", params: { target_bg: 0.18, aggressiveness: 0.65 } },
+          ],
+        };
+        steps = presetMap[presetId] || [];
+      }
+      if (!steps.length) throw new Error("所选处理链为空，请先执行一些操作或选择内置流程");
+      const res = await api.runBatchApply(docIds, steps);
+      for (const updated of res.documents || []) store.upsertDocument(updated);
+      batchModal.classList.add("hidden");
+      await refreshWorkspace(false);
+      showToast(`批量容器已完成：成功处理 ${res.processed_count} 个文档 (${steps.length} 步)`);
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Non-destructive history step edit modal
+  const editStepModal = document.getElementById("edit-step-modal");
+  document.getElementById("btn-close-edit-step")?.addEventListener("click", () => {
+    editStepModal.classList.add("hidden");
+    editingStepState = null;
+  });
+  document.getElementById("btn-apply-edit-step")?.addEventListener("click", async (e) => {
+    if (!editingStepState) return;
+    const btn = e.target;
+    btn.disabled = true;
+    const nextParams = { ...editingStepState.params };
+    if (editingStepState.spec) {
+      for (const p of editingStepState.spec.params) {
+        const el = document.getElementById(`edit-step-${p.name}`);
+        if (!el) continue;
+        if (p.type === "bool") nextParams[p.name] = el.checked;
+        else if (p.type === "int") nextParams[p.name] = parseInt(el.value, 10);
+        else if (p.type === "float") nextParams[p.name] = parseFloat(el.value);
+        else nextParams[p.name] = el.value;
+      }
+    } else {
+      for (const [k, v] of Object.entries(editingStepState.params)) {
+        const el = document.getElementById(`edit-raw-${k}`);
+        if (!el) continue;
+        if (typeof v === "boolean") nextParams[k] = el.checked;
+        else if (typeof v === "number") nextParams[k] = Number.isInteger(v) ? parseInt(el.value, 10) : parseFloat(el.value);
+        else if (typeof v === "string") nextParams[k] = el.value;
+      }
+    }
+    try {
+      const res = await api.editHistoryStep(editingStepState.docId, editingStepState.index, nextParams);
+      store.upsertDocument(res.document);
+      editStepModal.classList.add("hidden");
+      editingStepState = null;
+      await refreshWorkspace(false);
+      showToast("参数已更新并重算所有下游步骤");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+function initTopbarAndShortcuts() {
+  document.getElementById("file-upload-input").addEventListener("change", (e) => {
+    if (e.target.files.length) handleFileUploads(e.target.files);
+    e.target.value = "";
+  });
+
+  document.getElementById("btn-load-demo").addEventListener("click", loadDemoNebula);
+  document.getElementById("btn-empty-demo").addEventListener("click", loadDemoNebula);
+
+  document.getElementById("btn-zoom-fit").addEventListener("click", () => viewport.fitToScreen());
+  document.getElementById("btn-zoom-100").addEventListener("click", () => viewport.zoom100());
+  document.getElementById("btn-sync-view")?.addEventListener("click", () => {
+    store.syncView = !store.syncView;
+    updateTopbarControls();
+    showToast(store.syncView ? "已开启多文档同步缩放/平移对比" : "已关闭同步视图");
+  });
+
+  document.getElementById("btn-stf-toggle").addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const res = await api.updateSTF(doc.id, { enabled: !doc.stf_enabled, auto: !doc.stf_enabled });
+    store.upsertDocument(res.document);
+    await refreshWorkspace(false);
+  });
+
+  document.getElementById("btn-stf-link").addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const res = await api.updateSTF(doc.id, { linked: !doc.stf_linked, auto: true });
+    store.upsertDocument(res.document);
+    await refreshWorkspace(false);
+  });
+
+  document.getElementById("btn-stf-bake").addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const res = await api.bakeSTF(doc.id);
+    store.upsertDocument(res.document);
+    await refreshWorkspace(false);
+    showToast("已将当前 STF 拉伸永久写入图像");
+  });
+
+  document.getElementById("btn-split-toggle").addEventListener("click", () => {
+    store.splitMode = !store.splitMode;
+    updateTopbarControls();
+    viewport.draw();
+  });
+
+  document.getElementById("btn-mask-overlay").addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc || !doc.mask_doc_id) return;
+    const res = await api.runProcess("mask/attach", {
+      doc_id: doc.id,
+      mask_doc_id: doc.mask_doc_id,
+      enabled: doc.mask_enabled,
+      inverted: doc.mask_inverted,
+      show_overlay: !doc.mask_show_overlay,
+    });
+    store.upsertDocument(res.document);
+    await refreshWorkspace(false);
+  });
+
+  document.getElementById("btn-wcs-overlay")?.addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    store.wcsOverlay = !store.wcsOverlay;
+    if (store.wcsOverlay) {
+      try {
+        const ann = await api.getAnnotations(doc.id, store.wcsLayers);
+        store.wcsAnnotations = ann;
+        if (!ann?.has_wcs) {
+          store.wcsOverlay = false;
+          showToast("当前图像尚无 WCS 坐标，请在左侧点击「WCS 天体测量与星图标注」求解", "warn");
+        }
+      } catch (err) {
+        store.wcsOverlay = false;
+        showToast(err.message, "error");
+      }
+    } else {
+      store.wcsAnnotations = null;
+    }
+    updateTopbarControls();
+    viewport.draw();
+  });
+
+  document.getElementById("btn-undo").addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const res = await api.undo(doc.id);
+    store.upsertDocument(res.document);
+    await refreshWorkspace(false);
+  });
+
+  document.getElementById("btn-redo").addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const res = await api.redo(doc.id);
+    store.upsertDocument(res.document);
+    await refreshWorkspace(false);
+  });
+
+  document.getElementById("btn-hist-log").addEventListener("click", (e) => {
+    store.histLogScale = !store.histLogScale;
+    e.target.classList.toggle("active", store.histLogScale);
+    renderHistogram();
+  });
+
+  document.querySelectorAll("[data-hzoom]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const z = parseInt(btn.dataset.hzoom || "1", 10);
+      store.histZoom = z;
+      document.querySelectorAll("[data-hzoom]").forEach((b) => b.classList.toggle("active", b === btn));
+      const doc = store.getActiveDoc();
+      if (doc) {
+        try {
+          store.histogramData = await api.getHistogram(doc.id, 0.0, 1.0 / z);
+          renderHistogram();
+        } catch (_) {}
+      }
+    });
+  });
+
+  let stfSliderTimer = null;
+  const pushManualStf = () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const sh = parseFloat(document.getElementById("stf-sl-shadows").value);
+    const mt = parseFloat(document.getElementById("stf-sl-midtones").value);
+    const hi = parseFloat(document.getElementById("stf-sl-highlights").value);
+    document.getElementById("stf-sl-shadows-val").textContent = sh.toFixed(3);
+    document.getElementById("stf-sl-midtones-val").textContent = mt.toFixed(3);
+    document.getElementById("stf-sl-highlights-val").textContent = hi.toFixed(3);
+    clearTimeout(stfSliderTimer);
+    stfSliderTimer = setTimeout(async () => {
+      try {
+        const res = await api.updateSTF(doc.id, {
+          enabled: true,
+          auto: false,
+          stf_params: { shadows: [sh, sh, sh], midtones: [mt, mt, mt], highlights: [hi, hi, hi] },
+        });
+        store.upsertDocument(res.document);
+        await viewport.loadPreview(false);
+      } catch (_) {}
+    }, 90);
+  };
+  ["stf-sl-shadows", "stf-sl-midtones", "stf-sl-highlights"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", pushManualStf);
+  });
+  document.getElementById("btn-stf-auto-reset")?.addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const res = await api.updateSTF(doc.id, { enabled: true, auto: true });
+    store.upsertDocument(res.document);
+    syncManualStfControls();
+    await viewport.loadPreview(false);
+    showToast("已重置为 Auto-STF");
+  });
+
+  document.getElementById("btn-ruler-mode")?.addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    store.rulerMode = !store.rulerMode;
+    if (!store.rulerMode) {
+      store.rulerLine = null;
+      store.rulerResult = null;
+    }
+    updateTopbarControls();
+    viewport.draw();
+  });
+
+  const expModal = document.getElementById("export-modal");
+  document.getElementById("btn-export-modal").addEventListener("click", () => expModal.classList.remove("hidden"));
+  document.getElementById("btn-close-export").addEventListener("click", () => expModal.classList.add("hidden"));
+  document.getElementById("btn-confirm-export").addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const fmt = document.getElementById("export-fmt").value;
+    const applyStf = document.getElementById("export-apply-stf").checked;
+    window.location.href = api.exportUrl(doc.id, fmt, applyStf);
+    expModal.classList.add("hidden");
+  });
+
+  const vc = document.getElementById("viewport-container");
+  vc.addEventListener("dragover", (e) => e.preventDefault());
+  vc.addEventListener("drop", (e) => {
+    e.preventDefault();
+    if (e.dataTransfer?.files?.length) handleFileUploads(e.dataTransfer.files);
+  });
+
+  window.addEventListener("keydown", async (e) => {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    if (e.code === "Space" && !e.repeat) {
+      const doc = store.getActiveDoc();
+      if (doc && doc.history_index > 0) {
+        e.preventDefault();
+        store.blinkActive = true;
+        document.getElementById("blink-badge").classList.remove("hidden");
+        viewport.draw();
+      }
+    } else if (e.key === "a" || e.key === "A") {
+      document.getElementById("btn-stf-toggle").click();
+    } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+      e.preventDefault();
+      if (e.shiftKey) document.getElementById("btn-redo").click();
+      else document.getElementById("btn-undo").click();
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "Space" && store.blinkActive) {
+      store.blinkActive = false;
+      document.getElementById("blink-badge").classList.add("hidden");
+      viewport.draw();
+    }
+  });
+}
+
+async function bootstrap() {
+  viewport = new ViewportController(
+    document.getElementById("viewport-canvas"),
+    document.getElementById("viewport-container"),
+    () => {
+      const el = document.getElementById("dbe-count");
+      if (el) el.textContent = String(store.dbeSamples.length);
+    },
+    () => {
+      const el = document.getElementById("roi-readout");
+      if (el && store.roi) {
+        el.textContent = `x=${store.roi.x}, y=${store.roi.y}, ${store.roi.w}×${store.roi.h}`;
+      }
+      updateTopbarControls();
+    },
+    () => {
+      const srcEl = document.getElementById("clone-source-readout");
+      if (srcEl) {
+        srcEl.textContent = store.cloneSource
+          ? `(${store.cloneSource.x}, ${store.cloneSource.y})`
+          : "未设置 (请在画布 Shift+点击 取样)";
+      }
+      const cntEl = document.getElementById("clone-stroke-count");
+      if (cntEl) cntEl.textContent = String(store.cloneStrokes.length);
+      const pickBtn = document.getElementById("btn-cs-pick");
+      if (pickBtn) pickBtn.textContent = store.clonePickingSource ? "请在画布点击源点..." : "重设取样源点";
+    },
+    async (line) => {
+      const doc = store.getActiveDoc();
+      if (!doc || !line) return;
+      try {
+        store.rulerResult = await api.measureDistance({
+          doc_id: doc.id,
+          x1: line.x1,
+          y1: line.y1,
+          x2: line.x2,
+          y2: line.y2,
+        });
+        viewport.draw();
+        if (store.rulerResult.has_wcs) {
+          showToast(`角距: ${store.rulerResult.arcmin}′ (${store.rulerResult.arcsec}″) · PA ${store.rulerResult.pa_deg}°`);
+        }
+      } catch (_) {}
+    },
+    () => {
+      const cnt = document.getElementById("mk-game-count");
+      if (cnt) cnt.textContent = String(store.gameEllipses.length);
+    }
+  );
+  renderProcessExplorer();
+  renderInspector();
+  initTopbarAndShortcuts();
+  initWorkflowAndRecipes();
+  initBlinkModal();
+  initStackingModal(async (fit) => {
+    await refreshWorkspace(fit);
+    renderInspector();
+  });
+
+  try {
+    const [docRes, catRes, astRes] = await Promise.all([
+      api.listDocuments(),
+      api.getCatalog(),
+      api.getAstrometryCatalog(),
+    ]);
+    for (const item of catRes.processes || []) {
+      catalogMap[item.id] = item;
+    }
+    astrometryCatalog = astRes.objects || [];
+    store.astrometrySummary = astRes.summary || null;
+    store.documents = docRes.documents || [];
+    if (store.documents.length > 0) {
+      store.activeDocId = store.documents[0].id;
+    }
+    await refreshWorkspace(true);
+    renderInspector();
+  } catch (err) {
+    showToast(`后端连接失败: ${err.message}`, "error");
+  }
+}
+
+bootstrap();

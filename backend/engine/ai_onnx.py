@@ -1,0 +1,342 @@
+"""Local ONNX Runtime / CoreML Tiled Blending Inference Host for AstroLab v6.0."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+
+try:
+    import onnxruntime as ort
+except Exception:  # pragma: no cover
+    ort = None  # type: ignore[assignment]
+
+MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+
+
+def _pb_varint(val: int) -> bytes:
+    out = bytearray()
+    v = int(val)
+    while v >= 0x80:
+        out.append((v & 0x7F) | 0x80)
+        v >>= 7
+    out.append(v & 0x7F)
+    return bytes(out)
+
+
+def _pb_bytes(field_no: int, payload: bytes) -> bytes:
+    return _pb_varint((field_no << 3) | 2) + _pb_varint(len(payload)) + payload
+
+
+def _pb_int64(field_no: int, val: int) -> bytes:
+    return _pb_varint((field_no << 3) | 0) + _pb_varint(val)
+
+
+def _pb_str(field_no: int, text: str) -> bytes:
+    return _pb_bytes(field_no, text.encode("utf-8"))
+
+
+def build_minimal_onnx_test_model(channels: int = 3) -> bytes:
+    """Build a valid ONNX IR v7 / opset 13 Identity graph purely in Python."""
+    def _dim_param(name: str) -> bytes:
+        return _pb_str(2, name)
+
+    def _dim_val(v: int) -> bytes:
+        return _pb_int64(1, v)
+
+    shape = (
+        _pb_bytes(1, _dim_param("N"))
+        + _pb_bytes(1, _dim_val(channels))
+        + _pb_bytes(1, _dim_param("H"))
+        + _pb_bytes(1, _dim_param("W"))
+    )
+    tensor_t = _pb_int64(1, 1) + _pb_bytes(2, shape)  # elem_type = FLOAT (1)
+    type_proto = _pb_bytes(1, tensor_t)
+    val_in = _pb_str(1, "input") + _pb_bytes(2, type_proto)
+    val_out = _pb_str(1, "output") + _pb_bytes(2, type_proto)
+    node = _pb_str(1, "input") + _pb_str(2, "output") + _pb_str(4, "Identity")
+    graph = (
+        _pb_bytes(1, node)
+        + _pb_str(2, "astrolab_identity")
+        + _pb_bytes(11, val_in)
+        + _pb_bytes(12, val_out)
+    )
+    opset = _pb_str(1, "") + _pb_int64(2, 13)
+    model = (
+        _pb_int64(1, 7)
+        + _pb_str(2, "AstroLab")
+        + _pb_bytes(7, graph)
+        + _pb_bytes(8, opset)
+    )
+    return model
+
+
+def _tile_weight_1d(length: int, overlap: int, is_start: bool, is_end: bool) -> np.ndarray:
+    w = np.ones(length, dtype=np.float64)
+    ov = min(int(overlap), length // 2)
+    if ov <= 0:
+        return w
+    t = np.linspace(0.0, 1.0, ov, dtype=np.float64)
+    ramp = 0.05 + 0.95 * (0.5 - 0.5 * np.cos(np.pi * t))
+    if not is_start:
+        w[:ov] *= ramp
+    if not is_end:
+        w[-ov:] *= ramp[::-1]
+    return w
+
+
+def tiled_blend_apply(
+    data: np.ndarray,
+    tile_fn: Callable[[np.ndarray], np.ndarray],
+    tile_size: int = 256,
+    overlap: int = 32,
+) -> tuple[np.ndarray, int]:
+    """Run arbitrary tile_fn over overlapping tiles and feather-blend back into float32 [0, 1]."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    h, w = work.shape[:2]
+    ts = max(32, int(tile_size))
+    ov = max(8, min(ts // 3, int(overlap)))
+
+    pad_h = max(0, ts - h)
+    pad_w = max(0, ts - w)
+    if pad_h > 0 or pad_w > 0:
+        if work.ndim == 2:
+            padded = np.pad(work, ((0, pad_h), (0, pad_w)), mode="reflect")
+        else:
+            padded = np.pad(work, ((0, pad_h), (0, pad_w), (0, 0)), mode="reflect")
+    else:
+        padded = work
+
+    ph, pw = padded.shape[:2]
+    step = max(16, ts - ov)
+
+    ys = list(range(0, max(1, ph - ts + 1), step))
+    if ys[-1] + ts < ph:
+        ys.append(ph - ts)
+    xs = list(range(0, max(1, pw - ts + 1), step))
+    if xs[-1] + ts < pw:
+        xs.append(pw - ts)
+
+    acc = np.zeros_like(padded, dtype=np.float64)
+    w_sum = np.zeros((ph, pw), dtype=np.float64)
+    tiles_run = 0
+
+    for y0 in ys:
+        is_top = y0 == 0
+        is_bot = y0 + ts >= ph
+        wy = _tile_weight_1d(ts, ov, is_top, is_bot)
+        for x0 in xs:
+            is_left = x0 == 0
+            is_right = x0 + ts >= pw
+            wx = _tile_weight_1d(ts, ov, is_left, is_right)
+            win = np.outer(wy, wx)
+
+            tile = padded[y0 : y0 + ts, x0 : x0 + ts]
+            out_tile = np.clip(tile_fn(tile).astype(np.float64), 0.0, 1.0)
+            if out_tile.ndim == 3:
+                acc[y0 : y0 + ts, x0 : x0 + ts] += out_tile * win[..., np.newaxis]
+            else:
+                acc[y0 : y0 + ts, x0 : x0 + ts] += out_tile * win
+            w_sum[y0 : y0 + ts, x0 : x0 + ts] += win
+            tiles_run += 1
+
+    denom = w_sum[..., np.newaxis] if padded.ndim == 3 else w_sum
+    merged = np.clip(acc / np.maximum(denom, 1e-8), 0.0, 1.0).astype(np.float32)
+    return merged[:h, :w], tiles_run
+
+
+def get_onnx_runtime_info() -> dict[str, Any]:
+    """Inspect onnxruntime availability, Apple CoreML EP status, and locally staged .onnx models."""
+    models: list[dict[str, Any]] = []
+    if MODEL_DIR.exists():
+        for p in sorted(MODEL_DIR.glob("*.onnx")):
+            models.append(
+                {
+                    "name": p.name,
+                    "size_kb": round(p.stat().st_size / 1024.0, 1),
+                }
+            )
+    if ort is None:
+        return {
+            "available": False,
+            "version": None,
+            "providers": [],
+            "coreml_available": False,
+            "models": models,
+        }
+    provs = list(ort.get_available_providers())
+    return {
+        "available": True,
+        "version": str(ort.__version__),
+        "providers": provs,
+        "coreml_available": "CoreMLExecutionProvider" in provs,
+        "models": models,
+    }
+
+
+def _open_session(model_source: bytes | str | Path, prefer_coreml: bool = True):
+    if ort is None:
+        raise RuntimeError("当前环境未安装 onnxruntime")
+    src = str(model_source) if isinstance(model_source, Path) else model_source
+    provs = ["CPUExecutionProvider"]
+    if prefer_coreml and "CoreMLExecutionProvider" in ort.get_available_providers():
+        provs = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+    try:
+        sess = ort.InferenceSession(src, providers=provs)
+    except Exception:
+        sess = ort.InferenceSession(src, providers=["CPUExecutionProvider"])
+    active = sess.get_providers()[0] if sess.get_providers() else "CPUExecutionProvider"
+    return sess, active
+
+
+def save_onnx_model(filename: str, raw_bytes: bytes) -> dict[str, Any]:
+    """Validate and store a user-supplied .onnx model under models/."""
+    if not raw_bytes:
+        raise ValueError("空模型文件")
+    sess, _ = _open_session(raw_bytes, prefer_coreml=False)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename).name).strip("._") or "model.onnx"
+    if not safe.lower().endswith(".onnx"):
+        safe += ".onnx"
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    dest = MODEL_DIR / safe
+    dest.write_bytes(raw_bytes)
+    return {
+        "name": safe,
+        "size_kb": round(len(raw_bytes) / 1024.0, 1),
+        "inputs": [{"name": i.name, "shape": list(i.shape)} for i in sess.get_inputs()],
+        "outputs": [{"name": o.name, "shape": list(o.shape)} for o in sess.get_outputs()],
+    }
+
+
+def run_onnx_tiled(
+    data: np.ndarray,
+    model_source: bytes | str | Path,
+    tile_size: int = 256,
+    overlap: int = 32,
+    prefer_coreml: bool = True,
+    blend_amount: float = 1.0,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Run tiled float32 inference using an ONNX model with optional CoreML acceleration."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    sess, active_provider = _open_session(model_source, prefer_coreml=prefer_coreml)
+    inp_meta = sess.get_inputs()[0]
+    out_meta = sess.get_outputs()[0]
+    in_shape = list(inp_meta.shape)
+
+    # Detect layout (NCHW vs NHWC) and fixed spatial size if non-dynamic
+    layout = "NCHW"
+    expected_c = 3 if work.ndim == 3 else 1
+    eff_ts = int(tile_size)
+    if len(in_shape) == 4:
+        c1, c3 = in_shape[1], in_shape[3]
+        if isinstance(c3, int) and c3 in (1, 3) and not (isinstance(c1, int) and c1 in (1, 3)):
+            layout = "NHWC"
+            expected_c = c3
+            if isinstance(in_shape[1], int) and in_shape[1] >= 32:
+                eff_ts = in_shape[1]
+        else:
+            layout = "NCHW"
+            if isinstance(c1, int) and c1 in (1, 3):
+                expected_c = c1
+            if isinstance(in_shape[2], int) and in_shape[2] >= 32:
+                eff_ts = in_shape[2]
+
+    def _infer_tile(tile: np.ndarray) -> np.ndarray:
+        was_mono = tile.ndim == 2
+        t_in = tile
+        if expected_c == 3 and was_mono:
+            t_in = np.repeat(t_in[..., np.newaxis], 3, axis=2)
+        elif expected_c == 1 and not was_mono:
+            t_in = (0.2126 * t_in[..., 0] + 0.7152 * t_in[..., 1] + 0.0722 * t_in[..., 2]).astype(np.float32)
+
+        if layout == "NCHW":
+            arr = (
+                t_in[np.newaxis, np.newaxis, :, :]
+                if t_in.ndim == 2
+                else np.transpose(t_in, (2, 0, 1))[np.newaxis, :, :, :]
+            ).astype(np.float32)
+        else:
+            arr = (
+                t_in[np.newaxis, :, :, np.newaxis]
+                if t_in.ndim == 2
+                else t_in[np.newaxis, :, :, :]
+            ).astype(np.float32)
+
+        pred = sess.run([out_meta.name], {inp_meta.name: arr})[0]
+        if layout == "NCHW":
+            out_arr = np.transpose(pred[0], (1, 2, 0)) if pred.ndim == 4 else pred[0]
+        else:
+            out_arr = pred[0]
+
+        if out_arr.ndim == 3 and out_arr.shape[2] == 1:
+            out_arr = out_arr[..., 0]
+        if was_mono and out_arr.ndim == 3:
+            out_arr = (0.2126 * out_arr[..., 0] + 0.7152 * out_arr[..., 1] + 0.0722 * out_arr[..., 2]).astype(np.float32)
+        elif not was_mono and out_arr.ndim == 2:
+            out_arr = np.repeat(out_arr[..., np.newaxis], 3, axis=2)
+        return np.clip(out_arr.astype(np.float32, copy=False), 0.0, 1.0)
+
+    merged, tiles_run = tiled_blend_apply(work, _infer_tile, tile_size=eff_ts, overlap=overlap)
+    amt = float(np.clip(blend_amount, 0.0, 1.0))
+    blended = np.clip(work * (1.0 - amt) + merged * amt, 0.0, 1.0).astype(np.float32)
+    return blended, {
+        "engine": "onnxruntime",
+        "provider": active_provider,
+        "layout": layout,
+        "tile_size": eff_ts,
+        "overlap": int(overlap),
+        "tiles_run": tiles_run,
+    }
+
+
+def run_ai_task(
+    data: np.ndarray,
+    task: str = "starless",
+    model_name: str = "builtin",
+    tile_size: int = 256,
+    overlap: int = 32,
+    blend_amount: float = 1.0,
+    prefer_coreml: bool = True,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Run local ONNX tiled inference (when model_name != 'builtin') or builtin tiled AI-parity engine."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    mname = (model_name or "builtin").strip()
+    if mname and mname != "builtin":
+        mpath = Path(mname)
+        if not mpath.exists():
+            mpath = MODEL_DIR / Path(mname).name
+        if not mpath.exists():
+            raise FileNotFoundError(f"未找到 ONNX 模型: {mname}")
+        return run_onnx_tiled(
+            work,
+            mpath,
+            tile_size=tile_size,
+            overlap=overlap,
+            prefer_coreml=prefer_coreml,
+            blend_amount=blend_amount,
+        )
+
+    from backend.engine.background import gradient_correction
+    from backend.engine.denoise_sharpen import mmt_denoise, separate_stars
+
+    t_norm = (task or "starless").lower()
+    if t_norm == "denoise":
+        fn = lambda tile: mmt_denoise(tile, n_layers=3, amount=0.6)
+    elif t_norm == "bg_extract":
+        fn = lambda tile: gradient_correction(tile, scale=4.0, smoothness=0.6, structure_protection=0.8)[0]
+    else:
+        t_norm = "starless"
+        fn = lambda tile: separate_stars(tile, sensitivity=3.5, halo_radius=3)[0]
+
+    merged, tiles_run = tiled_blend_apply(work, fn, tile_size=tile_size, overlap=overlap)
+    amt = float(np.clip(blend_amount, 0.0, 1.0))
+    blended = np.clip(work * (1.0 - amt) + merged * amt, 0.0, 1.0).astype(np.float32)
+    return blended, {
+        "engine": "builtin_tiled",
+        "task": t_norm,
+        "tile_size": int(tile_size),
+        "overlap": int(overlap),
+        "tiles_run": tiles_run,
+    }

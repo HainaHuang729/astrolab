@@ -1,0 +1,1005 @@
+"""Pre-processing pipeline (WBPP 2.x): calibration, Dark optimization, SubframeSelector, LocalNorm, FastIntegration, Drizzle."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+import cv2
+import numpy as np
+from scipy.ndimage import gaussian_filter, maximum_filter, median_filter
+from scipy.optimize import minimize_scalar
+from scipy.spatial import cKDTree
+
+
+def build_master_frame(frames: list[np.ndarray], method: str = "median") -> np.ndarray:
+    """Combine calibration frames (Bias, Dark, Flat, FlatDark) into a master frame."""
+    if not frames:
+        raise ValueError("校准帧列表为空")
+    stack = np.stack([f.astype(np.float32, copy=False) for f in frames], axis=0)
+    if method == "mean":
+        return np.clip(np.mean(stack, axis=0), 0.0, 1.0).astype(np.float32)
+    return np.clip(np.median(stack, axis=0), 0.0, 1.0).astype(np.float32)
+
+
+def _optimize_dark_scale(base_light: np.ndarray, dark_signal: np.ndarray) -> float:
+    """Estimate optimal Dark scaling factor k by minimizing high-pass thermal/hot-pixel residual."""
+    h, w = base_light.shape[:2]
+    # Use up to 512x512 center crop at full pixel resolution so single hot pixels are preserved
+    y0, y1 = max(0, h // 2 - 256), min(h, h // 2 + 256)
+    x0, x1 = max(0, w // 2 - 256), min(w, w // 2 + 256)
+    l_crop = base_light[y0:y1, x0:x1]
+    d_crop = dark_signal[y0:y1, x0:x1]
+    if l_crop.ndim == 3:
+        l_crop = 0.2126 * l_crop[..., 0] + 0.7152 * l_crop[..., 1] + 0.0722 * l_crop[..., 2]
+        d_crop = 0.2126 * d_crop[..., 0] + 0.7152 * d_crop[..., 1] + 0.0722 * d_crop[..., 2]
+
+    # High-pass filter isolates pixel-level dark pattern & hot pixels while canceling smooth nebula/vignetting
+    hp_l = l_crop - median_filter(l_crop, size=3, mode="reflect")
+    hp_d = d_crop - median_filter(d_crop, size=3, mode="reflect")
+    if float(np.std(hp_d)) < 1e-6:
+        return 1.0
+
+    def _loss(k: float) -> float:
+        return float(np.mean(np.abs(hp_l - float(k) * hp_d)))
+
+    opt = minimize_scalar(_loss, bounds=(0.2, 2.5), method="bounded")
+    return float(opt.x) if opt.success else 1.0
+
+
+def calibrate_light(
+    light: np.ndarray,
+    master_bias: np.ndarray | None = None,
+    master_dark: np.ndarray | None = None,
+    master_flat: np.ndarray | None = None,
+    master_flat_dark: np.ndarray | None = None,
+    dark_optimization: bool = False,
+    pedestal: float = 0.0,
+) -> np.ndarray:
+    """Calibrate light frame with Bias, Dark (optional thermal scaling), Flat/FlatDark, and output pedestal."""
+    work = light.astype(np.float32, copy=True)
+
+    if master_dark is not None and master_dark.shape == work.shape:
+        if dark_optimization:
+            if master_bias is not None and master_bias.shape == work.shape:
+                work = work - master_bias
+                dark_sig = master_dark - master_bias
+            else:
+                dark_sig = master_dark
+            k = _optimize_dark_scale(work, dark_sig)
+            work = work - k * dark_sig
+        else:
+            work = work - master_dark
+    elif master_bias is not None and master_bias.shape == work.shape:
+        work = work - master_bias
+
+    if master_flat is not None and master_flat.shape == work.shape:
+        flat_corr = master_flat.astype(np.float32, copy=True)
+        if master_flat_dark is not None and master_flat_dark.shape == flat_corr.shape:
+            flat_corr = np.maximum(flat_corr - master_flat_dark, 1e-4)
+        elif master_bias is not None and master_bias.shape == flat_corr.shape:
+            flat_corr = np.maximum(flat_corr - master_bias, 1e-4)
+
+        if flat_corr.ndim == 2:
+            norm = max(float(np.median(flat_corr)), 1e-4)
+            work = work / np.maximum(flat_corr / norm, 1e-4)
+        else:
+            for c in range(flat_corr.shape[2]):
+                norm = max(float(np.median(flat_corr[..., c])), 1e-4)
+                work[..., c] = work[..., c] / np.maximum(flat_corr[..., c] / norm, 1e-4)
+
+    if pedestal > 0.0:
+        work = work + float(pedestal)
+
+    return np.clip(work, 0.0, 1.0).astype(np.float32)
+
+
+def cosmetic_correction(
+    img: np.ndarray,
+    hot_sigma: float = 5.0,
+    cold_sigma: float = 5.0,
+) -> np.ndarray:
+    """Detect and replace isolated hot/cold pixels with 3x3 local median."""
+    def _clean_plane(p: np.ndarray) -> np.ndarray:
+        med_local = median_filter(p, size=3, mode="reflect")
+        diff = p - med_local
+        mad = max(float(np.median(np.abs(diff))) * 1.4826, 1e-5)
+        bad = (diff > float(hot_sigma) * mad) | (diff < -float(cold_sigma) * mad)
+        return np.where(bad, med_local, p).astype(np.float32)
+
+    if img.ndim == 2:
+        return _clean_plane(img)
+    out = np.empty_like(img, dtype=np.float32)
+    for c in range(img.shape[2]):
+        out[..., c] = _clean_plane(img[..., c])
+    return out
+
+
+def debayer(mono_img: np.ndarray, pattern: str = "RGGB") -> np.ndarray:
+    """Debayer a 2D Bayer CFA float32 frame into RGB float32 using OpenCV."""
+    if mono_img.ndim != 2:
+        return mono_img.astype(np.float32, copy=False)
+    code_map = {
+        "RGGB": cv2.COLOR_BAYER_BG2RGB,
+        "BGGR": cv2.COLOR_BAYER_RG2RGB,
+        "GRBG": cv2.COLOR_BAYER_GB2RGB,
+        "GBRG": cv2.COLOR_BAYER_GR2RGB,
+    }
+    code = code_map.get(pattern.upper())
+    if code is None:
+        raise ValueError(f"不支持的 Bayer 排列: {pattern}")
+    u16 = np.clip(mono_img * 65535.0 + 0.5, 0, 65535).astype(np.uint16)
+    rgb16 = cv2.cvtColor(u16, code)
+    return (rgb16.astype(np.float32) / 65535.0).astype(np.float32)
+
+
+def detect_stars(
+    img: np.ndarray,
+    threshold_sigma: float = 5.5,
+    max_stars: int = 80,
+) -> list[dict[str, float]]:
+    """Detect stars with subpixel centroids, flux, FWHM, and elongation eccentricity."""
+    lum = (
+        img.astype(np.float32, copy=False)
+        if img.ndim == 2
+        else (0.2126 * img[..., 0] + 0.7152 * img[..., 1] + 0.0722 * img[..., 2]).astype(np.float32)
+    )
+    h, w = lum.shape
+    smooth = gaussian_filter(lum, sigma=1.3)
+    bg_med = float(np.median(smooth))
+    bg_mad = max(float(np.median(np.abs(smooth - bg_med))) * 1.4826, 1e-5)
+    bg_sub = smooth - bg_med
+    thresh = float(threshold_sigma) * bg_mad
+
+    local_max = maximum_filter(bg_sub, size=9, mode="constant")
+    peaks = (bg_sub == local_max) & (bg_sub > thresh)
+    peaks[:6, :] = False
+    peaks[-6:, :] = False
+    peaks[:, :6] = False
+    peaks[:, -6:] = False
+
+    ys, xs = np.where(peaks)
+    if len(xs) == 0:
+        return []
+
+    peak_vals = bg_sub[ys, xs]
+    order = np.argsort(-peak_vals)[: max_stars * 2]
+
+    stars: list[dict[str, float]] = []
+    raw_sub = np.maximum(lum - bg_med, 0.0)
+    for idx in order:
+        px, py = int(xs[idx]), int(ys[idx])
+        x0, x1 = max(0, px - 4), min(w, px + 5)
+        y0, y1 = max(0, py - 4), min(h, py + 5)
+        patch = raw_sub[y0:y1, x0:x1]
+        total_flux = float(np.sum(patch))
+        if total_flux <= 1e-6:
+            continue
+        gy, gx = np.mgrid[y0:y1, x0:x1]
+        cx = float(np.sum(gx * patch) / total_flux)
+        cy = float(np.sum(gy * patch) / total_flux)
+        dx = gx - cx
+        dy = gy - cy
+        mu20 = float(np.sum((dx * dx) * patch) / total_flux)
+        mu02 = float(np.sum((dy * dy) * patch) / total_flux)
+        mu11 = float(np.sum((dx * dy) * patch) / total_flux)
+        var_r = mu20 + mu02
+        fwhm = 2.355 * float(np.sqrt(max(var_r * 0.5, 0.2)))
+        diff = mu20 - mu02
+        rad = float(np.hypot(diff, 2.0 * mu11))
+        lam1 = max((mu20 + mu02 + rad) * 0.5, 1e-6)
+        lam2 = max((mu20 + mu02 - rad) * 0.5, 1e-6)
+        ecc = float(np.sqrt(max(0.0, 1.0 - lam2 / lam1)))
+        if 1.0 <= fwhm <= 14.0:
+            stars.append(
+                {
+                    "x": cx,
+                    "y": cy,
+                    "flux": total_flux,
+                    "fwhm": fwhm,
+                    "eccentricity": ecc,
+                }
+            )
+        if len(stars) >= max_stars:
+            break
+
+    return stars
+
+
+def measure_subframe_quality(img: np.ndarray, stars: list[dict[str, float]] | None = None) -> dict[str, Any]:
+    """Compute SubframeSelector-style metrics (FWHM, eccentricity, noise MAD, quality score)."""
+    lum = (
+        img.astype(np.float32, copy=False)
+        if img.ndim == 2
+        else (0.2126 * img[..., 0] + 0.7152 * img[..., 1] + 0.0722 * img[..., 2]).astype(np.float32)
+    )
+    h, w = lum.shape
+    step = max(1, min(h, w) // 256)
+    sample = lum[::step, ::step]
+    bg_med = float(np.median(sample))
+    noise_mad = max(float(np.median(np.abs(sample - bg_med))) * 1.4826, 1e-6)
+
+    det = stars if stars is not None else detect_stars(img, threshold_sigma=5.5, max_stars=80)
+    star_count = len(det)
+    med_fwhm = float(np.median([s["fwhm"] for s in det])) if det else 0.0
+    med_ecc = float(np.median([s.get("eccentricity", 0.0) for s in det])) if det else 0.0
+    med_flux = float(np.median([s.get("flux", 0.05) for s in det])) if det else 0.01
+
+    score = float(
+        max(star_count, 1)
+        / ((max(med_fwhm, 1.2) ** 2) * max(noise_mad * 1000.0, 0.2) * (1.0 + med_ecc))
+    )
+    # PixInsight WBPP PSFSignalWeight: SNR^2 / PSF_area / (1 + 0.5 * ecc)
+    psf_signal_weight = float(
+        ((med_flux / (max(noise_mad, 1e-5) * max(med_fwhm, 1.0))) ** 2)
+        / (1.0 + 0.5 * med_ecc)
+        * 1e-4
+    )
+    return {
+        "star_count": star_count,
+        "median_fwhm": round(med_fwhm, 3),
+        "median_eccentricity": round(med_ecc, 3),
+        "noise_mad": round(noise_mad, 6),
+        "bg_median": round(bg_med, 6),
+        "quality_score": round(score, 4),
+        "psf_signal_weight": round(max(psf_signal_weight, 1e-4), 4),
+    }
+
+
+def _triangle_descriptors(stars: list[dict[str, float]], limit: int = 28) -> tuple[np.ndarray, list[tuple[int, int, int]]]:
+    """Compute scale- and rotation-invariant triangle side-ratio features."""
+    pts = np.array([[s["x"], s["y"]] for s in stars[:limit]], dtype=np.float64)
+    n = len(pts)
+    feats: list[tuple[float, float]] = []
+    tris: list[tuple[int, int, int]] = []
+    if n < 3:
+        return np.empty((0, 2), dtype=np.float64), []
+
+    for i in range(n - 2):
+        for j in range(i + 1, n - 1):
+            dij = float(np.linalg.norm(pts[i] - pts[j]))
+            if dij < 10.0:
+                continue
+            for k in range(j + 1, n):
+                dik = float(np.linalg.norm(pts[i] - pts[k]))
+                djk = float(np.linalg.norm(pts[j] - pts[k]))
+                sides = sorted([(dij, i, j), (dik, i, k), (djk, j, k)], key=lambda t: t[0])
+                d1, d2, d3 = sides[0][0], sides[1][0], sides[2][0]
+                if d1 < 8.0 or d3 < 15.0:
+                    continue
+                all_idx = {i, j, k}
+                v1 = (all_idx - {sides[0][1], sides[0][2]}).pop()
+                v2 = (all_idx - {sides[1][1], sides[1][2]}).pop()
+                v3 = (all_idx - {sides[2][1], sides[2][2]}).pop()
+                feats.append((d2 / d3, d1 / d3))
+                tris.append((v1, v2, v3))
+
+    return np.asarray(feats, dtype=np.float64), tris
+
+
+def align_frame(
+    target: np.ndarray,
+    ref_stars: list[dict[str, float]],
+    target_stars: list[dict[str, float]],
+    ref_shape: tuple[int, int],
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Register target frame onto reference star positions via triangle invariants + RANSAC."""
+    h, w = ref_shape
+    f_ref, t_ref = _triangle_descriptors(ref_stars)
+    f_tgt, t_tgt = _triangle_descriptors(target_stars)
+
+    if len(f_ref) < 3 or len(f_tgt) < 3:
+        return target.copy(), {
+            "success": False,
+            "dx": 0.0,
+            "dy": 0.0,
+            "angle_deg": 0.0,
+            "scale": 1.0,
+            "inliers": 0,
+            "reason": "星点数量不足",
+        }
+
+    tree = cKDTree(f_ref)
+    dists, idxs = tree.query(f_tgt, distance_upper_bound=0.015)
+
+    votes: dict[tuple[int, int], int] = defaultdict(int)
+    for t_i, (dist, r_i) in enumerate(zip(dists, idxs)):
+        if not np.isfinite(dist) or r_i >= len(t_ref):
+            continue
+        tv1, tv2, tv3 = t_tgt[t_i]
+        rv1, rv2, rv3 = t_ref[r_i]
+        votes[(tv1, rv1)] += 1
+        votes[(tv2, rv2)] += 1
+        votes[(tv3, rv3)] += 1
+
+    if len(votes) < 3:
+        return target.copy(), {
+            "success": False,
+            "dx": 0.0,
+            "dy": 0.0,
+            "angle_deg": 0.0,
+            "scale": 1.0,
+            "inliers": 0,
+            "reason": "星点三角形匹配失败",
+        }
+
+    sorted_pairs = sorted(votes.items(), key=lambda kv: -kv[1])[:40]
+    src_pts = np.array([[target_stars[ti]["x"], target_stars[ti]["y"]] for (ti, _), _ in sorted_pairs], dtype=np.float32)
+    dst_pts = np.array([[ref_stars[ri]["x"], ref_stars[ri]["y"]] for (_, ri), _ in sorted_pairs], dtype=np.float32)
+
+    mat, inliers = cv2.estimateAffinePartial2D(
+        src_pts,
+        dst_pts,
+        method=cv2.RANSAC,
+        ransacReprojThreshold=2.5,
+        maxIters=2000,
+    )
+    if mat is None or inliers is None or int(np.sum(inliers)) < 3:
+        return target.copy(), {
+            "success": False,
+            "dx": 0.0,
+            "dy": 0.0,
+            "angle_deg": 0.0,
+            "scale": 1.0,
+            "inliers": 0,
+            "reason": "RANSAC 变换估计失败",
+        }
+
+    aligned = cv2.warpAffine(
+        target.astype(np.float32, copy=False),
+        mat,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+    scale = float(np.hypot(mat[0, 0], mat[1, 0]))
+    angle_deg = float(np.degrees(np.arctan2(mat[1, 0], mat[0, 0])))
+    cx, cy = w * 0.5, h * 0.5
+    new_cx = mat[0, 0] * cx + mat[0, 1] * cy + mat[0, 2]
+    new_cy = mat[1, 0] * cx + mat[1, 1] * cy + mat[1, 2]
+
+    return np.clip(aligned, 0.0, 1.0).astype(np.float32), {
+        "success": True,
+        "dx": round(float(new_cx - cx), 2),
+        "dy": round(float(new_cy - cy), 2),
+        "angle_deg": round(angle_deg, 3),
+        "scale": round(scale, 5),
+        "inliers": int(np.sum(inliers)),
+        "matrix": mat.tolist(),
+    }
+
+
+def align_frame_tps(
+    target: np.ndarray,
+    ref_stars: list[dict[str, float]],
+    target_stars: list[dict[str, float]],
+    ref_shape: tuple[int, int],
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """2-stage alignment: RANSAC similarity + 2D Thin-Plate Spline (TPS) non-rigid distortion correction."""
+    from scipy.interpolate import RBFInterpolator
+
+    affine_out, info = align_frame(target, ref_stars, target_stars, ref_shape)
+    if not info.get("success"):
+        return affine_out, info
+
+    h, w = ref_shape
+    aff_stars = detect_stars(affine_out, threshold_sigma=5.0, max_stars=80)
+    if len(ref_stars) < 8 or len(aff_stars) < 8:
+        info["tps_applied"] = False
+        return affine_out, info
+
+    ref_pts = np.array([[s["x"], s["y"]] for s in ref_stars], dtype=np.float64)
+    aff_pts = np.array([[s["x"], s["y"]] for s in aff_stars], dtype=np.float64)
+    tree = cKDTree(aff_pts)
+    dists, idxs = tree.query(ref_pts, distance_upper_bound=6.5)
+
+    ctrl_ref = []
+    ctrl_delta = []
+    for ri, (d, ai) in enumerate(zip(dists, idxs)):
+        if np.isfinite(d) and ai < len(aff_pts):
+            ctrl_ref.append(ref_pts[ri])
+            # Source displacement relative to reference pixel: src_x = ref_x + dx
+            ctrl_delta.append(aff_pts[ai] - ref_pts[ri])
+
+    if len(ctrl_ref) < 8:
+        info["tps_applied"] = False
+        return affine_out, info
+
+    src_xy = np.asarray(ctrl_ref, dtype=np.float64)
+    dxy = np.asarray(ctrl_delta, dtype=np.float64)
+    # Reject isolated false match outliers before fitting TPS
+    med_d = np.median(dxy, axis=0)
+    keep = np.linalg.norm(dxy - med_d, axis=1) <= 5.5
+    if int(np.sum(keep)) < 8:
+        info["tps_applied"] = False
+        return affine_out, info
+    src_xy = src_xy[keep]
+    dxy = dxy[keep]
+
+    try:
+        rbf = RBFInterpolator(src_xy, dxy, kernel="thin_plate_spline", smoothing=0.8)
+    except Exception:
+        info["tps_applied"] = False
+        return affine_out, info
+
+    gn = 33
+    gy_c, gx_c = np.mgrid[0 : h - 1 : complex(0, gn), 0 : w - 1 : complex(0, gn)]
+    grid_pts = np.column_stack([gx_c.ravel(), gy_c.ravel()])
+    pred_d = rbf(grid_pts).reshape(gn, gn, 2)
+    pred_d = np.clip(pred_d, -12.0, 12.0).astype(np.float32)
+
+    dx_full = cv2.resize(pred_d[..., 0], (w, h), interpolation=cv2.INTER_CUBIC)
+    dy_full = cv2.resize(pred_d[..., 1], (w, h), interpolation=cv2.INTER_CUBIC)
+    yy_f, xx_f = np.mgrid[0:h, 0:w].astype(np.float32)
+    map_x = (xx_f + dx_full).astype(np.float32)
+    map_y = (yy_f + dy_full).astype(np.float32)
+
+    tps_out = cv2.remap(
+        affine_out,
+        map_x,
+        map_y,
+        interpolation=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+    info["tps_applied"] = True
+    info["tps_controls"] = int(len(src_xy))
+    return np.clip(tps_out, 0.0, 1.0).astype(np.float32), info
+
+
+def local_normalize(
+    target: np.ndarray,
+    reference: np.ndarray,
+    scale_px: int = 48,
+) -> np.ndarray:
+    """Match target frame's large-scale sky gradient & contrast to reference frame (LocalNormalization)."""
+    if target.shape != reference.shape:
+        return target
+    h, w = target.shape[:2]
+    # Active mask excludes zero-padded registration borders
+    if target.ndim == 2:
+        active = target > 1e-6
+    else:
+        active = np.max(target, axis=2) > 1e-6
+    if not np.any(active):
+        return target
+
+    def _smooth_bg(plane: np.ndarray) -> tuple[np.ndarray, float, float]:
+        vals = plane[active]
+        med = float(np.median(vals))
+        mad = max(float(np.median(np.abs(vals - med))) * 1.4826, 1e-5)
+        clipped = np.where(active, np.minimum(plane, med + 2.5 * mad), med).astype(np.float32)
+        ds_w = max(8, w // 4)
+        ds_h = max(8, h // 4)
+        small = cv2.resize(clipped, (ds_w, ds_h), interpolation=cv2.INTER_AREA)
+        sig = max(2.0, float(scale_px) / 4.0)
+        bg_small = cv2.GaussianBlur(small, (0, 0), sigmaX=sig, sigmaY=sig)
+        bg_full = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_CUBIC)
+        return bg_full, med, mad
+
+    def _norm_plane(t_p: np.ndarray, r_p: np.ndarray) -> np.ndarray:
+        bg_r, _, mad_r = _smooth_bg(r_p)
+        bg_t, _, mad_t = _smooth_bg(t_p)
+        gain = float(np.clip(mad_r / max(mad_t, 1e-5), 0.7, 1.4))
+        out_p = bg_r + (t_p - bg_t) * gain
+        return np.where(active, np.clip(out_p, 0.0, 1.0), 0.0).astype(np.float32)
+
+    if target.ndim == 2:
+        return _norm_plane(target, reference)
+    out = np.empty_like(target, dtype=np.float32)
+    for c in range(target.shape[2]):
+        out[..., c] = _norm_plane(target[..., c], reference[..., c])
+    return out
+
+
+def integrate_frames(
+    frames: list[np.ndarray],
+    method: str = "winsorized_sigma",
+    sigma_low: float = 3.0,
+    sigma_high: float = 3.0,
+    max_iters: int = 5,
+    weights: list[float] | None = None,
+) -> np.ndarray:
+    """Stack aligned frames: Average, Median, FastIntegration, Sigma Clip, or Winsorized Sigma Clip."""
+    if not frames:
+        raise ValueError("待叠加图像列表为空")
+    if len(frames) == 1:
+        return frames[0].astype(np.float32, copy=False)
+
+    stack = np.stack([f.astype(np.float32, copy=False) for f in frames], axis=0)
+    n_frames = stack.shape[0]
+    m = method.lower()
+
+    if weights is not None and len(weights) == n_frames:
+        w_arr = np.asarray(weights, dtype=np.float32)
+        w_arr = np.maximum(w_arr, 1e-4)
+        w_arr = w_arr / float(np.sum(w_arr))
+    else:
+        w_arr = np.full(n_frames, 1.0 / n_frames, dtype=np.float32)
+    w_shape = (n_frames,) + (1,) * (stack.ndim - 1)
+    w_broad = w_arr.reshape(w_shape)
+
+    if m == "average":
+        return np.clip(np.sum(stack * w_broad, axis=0), 0.0, 1.0).astype(np.float32)
+    if m == "median":
+        return np.clip(np.median(stack, axis=0), 0.0, 1.0).astype(np.float32)
+    if m == "fast":
+        # FastIntegration: single-pass vectorized trimmed mean (reject lowest & highest pixel at each site)
+        if n_frames >= 4:
+            sorted_s = np.sort(stack, axis=0)
+            return np.clip(np.mean(sorted_s[1:-1], axis=0), 0.0, 1.0).astype(np.float32)
+        return np.clip(np.mean(stack, axis=0), 0.0, 1.0).astype(np.float32)
+
+    if m == "esd":
+        # Generalized Extreme Studentized Deviate (Rosner sequential outlier rejection)
+        from scipy.stats import t as student_t
+
+        max_out = max(1, min(n_frames - 3, int(round(0.30 * n_frames))))
+        if n_frames >= 5:
+            valid_e = np.ones(stack.shape, dtype=bool)
+            step_order = np.full(stack.shape, n_frames + 1, dtype=np.int32)
+            last_sig_k = np.zeros(stack.shape[1:], dtype=np.int32)
+            for k in range(max_out):
+                nk = n_frames - k
+                p_crit = 1.0 - 0.05 / (2.0 * nk)
+                t_crit = float(student_t.ppf(p_crit, max(1, nk - 2)))
+                lam = ((nk - 1.0) * t_crit) / np.sqrt((nk - 2.0 + t_crit * t_crit) * nk)
+
+                cnt = np.sum(valid_e, axis=0, keepdims=True)
+                s_v = np.where(valid_e, stack, 0.0)
+                mu = np.sum(s_v, axis=0, keepdims=True) / np.maximum(cnt, 1)
+                var = np.sum(np.where(valid_e, (stack - mu) ** 2, 0.0), axis=0, keepdims=True) / np.maximum(cnt - 1, 1)
+                sd = np.sqrt(np.maximum(var, 1e-12))
+                z = np.where(valid_e, np.abs(stack - mu) / sd, -1.0)
+                argmax_idx = np.argmax(z, axis=0)
+                max_z = np.take_along_axis(z, argmax_idx[None, ...], axis=0)[0]
+
+                step_mask = np.zeros(stack.shape, dtype=bool)
+                np.put_along_axis(step_mask, argmax_idx[None, ...], True, axis=0)
+                step_order = np.where(step_mask, k + 1, step_order)
+                last_sig_k = np.maximum(last_sig_k, np.where(max_z > lam, k + 1, 0))
+                valid_e = valid_e & (~step_mask)
+
+            valid = step_order > last_sig_k[None, ...]
+            w_valid = np.where(valid, w_broad, 0.0)
+            w_sum = np.sum(w_valid, axis=0)
+            weighted_sum = np.sum(np.where(valid, stack * w_broad, 0.0), axis=0)
+            out = np.where(w_sum > 1e-7, weighted_sum / np.maximum(w_sum, 1e-7), np.median(stack, axis=0))
+            return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+    if m == "linear_fit":
+        # LinearFit Clipping: regress core trimmed distribution (ignoring top/bottom outliers), then reject residuals
+        sorted_s = np.sort(stack, axis=0)
+        order = np.argsort(stack, axis=0)
+        t_axis = np.linspace(-1.0, 1.0, n_frames, dtype=np.float32).reshape((n_frames,) + (1,) * (stack.ndim - 1))
+        lo_i = max(1, n_frames // 5) if n_frames >= 6 else 0
+        hi_i = min(n_frames - 1, n_frames - max(1, n_frames // 4)) if n_frames >= 6 else n_frames
+        if hi_i - lo_i < 2:
+            lo_i, hi_i = 0, n_frames
+        core_s = sorted_s[lo_i:hi_i]
+        core_t = t_axis[lo_i:hi_i]
+        ct_mean = float(np.mean(core_t))
+        ct_c = core_t - ct_mean
+        denom = max(float(np.sum(ct_c * ct_c)), 1e-6)
+        b_core = np.mean(core_s, axis=0, keepdims=True)
+        m_fit = np.sum((core_s - b_core) * ct_c, axis=0, keepdims=True) / denom
+        pred = b_core + m_fit * (t_axis - ct_mean)
+        resid = sorted_s - pred
+        core_mad = np.maximum(np.median(np.abs(resid[lo_i:hi_i]), axis=0, keepdims=True) * 1.4826, 1e-4)
+        valid_sorted = (resid >= -float(sigma_low) * core_mad) & (resid <= float(sigma_high) * core_mad)
+        any_ok = np.any(valid_sorted, axis=0, keepdims=True)
+        valid_sorted = np.where(any_ok, valid_sorted, True)
+        w_sorted = np.take_along_axis(np.broadcast_to(w_broad, stack.shape), order, axis=0)
+        w_valid = np.where(valid_sorted, w_sorted, 0.0)
+        w_sum = np.sum(w_valid, axis=0)
+        out = np.sum(np.where(valid_sorted, sorted_s * w_sorted, 0.0), axis=0) / np.maximum(w_sum, 1e-7)
+        return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+    if m == "winsorized_sigma":
+        from backend.engine.accel import winsorized_sigma_clip_fast
+
+        fast_res = winsorized_sigma_clip_fast(
+            stack, w_arr, sigma_low=sigma_low, sigma_high=sigma_high, max_iters=max_iters
+        )
+        if fast_res is not None:
+            return fast_res
+
+    valid = np.ones(stack.shape, dtype=bool)
+    for _ in range(max_iters):
+        masked = np.where(valid, stack, np.nan)
+        med = np.nanmedian(masked, axis=0)
+        if m == "winsorized_sigma":
+            mad = np.nanmedian(np.abs(masked - med), axis=0) * 1.4826
+            w_bound = 1.5 * np.maximum(mad, 1e-6)
+            wins = np.clip(masked, med - w_bound, med + w_bound)
+            center = np.nanmedian(wins, axis=0)
+            sigma = 1.134 * np.nanstd(wins, axis=0)
+        else:
+            center = np.nanmean(masked, axis=0)
+            sigma = np.nanstd(masked, axis=0)
+
+        sigma = np.maximum(sigma, 1e-6)
+        new_valid = (stack >= center - float(sigma_low) * sigma) & (
+            stack <= center + float(sigma_high) * sigma
+        )
+        if np.array_equal(new_valid, valid):
+            break
+        any_ok = np.any(new_valid, axis=0)
+        valid = np.where(any_ok[np.newaxis, ...], new_valid, valid)
+
+    w_valid = np.where(valid, w_broad, 0.0)
+    w_sum = np.sum(w_valid, axis=0)
+    weighted_sum = np.sum(np.where(valid, stack * w_broad, 0.0), axis=0)
+    fallback_med = np.median(stack, axis=0)
+    out = np.where(w_sum > 1e-7, weighted_sum / np.maximum(w_sum, 1e-7), fallback_med)
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+def drizzle_integrate(
+    frames: list[np.ndarray],
+    scale: int = 2,
+    method: str = "winsorized_sigma",
+    sigma_low: float = 2.8,
+    sigma_high: float = 2.8,
+    weights: list[float] | None = None,
+) -> np.ndarray:
+    """2x Fast Drizzle upsampled Lanczos integration for sub-pixel detail recovery."""
+    sc = max(2, min(3, int(scale)))
+    upscaled: list[np.ndarray] = []
+    for f in frames:
+        h, w = f.shape[:2]
+        up = cv2.resize(f, (w * sc, h * sc), interpolation=cv2.INTER_LANCZOS4)
+        upscaled.append(np.clip(up, 0.0, 1.0).astype(np.float32))
+    return integrate_frames(
+        upscaled,
+        method=method,
+        sigma_low=sigma_low,
+        sigma_high=sigma_high,
+        weights=weights,
+    )
+
+
+def cfa_drizzle_integrate(
+    cfa_frames: list[np.ndarray],
+    matrices: list[np.ndarray],
+    pattern: str = "RGGB",
+    scale: int = 2,
+    weights: list[float] | None = None,
+) -> np.ndarray:
+    """True CFA Bayer Drizzle: splat raw R/G/B photosites directly into upsampled RGB grid without pre-debayer blur."""
+    if not cfa_frames:
+        raise ValueError("CFA Drizzle 帧列表为空")
+    sc = max(2, min(3, int(scale)))
+    h, w = cfa_frames[0].shape[:2]
+    out_h, out_w = h * sc, w * sc
+    pat = pattern.upper()
+    pat_map = {
+        "RGGB": np.array([[0, 1], [1, 2]]),
+        "BGGR": np.array([[2, 1], [1, 0]]),
+        "GRBG": np.array([[1, 0], [2, 1]]),
+        "GBRG": np.array([[1, 2], [0, 1]]),
+    }.get(pat, np.array([[0, 1], [1, 2]]))
+
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    ch_grid = pat_map[(yy.astype(np.int32) & 1), (xx.astype(np.int32) & 1)]
+
+    w_arr = [float(wt) for wt in weights] if weights and len(weights) == len(cfa_frames) else [1.0] * len(cfa_frames)
+    acc_num = np.zeros((out_h, out_w, 3), dtype=np.float64)
+    acc_den = np.zeros((out_h, out_w, 3), dtype=np.float64)
+
+    for idx, frame in enumerate(cfa_frames):
+        f2d = frame if frame.ndim == 2 else (0.2126 * frame[..., 0] + 0.7152 * frame[..., 1] + 0.0722 * frame[..., 2])
+        m = np.asarray(matrices[idx], dtype=np.float32)
+        wt = max(w_arr[idx], 1e-4)
+
+        rx = (m[0, 0] * xx + m[0, 1] * yy + m[0, 2]) * sc
+        ry = (m[1, 0] * xx + m[1, 1] * yy + m[1, 2]) * sc
+        ix = np.floor(rx).astype(np.int32)
+        iy = np.floor(ry).astype(np.int32)
+        fx = rx - ix
+        fy = ry - iy
+
+        valid = (ix >= 0) & (ix < out_w - 1) & (iy >= 0) & (iy < out_h - 1)
+        for ch in (0, 1, 2):
+            cm = valid & (ch_grid == ch)
+            if not np.any(cm):
+                continue
+            vals = f2d[cm].astype(np.float64)
+            cx0 = ix[cm]
+            cy0 = iy[cm]
+            cfx = fx[cm].astype(np.float64)
+            cfy = fy[cm].astype(np.float64)
+
+            for ox, oy, wxy in (
+                (0, 0, (1.0 - cfx) * (1.0 - cfy)),
+                (1, 0, cfx * (1.0 - cfy)),
+                (0, 1, (1.0 - cfx) * cfy),
+                (1, 1, cfx * cfy),
+            ):
+                k = wt * wxy
+                np.add.at(acc_num[..., ch], (cy0 + oy, cx0 + ox), vals * k)
+                np.add.at(acc_den[..., ch], (cy0 + oy, cx0 + ox), k)
+
+    out = np.zeros((out_h, out_w, 3), dtype=np.float32)
+    for ch in (0, 1, 2):
+        num = acc_num[..., ch]
+        den = acc_den[..., ch]
+        # Smooth local interpolation only at empty holes where no Bayer photosite landed
+        if float(np.min(den)) <= 1e-7:
+            num_b = cv2.GaussianBlur(num.astype(np.float32), (0, 0), sigmaX=1.2)
+            den_b = cv2.GaussianBlur(den.astype(np.float32), (0, 0), sigmaX=1.2)
+            hole_val = num_b / np.maximum(den_b, 1e-6)
+            out[..., ch] = np.where(den > 1e-7, num / np.maximum(den, 1e-7), hole_val)
+        else:
+            out[..., ch] = num / den
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+def run_wbpp_pipeline(
+    light_items: list[tuple[str, np.ndarray]],
+    darks: list[np.ndarray] | None = None,
+    flats: list[np.ndarray] | None = None,
+    flat_darks: list[np.ndarray] | None = None,
+    biases: list[np.ndarray] | None = None,
+    do_cosmetic: bool = True,
+    debayer_pattern: str | None = None,
+    do_align: bool = True,
+    distortion_correction: bool = False,
+    dark_optimization: bool = False,
+    pedestal: float = 0.0,
+    do_local_norm: bool = False,
+    drizzle_scale: int = 1,
+    cfa_drizzle: bool = False,
+    use_quality_weights: bool = True,
+    max_fwhm: float = 0.0,
+    max_eccentricity: float = 0.0,
+    min_stars: int = 0,
+    excluded_filenames: set[str] | None = None,
+    integration_method: str = "winsorized_sigma",
+    sigma_low: float = 2.8,
+    sigma_high: float = 2.8,
+) -> tuple[np.ndarray, list[dict[str, Any]]]:
+    """Execute full WBPP 3.0: Calibration -> Cosmetic -> Debayer / CFA Drizzle -> SubframeSelector -> Alignment -> LocalNorm -> Integration/Drizzle."""
+    if not light_items:
+        raise ValueError("请至少提供 1 张亮场 (Light) 图像")
+
+    master_bias = build_master_frame(biases) if biases else None
+    master_dark = build_master_frame(darks) if darks else None
+    master_flat = build_master_frame(flats) if flats else None
+    master_flat_dark = build_master_frame(flat_darks) if flat_darks else None
+
+    use_cfa_drizzle = bool(cfa_drizzle and debayer_pattern and int(drizzle_scale) >= 2)
+    calibrated: list[tuple[str, np.ndarray]] = []
+    raw_cfa_list: list[np.ndarray] = []
+    for fname, frame in light_items:
+        cal = calibrate_light(
+            frame,
+            master_bias=master_bias,
+            master_dark=master_dark,
+            master_flat=master_flat,
+            master_flat_dark=master_flat_dark,
+            dark_optimization=dark_optimization,
+            pedestal=pedestal,
+        )
+        if do_cosmetic:
+            cal = cosmetic_correction(cal)
+        if use_cfa_drizzle and cal.ndim == 2:
+            raw_cfa_list.append(cal.copy())
+        if debayer_pattern and cal.ndim == 2:
+            cal = debayer(cal, pattern=debayer_pattern)
+        calibrated.append((fname, cal))
+
+    # Measure subframe quality to pick best reference frame & compute quality weights
+    frame_stars: list[list[dict[str, float]]] = []
+    frame_qualities: list[dict[str, Any]] = []
+    for _, img in calibrated:
+        stars = detect_stars(img) if (do_align or max_fwhm > 0 or max_eccentricity > 0 or use_quality_weights) else []
+        qual = measure_subframe_quality(img, stars=stars)
+        frame_stars.append(stars)
+        frame_qualities.append(qual)
+
+    excl = set(excluded_filenames or ())
+    # Pick best non-excluded frame as registration/normalization reference
+    candidates = [i for i, (fn, _) in enumerate(calibrated) if fn not in excl] or list(range(len(calibrated)))
+    ref_idx = max(candidates, key=lambda i: frame_qualities[i]["quality_score"])
+    ref_name, ref_img = calibrated[ref_idx]
+    ref_shape = (ref_img.shape[0], ref_img.shape[1])
+    ref_stars = frame_stars[ref_idx]
+
+    aligned_frames: list[np.ndarray] = []
+    accepted_cfa: list[np.ndarray] = []
+    accepted_mats: list[np.ndarray] = []
+    accepted_weights: list[float] = []
+    diagnostics: list[dict[str, Any]] = []
+
+    for idx, (fname, img) in enumerate(calibrated):
+        stars = frame_stars[idx]
+        qual = frame_qualities[idx]
+        fwhm = qual["median_fwhm"]
+        ecc = qual["median_eccentricity"]
+        q_score = qual["quality_score"]
+
+        # Subframe rejection check (never reject the reference frame itself)
+        reject_reason = None
+        if idx != ref_idx:
+            if fname in excl:
+                reject_reason = "手动剔除"
+            elif min_stars > 0 and len(stars) < min_stars:
+                reject_reason = f"星点<{min_stars}"
+            elif max_fwhm > 0 and fwhm > max_fwhm:
+                reject_reason = f"FWHM>{max_fwhm}"
+            elif max_eccentricity > 0 and ecc > max_eccentricity:
+                reject_reason = f"拉线>{max_eccentricity}"
+
+        if reject_reason:
+            diagnostics.append(
+                {
+                    "filename": fname,
+                    "role": "质量剔除",
+                    "stars": len(stars),
+                    "fwhm": round(fwhm, 2),
+                    "eccentricity": round(ecc, 2),
+                    "weight": 0.0,
+                    "dx": 0.0,
+                    "dy": 0.0,
+                    "angle_deg": 0.0,
+                    "inliers": 0,
+                    "status": reject_reason,
+                }
+            )
+            continue
+
+        mat_id = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+        if not do_align or idx == ref_idx:
+            frame_out = img
+            dx, dy, ang, inl = 0.0, 0.0, 0.0, len(stars)
+            role = "参考帧" if idx == ref_idx else "未对齐"
+            ok = True
+            reason = "OK"
+            mat = mat_id
+        else:
+            align_fn = align_frame_tps if distortion_correction else align_frame
+            warped, info = align_fn(img, ref_stars, stars, ref_shape)
+            ok = bool(info["success"])
+            frame_out = warped
+            dx, dy, ang, inl = info["dx"], info["dy"], info["angle_deg"], info["inliers"]
+            mat = np.asarray(info.get("matrix", mat_id), dtype=np.float32)
+            role = ("TPS配准" if info.get("tps_applied") else "已配准") if ok else "配准失败(跳过)"
+            reason = "OK" if ok else str(info.get("reason", "FAIL"))
+
+        if ok:
+            if do_local_norm and idx != ref_idx:
+                frame_out = local_normalize(frame_out, ref_img)
+            aligned_frames.append(frame_out)
+            if use_cfa_drizzle and idx < len(raw_cfa_list):
+                accepted_cfa.append(raw_cfa_list[idx])
+                accepted_mats.append(mat)
+            accepted_weights.append(q_score if use_quality_weights else 1.0)
+
+        diagnostics.append(
+            {
+                "filename": fname,
+                "role": role,
+                "stars": len(stars),
+                "fwhm": round(fwhm, 2),
+                "eccentricity": round(ecc, 2),
+                "weight": round(q_score, 3) if (ok and use_quality_weights) else (1.0 if ok else 0.0),
+                "dx": dx,
+                "dy": dy,
+                "angle_deg": ang,
+                "inliers": inl,
+                "status": reason,
+            }
+        )
+
+    if not aligned_frames:
+        aligned_frames = [ref_img]
+        accepted_weights = [1.0]
+        if use_cfa_drizzle and ref_idx < len(raw_cfa_list):
+            accepted_cfa = [raw_cfa_list[ref_idx]]
+            accepted_mats = [np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)]
+
+    # Normalize weights for display & integration
+    w_sum = sum(accepted_weights) or 1.0
+    norm_weights = [w / w_sum for w in accepted_weights]
+
+    if use_cfa_drizzle and accepted_cfa:
+        master = cfa_drizzle_integrate(
+            accepted_cfa,
+            accepted_mats,
+            pattern=debayer_pattern or "RGGB",
+            scale=int(drizzle_scale),
+            weights=norm_weights if use_quality_weights else None,
+        )
+    elif int(drizzle_scale) > 1:
+        master = drizzle_integrate(
+            aligned_frames,
+            scale=int(drizzle_scale),
+            method=integration_method,
+            sigma_low=sigma_low,
+            sigma_high=sigma_high,
+            weights=norm_weights if use_quality_weights else None,
+        )
+    else:
+        master = integrate_frames(
+            aligned_frames,
+            method=integration_method,
+            sigma_low=sigma_low,
+            sigma_high=sigma_high,
+            weights=norm_weights if use_quality_weights else None,
+        )
+
+    return master, diagnostics
+
+
+def _norm_filter_name(header: dict[str, Any]) -> str:
+    f = str(header.get("FILTER") or header.get("FILTER1") or "").strip()
+    return f.upper() if f else "LIGHT"
+
+
+def _parse_exptime(header: dict[str, Any]) -> float | None:
+    for k in ("EXPTIME", "EXPOSURE"):
+        if k in header:
+            try:
+                return float(header[k])
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def run_wbpp_grouped_pipeline(
+    light_entries: list[tuple[str, np.ndarray, dict[str, Any]]],
+    dark_entries: list[tuple[str, np.ndarray, dict[str, Any]]] | None = None,
+    flat_entries: list[tuple[str, np.ndarray, dict[str, Any]]] | None = None,
+    flat_dark_entries: list[tuple[str, np.ndarray, dict[str, Any]]] | None = None,
+    bias_entries: list[tuple[str, np.ndarray, dict[str, Any]]] | None = None,
+    **wbpp_kwargs: Any,
+) -> dict[str, tuple[np.ndarray, list[dict[str, Any]]]]:
+    """Group lights by FITS FILTER, match Flats by filter and Darks by closest EXPTIME, and stack each group."""
+    if not light_entries:
+        raise ValueError("请至少提供 1 张亮场 (Light) 图像")
+
+    grouped_lights: dict[str, list[tuple[str, np.ndarray, dict[str, Any]]]] = defaultdict(list)
+    for item in light_entries:
+        grouped_lights[_norm_filter_name(item[2])].append(item)
+
+    bias_arrs = [arr for _, arr, _ in (bias_entries or [])] or None
+    fd_arrs = [arr for _, arr, _ in (flat_dark_entries or [])] or None
+
+    results: dict[str, tuple[np.ndarray, list[dict[str, Any]]]] = {}
+    for filt, items in grouped_lights.items():
+        # Match Flats by filter header if available
+        matched_flats = [
+            arr for _, arr, h in (flat_entries or []) if _norm_filter_name(h) == filt
+        ]
+        if not matched_flats and flat_entries:
+            matched_flats = [arr for _, arr, _ in flat_entries]
+
+        # Match Darks by closest EXPTIME to group's median exposure
+        light_exps = [e for e in (_parse_exptime(h) for _, _, h in items) if e is not None]
+        matched_darks: list[np.ndarray] = []
+        if dark_entries:
+            if light_exps:
+                target_exp = float(np.median(light_exps))
+                exact = [
+                    arr for _, arr, h in dark_entries
+                    if _parse_exptime(h) is not None and abs(_parse_exptime(h) - target_exp) <= 1.0  # type: ignore[operator]
+                ]
+                matched_darks = exact if exact else [arr for _, arr, _ in dark_entries]
+            else:
+                matched_darks = [arr for _, arr, _ in dark_entries]
+
+        master, diag = run_wbpp_pipeline(
+            light_items=[(fn, arr) for fn, arr, _ in items],
+            darks=matched_darks or None,
+            flats=matched_flats or None,
+            flat_darks=fd_arrs,
+            biases=bias_arrs,
+            **wbpp_kwargs,
+        )
+        for row in diag:
+            row["filter"] = filt
+        results[filt] = (master, diag)
+
+    return results

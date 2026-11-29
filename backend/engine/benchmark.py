@@ -1,0 +1,677 @@
+"""Ground-truth scientific calibration benchmark suite for AstroLab."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import cv2
+import numpy as np
+
+from backend.engine.background import gradient_correction
+from backend.engine.color import spcc_calibrate
+from backend.engine.denoise_sharpen import (
+    dynamic_psf_deconvolution,
+    mmt_denoise,
+    recombine_stars,
+    separate_stars,
+    tgv_denoise,
+)
+from backend.engine.io_handler import generate_synthetic_nebula, generate_synthetic_stack_dataset
+from backend.engine.preprocess import (
+    _optimize_dark_scale,
+    align_frame,
+    align_frame_tps,
+    calibrate_light,
+    detect_stars,
+    integrate_frames,
+    measure_subframe_quality,
+    run_wbpp_pipeline,
+)
+
+
+def _check_entry(
+    cid: str,
+    name: str,
+    passed: bool,
+    measured: str,
+    threshold: str,
+    detail: str,
+    t0: float,
+) -> dict[str, Any]:
+    return {
+        "id": cid,
+        "name": name,
+        "passed": bool(passed),
+        "measured": measured,
+        "threshold": threshold,
+        "detail": detail,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+def run_calibration_benchmark() -> dict[str, Any]:
+    """Run 8 quantitative ground-truth inversion & physics-conservation checks."""
+    t_all = time.perf_counter()
+    checks: list[dict[str, Any]] = []
+
+    # 1. Instrumental Calibration Inversion (Bias + 1.35x Dark + 30% Flat Vignette)
+    t0 = time.perf_counter()
+    h, w = 160, 200
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    nx = (xx - w * 0.5) / (w * 0.5)
+    ny = (yy - h * 0.5) / (h * 0.5)
+    true_sky = np.full((h, w, 3), 0.18, dtype=np.float32)
+    true_sky += 0.25 * np.exp(-((nx * 2.2) ** 2 + (ny * 2.2) ** 2))[..., np.newaxis]
+    bias = np.full((h, w, 3), 0.02, dtype=np.float32)
+    rng_cal = np.random.default_rng(101)
+    dark_sig = np.full((h, w, 3), 0.02, dtype=np.float32)
+    # Realistic hot pixels & amp glow gradient so Dark Optimization locks onto thermal pattern
+    hy = rng_cal.integers(4, h - 4, 80)
+    hx = rng_cal.integers(4, w - 4, 80)
+    dark_sig[hy, hx, :] += rng_cal.uniform(0.15, 0.35, (80, 1)).astype(np.float32)
+    dark_sig += 0.03 * np.exp(-((nx - 0.9) ** 2 + (ny - 0.9) ** 2) * 3.0)[..., np.newaxis]
+
+    raw_flat = np.clip(1.0 - 0.30 * (nx * nx + ny * ny), 0.5, 1.0)[..., np.newaxis].astype(np.float32)
+    flat_norm = raw_flat / float(np.median(raw_flat))
+    raw_light = np.clip(true_sky * flat_norm + bias + 1.35 * dark_sig, 0.0, 1.0).astype(np.float32)
+    k_est = _optimize_dark_scale(raw_light - bias, dark_sig)
+    cal = calibrate_light(
+        raw_light,
+        master_bias=bias,
+        master_dark=bias + dark_sig,
+        master_flat=bias + 0.6 * raw_flat,
+        master_flat_dark=bias,
+        dark_optimization=True,
+    )
+    mae = float(np.mean(np.abs(cal - true_sky)))
+    checks.append(
+        _check_entry(
+            "calibration_inversion",
+            "仪器物理校准反演 (DarkOpt + Flat)",
+            mae < 0.005 and abs(k_est - 1.35) < 0.12,
+            f"MAE={mae:.5f}, k={k_est:.3f}",
+            "MAE < 0.005, k ∈ [1.23, 1.47]",
+            "验证 Bias/热缩放 Dark/FlatDark/Flat 逆向物理还原精度",
+            t0,
+        )
+    )
+
+    # 2. Subpixel Star Alignment Accuracy
+    t0 = time.perf_counter()
+    neb_ref, _ = generate_synthetic_nebula(320, 240, seed=42)
+    dx_true, dy_true, ang_true = 8.4, -5.6, 1.2
+    m_fwd = cv2.getRotationMatrix2D((160.0, 120.0), ang_true, 1.0)
+    m_fwd[0, 2] += dx_true
+    m_fwd[1, 2] += dy_true
+    shifted = cv2.warpAffine(neb_ref, m_fwd, (320, 240), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    ref_stars = detect_stars(neb_ref)
+    tgt_stars = detect_stars(shifted)
+    _, a_info = align_frame(shifted, ref_stars, tgt_stars, (240, 320))
+    # Inverse transform brings shifted back by (-dx_true, -dy_true, -ang_true)
+    err_dx = abs(a_info["dx"] + dx_true)
+    err_dy = abs(a_info["dy"] + dy_true)
+    err_ang = abs(a_info["angle_deg"] - ang_true)
+    checks.append(
+        _check_entry(
+            "subpixel_star_alignment",
+            "亚像素星点三角配准精度",
+            a_info["success"] and err_dx < 0.5 and err_dy < 0.5 and err_ang < 0.25,
+            f"Δerr=({err_dx:.2f}, {err_dy:.2f})px, Δθ={err_ang:.2f}°",
+            "位置误差 < 0.5 px, 角度 < 0.25°",
+            "注入已知位移 (+8.4, -5.6)px 与 1.2° 旋转，校验 RANSAC 几何求解精度",
+            t0,
+        )
+    )
+
+    # 3. Satellite Trail Rejection & SNR Boost in WBPP
+    t0 = time.perf_counter()
+    ds = generate_synthetic_stack_dataset(width=256, height=192, n_lights=5, seed=7)
+    light_items = [(n, arr) for n, arr, _ in ds["lights"]]
+    master, diag = run_wbpp_pipeline(
+        light_items=light_items,
+        darks=ds["darks"],
+        flats=ds["flats"],
+        biases=ds["biases"],
+        integration_method="winsorized_sigma",
+        sigma_low=2.5,
+        sigma_high=2.5,
+    )
+    sat_peak = float(np.max(ds["lights"][2][1][38:44, 18:24]))
+    master_patch = float(np.max(master[38:44, 18:24]))
+    raw_mad = measure_subframe_quality(ds["lights"][0][1])["noise_mad"]
+    stk_mad = measure_subframe_quality(master)["noise_mad"]
+    snr_gain = raw_mad / max(stk_mad, 1e-6)
+    checks.append(
+        _check_entry(
+            "satellite_rejection_snr",
+            "多帧异常剔除与信噪比提升",
+            all(d["status"] == "OK" for d in diag) and master_patch < sat_peak * 0.4 and snr_gain > 1.3,
+            f"卫星残留={master_patch:.3f} (原{sat_peak:.3f}), 噪声降为1/{snr_gain:.2f}",
+            "残留 < 原40%, 噪声降 > 1.3x",
+            "5帧合成数据集注入卫星轨迹与暗角，验证 Winsorized Sigma 剔除与 SNR 提升",
+            t0,
+        )
+    )
+
+    # 4. Gradient Suppression & Nebula Flux Conservation
+    t0 = time.perf_counter()
+    clean_neb, _ = generate_synthetic_nebula(240, 180, seed=55)
+    gy, gx = np.mgrid[0:180, 0:240].astype(np.float32)
+    inj_grad = (0.14 * (gx / 240.0) + 0.10 * (gy / 180.0))[..., np.newaxis]
+    polluted = np.clip(clean_neb + inj_grad, 0.0, 1.0).astype(np.float32)
+    gc_out, _ = gradient_correction(polluted, scale=4.0, smoothness=0.6, structure_protection=0.8)
+    # Measure corner dark-sky std before vs after
+    bg_before_std = float(np.std(polluted[:30, :30, 0] - polluted[-30:, -30:, 0]))
+    corner_diff_before = abs(float(np.median(polluted[-30:, -30:, 0])) - float(np.median(polluted[:30, :30, 0])))
+    corner_diff_after = abs(float(np.median(gc_out[-30:, -30:, 0])) - float(np.median(gc_out[:30, :30, 0])))
+    neb_peak_before = float(np.percentile(clean_neb[..., 0], 99.0) - np.median(clean_neb[..., 0]))
+    neb_peak_after = float(np.percentile(gc_out[..., 0], 99.0) - np.median(gc_out[..., 0]))
+    flux_keep = neb_peak_after / max(neb_peak_before, 1e-5)
+    _ = bg_before_std
+    checks.append(
+        _check_entry(
+            "gradient_suppression_flux",
+            "光害梯度抑制与星云通量守恒",
+            corner_diff_after < corner_diff_before * 0.25 and 0.80 <= flux_keep <= 1.20,
+            f"对角梯度差 {corner_diff_before:.3f}→{corner_diff_after:.3f}, 通量保留 {flux_keep*100:.1f}%",
+            "梯度差降 > 75%, 通量保留 80–120%",
+            "验证 GC 去光害消除斜坡梯度同时不误扣中心星云亮度",
+            t0,
+        )
+    )
+
+    # 5. SPCC Color Balance & Stellar Flux Linearity
+    t0 = time.perf_counter()
+    skewed = neb_ref.copy()
+    skewed[..., 0] = np.clip(skewed[..., 0] * 1.28 + 0.015, 0.0, 1.0)
+    skewed[..., 2] = np.clip(skewed[..., 2] * 0.78, 0.0, 1.0)
+    spcc_out, sp_info = spcc_calibrate(skewed, white_ref="G2V", sensor_profile="generic_osc")
+    # Background channels must be neutralized
+    bg_spread = max(float(np.median(spcc_out[..., c])) for c in range(3)) - min(
+        float(np.median(spcc_out[..., c])) for c in range(3)
+    )
+    # Check linearity correlation across channels vs reference
+    corr_g = float(np.corrcoef(neb_ref[..., 1].ravel()[::16], spcc_out[..., 1].ravel()[::16])[0, 1])
+    checks.append(
+        _check_entry(
+            "spcc_color_linearity",
+            "SPCC 恒星色彩平衡与线性度",
+            sp_info["stars_used"] >= 10 and bg_spread < 0.008 and corr_g > 0.995,
+            f"参考星={sp_info['stars_used']}, 背景色差={bg_spread:.4f}, R²={corr_g**2:.4f}",
+            "背景色差 < 0.008, R² > 0.99",
+            "人为施加强烈 R/B 偏色与底噪偏移，验证 SPCC 中和还原与线性保真",
+            t0,
+        )
+    )
+
+    # 6. 32-bit Star/Nebula Separation Energy Conservation
+    t0 = time.perf_counter()
+    starless, stars = separate_stars(neb_ref, sensitivity=3.5, halo_radius=3)
+    recomb = recombine_stars(starless, stars, star_strength=1.0)
+    max_recon_err = float(np.max(np.abs(recomb - neb_ref)))
+    checks.append(
+        _check_entry(
+            "star_separation_conservation",
+            "32-bit 星点/星云分离无损守恒",
+            max_recon_err < 3e-3,
+            f"最大重建误差={max_recon_err:.5f}",
+            "误差 < 0.003",
+            "验证 Screen 互补方程 1 - (1 - Starless)(1 - Stars) == 原图",
+            t0,
+        )
+    )
+
+    # 7. Multiscale Denoise (MMT + TGV) SNR vs Star Preservation
+    t0 = time.perf_counter()
+    rng = np.random.default_rng(77)
+    noisy = np.clip(neb_ref + rng.normal(0, 0.025, neb_ref.shape), 0.0, 1.0).astype(np.float32)
+    mmt_out = mmt_denoise(noisy, n_layers=4, sigma_scale=2.5, amount=0.75)
+    tgv_out = tgv_denoise(mmt_out, strength=0.025, chrominance_boost=1.5)
+    noisy_mad = measure_subframe_quality(noisy)["noise_mad"]
+    clean_mad = measure_subframe_quality(tgv_out)["noise_mad"]
+    noise_drop = 1.0 - (clean_mad / max(noisy_mad, 1e-6))
+    peak_keep = float(np.max(tgv_out)) / max(float(np.max(neb_ref)), 1e-5)
+    checks.append(
+        _check_entry(
+            "multiscale_denoise_snr",
+            "MMT + TGV 降噪与星点峰值保留",
+            noise_drop > 0.45 and peak_keep > 0.70,
+            f"背景噪声降低 {noise_drop*100:.1f}%, 亮星峰值保留 {peak_keep*100:.1f}%",
+            "降噪 > 45%, 峰值保留 > 70%",
+            "验证多尺度中值与 TGV 在强降噪同时不抹平锐利星点",
+            t0,
+        )
+    )
+
+    # 8. DynamicPSF Deconvolution Sharpening
+    t0 = time.perf_counter()
+    blurred = cv2.GaussianBlur(neb_ref, (0, 0), sigmaX=1.6, sigmaY=1.6)
+    fwhm_before = measure_subframe_quality(blurred)["median_fwhm"]
+    sharp_out, psf_info = dynamic_psf_deconvolution(blurred, iterations=10, deringing=0.01)
+    fwhm_after = measure_subframe_quality(sharp_out)["median_fwhm"]
+    checks.append(
+        _check_entry(
+            "dynamic_psf_deconvolution",
+            "DynamicPSF 实测点扩散函数反卷积",
+            1.0 <= psf_info["effective_sigma"] <= 3.5 and fwhm_after < fwhm_before,
+            f"测得σ={psf_info['effective_sigma']}, FWHM {fwhm_before:.2f}→{fwhm_after:.2f}px",
+            "FWHM 显著收敛减小",
+            "对模糊星场自动拟合星点 PSF 并验证 RL 反卷积锐化收敛",
+            t0,
+        )
+    )
+
+    # 9. Multi-Panel Mosaic Stitching & Seam Matching
+    t0 = time.perf_counter()
+    from backend.engine.mosaic import generate_synthetic_mosaic_panels, stitch_mosaic
+
+    panels = generate_synthetic_mosaic_panels(seed=24)
+    mosaic_out, mos_info = stitch_mosaic(panels, feather_px=36, match_gradients=True)
+    # Check seam continuity along overlap x=220..440 vs panel 1
+    p1_ref = panels[0][1]
+    seam_err = float(np.mean(np.abs(mosaic_out[40:320, 230:410] - p1_ref[40:320, 230:410])))
+    checks.append(
+        _check_entry(
+            "mosaic_stitch_accuracy",
+            "多面板马赛克配准与无缝梯度匹配",
+            mos_info["width"] > 560 and seam_err < 0.03,
+            f"输出 {mos_info['width']}×{mos_info['height']}, 重叠接缝误差={seam_err:.4f}",
+            "宽度 > 560px, 接缝误差 < 0.03",
+            "对含旋转与亮度偏移的两幅重叠星野面板进行配准羽化拼接",
+            t0,
+        )
+    )
+
+    # 10. Non-Destructive Pipeline Replay Determinism
+    t0 = time.perf_counter()
+    from backend.engine.pipeline import apply_single_step
+    from backend.state import Document
+
+    doc = Document(id="bm_doc", name="bm.fits", data=neb_ref.copy())
+    s1, _ = apply_single_step(doc.data, "gradient_correction", {"scale": 4.0})
+    doc.push_history("GC", {"scale": 4.0}, s1, op="gradient_correction")
+    s2, _ = apply_single_step(doc.data, "scnr", {"channel": "G", "amount": 0.9})
+    doc.push_history("SCNR", {"channel": "G", "amount": 0.9}, s2, op="scnr")
+    s3, _ = apply_single_step(doc.data, "mas", {"target_bg": 0.20})
+    doc.push_history("MAS", {"target_bg": 0.20}, s3, op="mas")
+
+    # Edit step 1 and mute step 2
+    doc.edit_step(1, {"scale": 3.0, "smoothness": 0.5, "structure_protection": 0.8, "correction": "subtract"})
+    doc.toggle_step(2)
+    ref_1, _ = apply_single_step(neb_ref, "gradient_correction", {"scale": 3.0, "smoothness": 0.5, "structure_protection": 0.8, "correction": "subtract"})
+    ref_3, _ = apply_single_step(ref_1, "mas", {"target_bg": 0.20})
+    replay_err = float(np.max(np.abs(doc.data - ref_3)))
+    checks.append(
+        _check_entry(
+            "non_destructive_pipeline_replay",
+            "非破坏式管线参数重编辑与确定性重算",
+            replay_err < 1e-5,
+            f"重算最大误差={replay_err:.2e}",
+            "误差 < 1e-5",
+            "修改前序步骤参数并屏蔽中间步骤，校验下游自动重算与从零执行完全一致",
+            t0,
+        )
+    )
+
+    # 11. True CFA Bayer Drizzle Color Fidelity
+    t0 = time.perf_counter()
+    from backend.engine.preprocess import cfa_drizzle_integrate
+
+    patch_rgb = neb_ref[40:168, 40:168].copy()
+    dither_shifts = [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)]
+    cfa_list: list[np.ndarray] = []
+    mat_list: list[np.ndarray] = []
+    for dx_s, dy_s in dither_shifts:
+        m_back = np.array([[1.0, 0.0, -dx_s], [0.0, 1.0, -dy_s]], dtype=np.float32)
+        shifted_rgb = cv2.warpAffine(patch_rgb, m_back, (128, 128), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+        cfa = np.empty((128, 128), dtype=np.float32)
+        cfa[0::2, 0::2] = shifted_rgb[0::2, 0::2, 0]
+        cfa[0::2, 1::2] = shifted_rgb[0::2, 1::2, 1]
+        cfa[1::2, 0::2] = shifted_rgb[1::2, 0::2, 1]
+        cfa[1::2, 1::2] = shifted_rgb[1::2, 1::2, 2]
+        cfa_list.append(cfa)
+        mat_list.append(np.array([[1.0, 0.0, dx_s], [0.0, 1.0, dy_s]], dtype=np.float32))
+
+    cfa_out = cfa_drizzle_integrate(cfa_list, mat_list, pattern="RGGB", scale=2)
+    truth_2x = cv2.resize(patch_rgb, (256, 256), interpolation=cv2.INTER_CUBIC)
+    cfa_mae = float(np.mean(np.abs(cfa_out[6:-6, 6:-6] - truth_2x[6:-6, 6:-6])))
+    checks.append(
+        _check_entry(
+            "cfa_drizzle_color_fidelity",
+            "CFA Bayer Drizzle 2x 真彩超采样还原",
+            cfa_out.shape == (256, 256, 3) and cfa_mae < 0.03,
+            f"输出 {cfa_out.shape[1]}×{cfa_out.shape[0]} RGB, MAE={cfa_mae:.4f}",
+            "MAE < 0.030",
+            "对 4 帧亚像素抖动 RGGB 拜耳原始帧直接超采样投影，无需预解拜耳插值损失",
+            t0,
+        )
+    )
+
+    # 12. ChannelMatch Sub-pixel Atmospheric Dispersion Alignment
+    t0 = time.perf_counter()
+    from backend.engine.color import channel_match
+
+    h_n, w_n = neb_ref.shape[:2]
+    misaligned = neb_ref.copy()
+    misaligned[..., 0] = cv2.warpAffine(
+        neb_ref[..., 0], np.array([[1.0, 0.0, 2.4], [0.0, 1.0, -1.6]], dtype=np.float32), (w_n, h_n), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT
+    )
+    misaligned[..., 2] = cv2.warpAffine(
+        neb_ref[..., 2], np.array([[1.0, 0.0, -1.8], [0.0, 1.0, 2.2]], dtype=np.float32), (w_n, h_n), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT
+    )
+    err_before = float(np.mean(np.abs(misaligned[12:-12, 12:-12] - neb_ref[12:-12, 12:-12])))
+    realigned, cm_info = channel_match(misaligned, auto_align=True)
+    err_after = float(np.mean(np.abs(realigned[12:-12, 12:-12] - neb_ref[12:-12, 12:-12])))
+    r_err = float(np.hypot(cm_info["r_shift"][0] + 2.4, cm_info["r_shift"][1] - 1.6))
+    checks.append(
+        _check_entry(
+            "channel_match_subpixel_adc",
+            "ChannelMatch 亚像素大气色散配准",
+            err_after < err_before * 0.35 and r_err < 0.35,
+            f"误差 {err_before:.4f}→{err_after:.4f}, R位移残差={r_err:.2f}px",
+            "误差降 > 65%, 位移残差 < 0.35px",
+            "对 R(+2.4,-1.6) / B(-1.8,+2.2) 错位帧执行高通相位相关亚像素自动对齐",
+            t0,
+        )
+    )
+
+    # 13. 2D Elliptical Moffat PSF Fitting Accuracy
+    t0 = time.perf_counter()
+    from backend.engine.denoise_sharpen import fit_moffat_2d
+
+    yy, xx = np.mgrid[0:19, 0:19].astype(np.float64)
+    ct, st = np.cos(0.4), np.sin(0.4)
+    xr = (xx - 9.2) * ct + (yy - 8.8) * st
+    yr = -(xx - 9.2) * st + (yy - 8.8) * ct
+    ax_t, ay_t, beta_t = 2.8, 2.2, 3.2
+    true_fwhm = 2.0 * float(np.sqrt(ax_t * ay_t)) * float(np.sqrt(2.0 ** (1.0 / beta_t) - 1.0))
+    moffat_star = (0.04 + 0.72 * np.power(1.0 + (xr / ax_t) ** 2 + (yr / ay_t) ** 2, -beta_t)).astype(np.float32)
+    mfit = fit_moffat_2d(moffat_star)
+    fwhm_err = abs(mfit["fwhm"] - true_fwhm) if mfit else 99.0
+    beta_err = abs(mfit["beta"] - beta_t) if mfit else 99.0
+    checks.append(
+        _check_entry(
+            "moffat_psf_fit_accuracy",
+            "2D 椭圆 Moffat PSF 参数反演",
+            mfit is not None and fwhm_err < 0.20 and beta_err < 0.45,
+            f"ΔFWHM={fwhm_err:.3f}px, Δβ={beta_err:.3f}",
+            "ΔFWHM < 0.20px, Δβ < 0.45",
+            "拟合已知真值 (ax=2.8, ay=2.2, β=3.2) 的椭圆 Moffat 星点轮廓",
+            t0,
+        )
+    )
+
+    # 14. ESD & LinearFit Multi-Outlier Clipping Rejection
+    t0 = time.perf_counter()
+    rng_esd = np.random.default_rng(2026)
+    esd_stack = rng_esd.normal(0.15, 0.01, (14, 48, 48, 3)).astype(np.float32)
+    esd_stack[1, 20:24, :, :] = 0.92
+    esd_stack[5, 20:24, :, :] = 0.88
+    esd_stack[11, 20:24, :, :] = 0.95
+    esd_stack = np.clip(esd_stack, 0.0, 1.0)
+    esd_out = integrate_frames(list(esd_stack), method="esd")
+    lf_out = integrate_frames(list(esd_stack), method="linear_fit", sigma_low=2.5, sigma_high=2.5)
+    esd_err = abs(float(np.median(esd_out[20:24, :, :])) - 0.15)
+    lf_err = abs(float(np.median(lf_out[20:24, :, :])) - 0.15)
+    checks.append(
+        _check_entry(
+            "esd_and_linearfit_rejection",
+            "ESD 与 LinearFit 多帧强异常剔除",
+            esd_err < 0.025 and lf_err < 0.025,
+            f"ESD残余={esd_err:.4f}, LinearFit残余={lf_err:.4f}",
+            "双方残余偏差均 < 0.025",
+            "14 帧叠加中 3 帧混入强卫星划痕 (0.88–0.95)，校验 Rosner ESD 与斜率拟合剔除精度",
+            t0,
+        )
+    )
+
+    # 15. 2D TPS Non-Rigid Optical Distortion Correction
+    t0 = time.perf_counter()
+
+    h_t, w_t = neb_ref.shape[:2]
+    yy_t, xx_t = np.mgrid[0:h_t, 0:w_t].astype(np.float32)
+    nx_t = (xx_t - w_t * 0.5) / (w_t * 0.5)
+    ny_t = (yy_t - h_t * 0.5) / (h_t * 0.5)
+    r2_t = nx_t * nx_t + ny_t * ny_t
+    # Apply smooth 2.5px barrel/pincushion radial distortion
+    map_x_t = (xx_t + nx_t * r2_t * 2.4).astype(np.float32)
+    map_y_t = (yy_t + ny_t * r2_t * 2.4).astype(np.float32)
+    distorted = cv2.remap(neb_ref, map_x_t, map_y_t, interpolation=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    rs = detect_stars(neb_ref, threshold_sigma=5.0, max_stars=80)
+    ts = detect_stars(distorted, threshold_sigma=5.0, max_stars=80)
+    aff_img, _ = align_frame(distorted, rs, ts, (h_t, w_t))
+    tps_img, tps_info = align_frame_tps(distorted, rs, ts, (h_t, w_t))
+    mae_aff = float(np.mean(np.abs(aff_img[12:-12, 12:-12] - neb_ref[12:-12, 12:-12])))
+    mae_tps = float(np.mean(np.abs(tps_img[12:-12, 12:-12] - neb_ref[12:-12, 12:-12])))
+    checks.append(
+        _check_entry(
+            "tps_nonrigid_distortion_registration",
+            "2D TPS 非刚性镜头畸变配准",
+            bool(tps_info.get("tps_applied")) and mae_tps <= mae_aff,
+            f"控制点={tps_info.get('tps_controls', 0)}, MAE {mae_aff:.5f}→{mae_tps:.5f}",
+            "TPS 生效且全局残差低于纯刚性仿射",
+            "对含径向边缘畸变的帧对比全局 RANSAC 仿射与 2D 薄板样条非刚性配准误差",
+            t0,
+        )
+    )
+
+    # 16. Blind Quad-Hash Plate Solving (Zero Hints)
+    t0 = time.perf_counter()
+    from backend.engine.astrometry import (
+        PHOTOMETRIC_STARS,
+        blind_solve_quad_hash,
+        build_tan_wcs_header,
+        parse_wcs,
+    )
+
+    true_ra, true_dec, true_scale, true_rot = 83.82, -5.39, 14.0, 25.0
+    truth_hdr = build_tan_wcs_header(400, 320, true_ra, true_dec, true_scale, true_rot)
+    w_true = parse_wcs(truth_hdr, 400, 320)
+    synth_stars: list[dict[str, float]] = []
+    if w_true is not None:
+        rng_q = np.random.default_rng(77)
+        for sname, sra, sdec, smag, _, _ in PHOTOMETRIC_STARS:
+            if abs(sra - true_ra) < 2.0 and abs(sdec - true_dec) < 2.0:
+                px, py = w_true.world_to_pixel_values(sra, sdec)
+                fx, fy = float(px), float(py)
+                if 10.0 <= fx <= 390.0 and 10.0 <= fy <= 310.0:
+                    synth_stars.append(
+                        {
+                            "x": fx + float(rng_q.normal(0.0, 0.2)),
+                            "y": fy + float(rng_q.normal(0.0, 0.2)),
+                            "flux": float(10.0 ** (0.4 * (10.0 - smag))),
+                        }
+                    )
+        synth_stars.sort(key=lambda s: -s["flux"])
+    bres = blind_solve_quad_hash(synth_stars, 400, 320)
+    if bres is not None:
+        _, binfo = bres
+        ang_err = float(np.hypot((binfo["ra_deg"] - true_ra) * np.cos(np.radians(true_dec)), binfo["dec_deg"] - true_dec))
+        sc_err = abs(float(binfo["pixel_scale_arcsec"]) - true_scale)
+    else:
+        ang_err, sc_err = 99.0, 99.0
+    checks.append(
+        _check_entry(
+            "blind_quad_hash_plate_solve",
+            "Quad-Hash 无提示四星盲解星精度",
+            bres is not None and ang_err < 0.25 and sc_err < 0.6,
+            f"中心误差={ang_err:.3f}°, 尺度误差={sc_err:.2f}\"/px",
+            "中心误差 < 0.25°, 尺度误差 < 0.6\"/px",
+            "零天体名/零坐标提示，仅凭四星几何哈希反演天球坐标与旋转角",
+            t0,
+        )
+    )
+
+    # 17. HDRComposition Linear Multi-Exposure Fusion
+    t0 = time.perf_counter()
+    from backend.engine.advanced import (
+        apply_defect_map,
+        comet_alignment,
+        debanding_reduction,
+        detect_linear_defects,
+        dynamic_alignment,
+        generate_synthetic_comet_sequence,
+        generate_synthetic_hdr_pair,
+        hdr_composition,
+    )
+
+    long_hdr, short_hdr, true_hdr_norm = generate_synthetic_hdr_pair()
+    hdr_out, hdr_info = hdr_composition([long_hdr, short_hdr], exposures=[300.0, 75.0])
+    hdr_mae = float(np.mean(np.abs(hdr_out - true_hdr_norm)))
+    checks.append(
+        _check_entry(
+            "hdr_composition_linearity",
+            "HDRComposition 线性多曝光融合与核心还原",
+            hdr_mae < 0.025 and hdr_info["dynamic_range_gain"] > 2.0,
+            f"MAE={hdr_mae:.4f}, 动态增益={hdr_info['dynamic_range_gain']:.2f}x",
+            "MAE < 0.025, 增益 > 2.0x",
+            "对比长曝光过曝核心与短曝光线性标定合并结果，验证 Trapezium 核心细节物理还原",
+            t0,
+        )
+    )
+
+    # 18. CometAlignment Moving Comet vs Static Starfield Separation
+    t0 = time.perf_counter()
+    c_frames, c_pos, static_truth = generate_synthetic_comet_sequence()
+    c_res = comet_alignment(c_frames, start_xy=c_pos[0], end_xy=c_pos[-1], star_subtract=True)
+    comet_residual = float(np.percentile(np.abs(c_res["stars_only"] - static_truth), 99.8))
+    c0x, c0y = int(round(c_pos[0][0])), int(round(c_pos[0][1]))
+    comet_patch = c_res["comet_only"][max(0, c0y - 3) : c0y + 4, max(0, c0x - 3) : c0x + 4]
+    comet_peak = float(np.max(comet_patch) - np.median(c_res["comet_only"]))
+    checks.append(
+        _check_entry(
+            "comet_alignment_separation",
+            "CometAlignment 移动彗星与静止星场分离",
+            comet_residual < 0.12 and comet_peak > 0.35,
+            f"静止星场残差={comet_residual:.4f}, 彗核峰值={comet_peak:.3f}",
+            "残差 < 0.12, 彗核峰值 > 0.35",
+            "5 帧以 (+16,-9)px/帧 移动彗星序列，验证仅星点 Sigma 剔除与仅彗星扣除静止星重叠精度",
+            t0,
+        )
+    )
+
+    # 19. DeBanding & LinearDefect Column Repair
+    t0 = time.perf_counter()
+    rng_db = np.random.default_rng(303)
+    clean_db, _ = generate_synthetic_nebula(180, 140, seed=19)
+    banded = clean_db.copy()
+    row_noise = rng_db.uniform(-0.028, 0.028, (140, 1, 1)).astype(np.float32)
+    banded = np.clip(banded + row_noise, 0.0, 1.0).astype(np.float32)
+    debanded, db_info = debanding_reduction(banded, amount=0.95, direction="horizontal")
+    bad_cols = [35, 88, 132]
+    defected = debanded.copy()
+    for bc in bad_cols:
+        defected[:, bc, :] = 0.85
+    col_err_before = float(np.mean(np.abs(defected[:, bad_cols, :] - clean_db[:, bad_cols, :])))
+    dmap = detect_linear_defects(defected, sigma_threshold=4.0, orientation="columns")
+    repaired = apply_defect_map(defected, dmap["defect_cols"], dmap["defect_rows"])
+    col_err_after = float(np.mean(np.abs(repaired[:, bad_cols, :] - clean_db[:, bad_cols, :])))
+    rms_drop = 1.0 - (db_info["banding_rms_after"] / max(db_info["banding_rms_before"], 1e-6))
+    checks.append(
+        _check_entry(
+            "debanding_and_linear_defect_repair",
+            "DeBanding 条纹抑制与 LinearDefect 坏列修复",
+            rms_drop > 0.65 and col_err_after < col_err_before * 0.20,
+            f"条纹RMS降 {rms_drop*100:.1f}%, 坏列误差 {col_err_before:.4f}→{col_err_after:.4f}",
+            "条纹降 > 65%, 坏列误差降 > 80%",
+            "注入 CMOS 横向固定条纹噪声与 3 条传感器坏列，验证高光保护去条纹与坏列中值定位修复",
+            t0,
+        )
+    )
+
+    # 20. DynamicAlignment Control Points & Disk-Backed mmap History Cache
+    t0 = time.perf_counter()
+    from backend.state import Document
+
+    m_dyn = cv2.getRotationMatrix2D((160.0, 120.0), 14.0, 1.03)
+    m_dyn[0, 2] += 11.5
+    m_dyn[1, 2] -= 7.2
+    src_dyn_pts = np.array([[60.0, 50.0], [260.0, 55.0], [70.0, 195.0], [250.0, 190.0]], dtype=np.float64)
+    dst_dyn_pts = src_dyn_pts @ m_dyn[:, :2].T + m_dyn[:, 2]
+    inv_m_dyn = cv2.invertAffineTransform(m_dyn)
+    warped_dyn = cv2.warpAffine(neb_ref, inv_m_dyn, (320, 240), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
+    _, dyn_info = dynamic_alignment(warped_dyn, neb_ref, dst_dyn_pts.tolist(), src_dyn_pts.tolist(), mode="similarity")
+
+    ref_copy = neb_ref.copy()
+    mmap_doc = Document(id="bm_mmap", name="mmap_test.fits", data=ref_copy, mmap_threshold_bytes=1024)
+    mmap_doc.push_history("step1", {}, np.clip(ref_copy * 0.9, 0.0, 1.0), op="scnr")
+    is_mmapped = mmap_doc.history[0].is_mmapped
+    mmap_err = float(np.max(np.abs(mmap_doc.history[0].data - ref_copy)))
+    for ent in mmap_doc.history:
+        ent.cleanup()
+
+    checks.append(
+        _check_entry(
+            "dynamic_align_and_mmap_cache",
+            "DynamicAlignment 控制点配准与 mmap 磁盘历史缓存",
+            dyn_info["rms_px"] < 0.35 and is_mmapped and mmap_err == 0.0,
+            f"配准RMS={dyn_info['rms_px']:.4f}px, mmap落盘={is_mmapped}, 还原误差={mmap_err:.1e}",
+            "RMS < 0.35px, 历史快照无损落盘 mmap",
+            "4 组控制点相似变换配准 + 历史帧卸载至磁盘 np.memmap 零拷贝无损读取验证",
+            t0,
+        )
+    )
+
+    # 21. Optical Aberration Tilt Detection & Smart Advisor
+    t0 = time.perf_counter()
+    from backend.engine.diagnostics import aberration_inspector, smart_advisor_diagnose
+
+    # Build controlled uniform starfield + deliberate TR quadrant optical defocus
+    ab_test = np.full((240, 320, 3), 0.04, dtype=np.float32)
+    ayy, axx = np.mgrid[0:240, 0:320].astype(np.float32)
+    for (sx, sy, sig) in [
+        (36, 36, 1.3), (52, 52, 1.3), (160, 120, 1.3), (36, 204, 1.3), (56, 190, 1.3),
+        (270, 204, 1.3), (288, 186, 1.3),
+        (272, 36, 3.2), (290, 52, 3.2),
+    ]:
+        g = 0.65 * np.exp(-((axx - sx) ** 2 + (ayy - sy) ** 2) / (2.0 * sig * sig))
+        ab_test += g[..., np.newaxis]
+    ab_test = np.clip(ab_test, 0.0, 1.0)
+    _, ab_info = aberration_inspector(ab_test, tile_size=80)
+    adv_info = smart_advisor_diagnose(ab_test)
+    checks.append(
+        _check_entry(
+            "aberration_tilt_and_advisor",
+            "光学像场 3×3 倾斜诊断与智能顾问",
+            ab_info["corner_tilt_pct"] > 15.0
+            and ab_info["worst_corner"] == "TR"
+            and 0 <= adv_info["overall_score"] <= 100
+            and len(adv_info["findings"]) >= 3,
+            f"倾斜={ab_info['corner_tilt_pct']:.1f}%, 最差角={ab_info['worst_corner']}, 评分={adv_info['overall_score']}",
+            "准确检出 TR 角像场倾斜 > 15% 并生成推荐管线",
+            "右上象限注入离焦散斑 (σ=3.2)，验证 3×3 AberrationInspector 与智能顾问诊断一致",
+            t0,
+        )
+    )
+
+    # 22. Local ONNX Runtime / CoreML Tiled Blending Inference
+    t0 = time.perf_counter()
+    from backend.engine.ai_onnx import build_minimal_onnx_test_model, run_onnx_tiled
+
+    onnx_bytes = build_minimal_onnx_test_model(channels=3)
+    sub_img = neb_ref[:120, :160].copy()
+    onnx_out, onnx_meta = run_onnx_tiled(sub_img, onnx_bytes, tile_size=64, overlap=16, prefer_coreml=True)
+    onnx_err = float(np.max(np.abs(onnx_out - sub_img)))
+    checks.append(
+        _check_entry(
+            "onnx_coreml_tiled_inference",
+            "本地 ONNX / CoreML 分块滑窗无缝推理",
+            onnx_meta["tiles_run"] >= 6 and onnx_err < 1e-5,
+            f"引擎={onnx_meta['provider']}, 分块={onnx_meta['tiles_run']}, 接缝误差={onnx_err:.1e}",
+            "分块 >= 6 且无缝拼接误差 < 1e-5",
+            "使用 ONNX Identity 计算图执行多块 Hann 羽化融合，验证 CoreML/CPU 分块推理数值无损",
+            t0,
+        )
+    )
+
+    passed = sum(1 for c in checks if c["passed"])
+    total = len(checks)
+    return {
+        "overall_pass": passed == total,
+        "passed": passed,
+        "total": total,
+        "score_pct": round(100.0 * passed / total, 1),
+        "total_ms": round((time.perf_counter() - t_all) * 1000.0, 1),
+        "checks": checks,
+    }

@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AstroLab 6.0 — macOS 天文摄影后期工作台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Command Bar -->
+    <header class="topbar">
+      <div class="topbar-group">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="brand-name">AstroLab</span>
+          <span class="brand-sub">32-bit Linear Studio</span>
+        </div>
+        <div class="divider-v"></div>
+        <label class="btn btn-subtle" title="打开 FITS / XISF / TIFF / RAW / PNG">
+          打开图像
+          <input id="file-upload-input" type="file" accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.cr2,.cr3,.nef,.arw,.dng,.orf,.raf" multiple hidden />
+        </label>
+        <button id="btn-load-demo" class="btn btn-amber" title="生成含光害梯度与星云的 32-bit 线性测试帧">示例星云</button>
+        <button id="btn-open-stacking" class="btn btn-cyan" title="打开 WBPP 3.0 校准、配准与叠加工作台">WBPP 叠加</button>
+        <button id="btn-open-mosaic" class="btn btn-subtle" title="多面板星野重叠配准与无缝马赛克拼接">马赛克</button>
+        <button id="btn-open-blink" class="btn btn-subtle" title="多帧快速闪烁挑片与 FWHM/拉线质量检查">Blink 挑片</button>
+        <button id="btn-open-benchmark" class="btn btn-subtle" title="运行 22 项物理真值反演测试，验证所有核心算法精确性">算法校准</button>
+      </div>
+
+      <div class="topbar-group">
+        <button id="btn-stf-toggle" class="btn btn-toggle active" title="无损自动屏幕拉伸预览 (快捷键: A)">STF</button>
+        <button id="btn-stf-link" class="btn btn-toggle active" title="联动 RGB 通道进行 STF 拉伸">联动</button>
+        <button id="btn-stf-bake" class="btn btn-subtle" title="将当前 STF 拉伸固化写入像素">固化STF</button>
+        <div class="divider-v"></div>
+        <button id="btn-split-toggle" class="btn btn-toggle" title="左右分屏对比处理前后 (或按住空格键闪烁对比)">分屏</button>
+        <button id="btn-mask-overlay" class="btn btn-toggle" title="显示或隐藏当前绑定蒙版的保护区域">蒙版</button>
+        <button id="btn-wcs-overlay" class="btn btn-toggle" title="在视口叠加 J2000 天球坐标网与梅西耶/NGC 天体标注">星图</button>
+        <div class="divider-v"></div>
+        <button id="btn-undo" class="btn btn-subtle" title="撤销 (⌘Z)" disabled>撤销</button>
+        <button id="btn-redo" class="btn btn-subtle" title="重做 (⌘⇧Z)" disabled>重做</button>
+        <button id="btn-export-modal" class="btn btn-subtle" disabled>导出</button>
+      </div>
+    </header>
+
+    <!-- Guided Workflow Ribbon + 1-Click Auto Pipeline -->
+    <nav class="workflow-ribbon" aria-label="新手引导流程">
+      <div class="workflow-steps">
+        <span class="wf-group-tag">线性阶段</span>
+        <button class="wf-pill" data-wf="stacking" title="多帧 Bias/Dark/Flat 校准与配准叠加">① 校准叠加</button>
+        <span class="wf-arrow">›</span>
+        <button class="wf-pill" data-wf="gc" title="新一代多尺度自动去光害 (GradientCorrection)">② 自动去光害</button>
+        <span class="wf-arrow">›</span>
+        <button class="wf-pill" data-wf="spcc" title="光谱星点色彩校准 (SPCC)">③ 色彩校准</button>
+        <span class="wf-arrow">›</span>
+        <button class="wf-pill" data-wf="mlt" title="小波降噪或星云分离 (StarSep)">④ 降噪/分离</button>
+        <span class="wf-sep"></span>
+        <span class="wf-group-tag wf-nonlin">非线性</span>
+        <button class="wf-pill" data-wf="mas" title="多尺度自适应拉伸 (MultiscaleAdaptiveStretch)">⑤ 自适应拉伸</button>
+        <span class="wf-arrow">›</span>
+        <button class="wf-pill" data-wf="curves" title="曲线调色、SCNR 去绿或窄带 NBN">⑥ 精细调色</button>
+        <span class="wf-arrow">›</span>
+        <button class="wf-pill" data-wf="export" title="导出 16/32-bit 成品或保存 CLI 配方">⑦ 导出/配方</button>
+      </div>
+      <div class="workflow-auto">
+        <select id="auto-preset-select" title="选择一键智能后期方案">
+          <option value="broadband_nebula">宽带星云/星系流程</option>
+          <option value="narrowband_sho">窄带哈勃色 (SHO)</option>
+          <option value="galaxy_detail">星系高分细节增强</option>
+        </select>
+        <button id="btn-auto-pipeline" class="btn btn-amber" title="自动按序完成去光害、SPCC、降噪、MAS拉伸与调色">一键智能后期</button>
+      </div>
+    </nav>
+
+    <!-- Main 3-Column Workbench -->
+    <main class="workbench">
+      <!-- Left Dock: Documents, Process Explorer, History -->
+      <aside class="dock dock-left">
+        <section class="panel-section">
+          <div class="section-header">
+            <span>打开的图像</span>
+            <div class="header-actions">
+              <button id="btn-save-project" class="mini-btn" title="保存含历史节点与蒙版的 .astrolab 工程文件">保存工程</button>
+              <label class="mini-btn" title="打开 .astrolab 工程并非破坏式恢复全部历史">
+                工程
+                <input id="project-upload-input" type="file" accept=".astrolab,.zip" hidden />
+              </label>
+              <span id="doc-count" class="mono muted">0</span>
+            </div>
+          </div>
+          <div id="document-list" class="scroll-list compact-list">
+            <div class="empty-hint">暂未打开图像</div>
+          </div>
+        </section>
+
+        <section class="panel-section grow-section">
+          <div class="section-header">
+            <span>处理模块</span>
+          </div>
+          <div id="process-explorer" class="scroll-list process-tree"></div>
+        </section>
+
+        <section class="panel-section history-section">
+          <div class="section-header">
+            <span>历史与配方</span>
+            <div class="header-actions">
+              <button id="btn-open-batch" class="mini-btn" title="将处理配方批量应用到多个打开的文档">批量</button>
+              <button id="btn-save-recipe" class="mini-btn" title="导出当前操作链为 JSON 配方，可用于 CLI 批处理">保存</button>
+              <label class="mini-btn" title="导入 JSON 配方并应用到当前图像">
+                导入
+                <input id="recipe-upload-input" type="file" accept=".json" hidden />
+              </label>
+              <span id="history-count" class="mono muted">0</span>
+            </div>
+          </div>
+          <div id="history-list" class="scroll-list compact-list">
+            <div class="empty-hint">无历史步骤</div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Viewport -->
+      <section class="viewport-stage">
+        <div id="viewport-container" class="viewport-container">
+          <canvas id="viewport-canvas"></canvas>
+
+          <div id="viewport-empty" class="viewport-empty">
+            <div class="empty-card">
+              <h2>精密暗房已就绪 (v6.0)</h2>
+              <p>拖入 FITS / XISF / 16-bit TIFF / 相机 RAW 文件，或生成一帧 32-bit 线性测试星云。可跟随上方「①→⑦」引导栏分步精修，或点击「一键智能后期」。</p>
+              <div class="empty-actions">
+                <button id="btn-empty-demo" class="btn btn-amber">生成示例星云</button>
+                <button id="btn-empty-stack" class="btn btn-cyan">体验 WBPP 3.0 校准叠加</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Viewport Floating Controls -->
+          <div class="viewport-hud">
+            <button id="btn-zoom-fit" class="hud-btn" title="适应窗口">Fit</button>
+            <button id="btn-zoom-100" class="hud-btn" title="1:1 像素视图">1:1</button>
+            <button id="btn-sync-view" class="hud-btn" title="切换多文档时保持相同缩放比例与平移视角对比">同步视图</button>
+            <button id="btn-ruler-mode" class="hud-btn" title="拖拽画布测量像素距离与 WCS 天球角距 (′/″)">测距</button>
+            <span id="zoom-readout" class="hud-readout mono">100%</span>
+          </div>
+
+          <div id="dbe-hint-banner" class="dbe-banner hidden">
+            <span>DBE 交互模式：左键点击画布添加背景采样点，点击已有方框可移除</span>
+          </div>
+          <div id="roi-hint-banner" class="dbe-banner hidden">
+            <span>ROI 框选模式：在画布空白暗空区域拖拽矩形，用作背景参考</span>
+          </div>
+          <div id="live-preview-badge" class="dbe-banner hidden">
+            <span>实时预览中（未提交历史，取消勾选或点“应用”完成）</span>
+          </div>
+          <div id="clone-hint-banner" class="dbe-banner hidden">
+            <span>仿制图章模式：Shift+点击 设置取样源点（青色十字），然后左键点击/拖拽修补</span>
+          </div>
+          <div id="ruler-hint-banner" class="dbe-banner hidden">
+            <span>天球角距尺：在画布上按下左键拖拽测量任意两点距离、角距 (′/″) 与方位角 PA</span>
+          </div>
+          <div id="game-hint-banner" class="dbe-banner hidden">
+            <span>GAME 椭圆蒙版模式：在画布上拖拽绘制保护或渐变椭圆选区</span>
+          </div>
+          <div id="blink-badge" class="blink-badge hidden">对比视图：上一步</div>
+        </div>
+
+        <!-- Bottom Telemetry Status Bar -->
+        <footer class="probe-bar">
+          <div class="probe-item">
+            <span class="probe-label">坐标</span>
+            <span id="probe-xy" class="mono probe-val">— , —</span>
+          </div>
+          <div class="probe-item">
+            <span class="probe-label">线性值 [0–1]</span>
+            <span id="probe-linear" class="mono probe-val">—</span>
+          </div>
+          <div class="probe-item">
+            <span class="probe-label">16-bit ADU</span>
+            <span id="probe-adu" class="mono probe-val">—</span>
+          </div>
+          <div class="probe-item probe-right">
+            <span id="status-message" class="muted">按住空格键可快速对比处理前后</span>
+          </div>
+        </footer>
+      </section>
+
+      <!-- Right Dock: Histogram + Active Process Inspector -->
+      <aside class="dock dock-right">
+        <section class="panel-section">
+          <div class="section-header">
+            <span>实时直方图</span>
+            <div class="header-actions">
+              <button id="btn-hist-z1" class="mini-btn active" data-hzoom="1" title="全动态区间 0–1">1x</button>
+              <button id="btn-hist-z4" class="mini-btn" data-hzoom="4" title="放大暗部区间 0–0.25">4x</button>
+              <button id="btn-hist-z16" class="mini-btn" data-hzoom="16" title="微距检视极暗背景峰 0–0.0625">16x</button>
+              <button id="btn-hist-log" class="mini-btn active" title="切换对数 / 线性纵轴">Log</button>
+            </div>
+          </div>
+          <div class="hist-wrap">
+            <canvas id="histogram-canvas" width="310" height="120"></canvas>
+          </div>
+          <div id="hist-stats" class="hist-stats mono"></div>
+          <div id="stf-manual-box" class="stf-manual-box">
+            <div class="stf-manual-head">
+              <span class="muted">手动 STF</span>
+              <button id="btn-stf-auto-reset" class="mini-btn" title="重置为 Auto-STF 参数">Auto</button>
+            </div>
+            <div class="stf-mini-row">
+              <label for="stf-sl-shadows" title="黑场Shadows">黑点</label>
+              <input id="stf-sl-shadows" type="range" min="0" max="0.5" step="0.001" value="0" />
+              <span id="stf-sl-shadows-val" class="mono muted">0.000</span>
+            </div>
+            <div class="stf-mini-row">
+              <label for="stf-sl-midtones" title="中灰平衡 Midtones">中灰</label>
+              <input id="stf-sl-midtones" type="range" min="0.002" max="0.998" step="0.002" value="0.5" />
+              <span id="stf-sl-midtones-val" class="mono muted">0.500</span>
+            </div>
+            <div class="stf-mini-row">
+              <label for="stf-sl-highlights" title="高光白点 Highlights">高光</label>
+              <input id="stf-sl-highlights" type="range" min="0.5" max="1.0" step="0.005" value="1.0" />
+              <span id="stf-sl-highlights-val" class="mono muted">1.000</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel-section grow-section inspector-section">
+          <div class="section-header">
+            <span id="inspector-title">处理参数面板</span>
+          </div>
+          <div id="inspector-body" class="inspector-body">
+            <div class="empty-hint">请从左侧“处理模块”或上方引导栏选择一个工具。</div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- WBPP 2.x Stacking Modal -->
+  <div id="stacking-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3>前期校准与星点叠加工作台 (WBPP 2.x)</h3>
+          <p class="muted">Bias / Dark(热缩放) / Flat / FlatDark 校准 · SubframeSelector 自动筛选与加权 · LocalNorm · FastIntegration / 2x Drizzle</p>
+        </div>
+        <button id="btn-close-stacking" class="btn btn-subtle">关闭</button>
+      </div>
+      <div class="modal-body stacking-grid">
+        <div class="stacking-inputs">
+          <div class="field-group">
+            <label>亮场 (Lights, 至少 1 帧)</label>
+            <input id="stack-lights" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.cr2,.cr3,.nef,.arw,.dng" />
+          </div>
+          <div class="param-row-2">
+            <div class="field-group">
+              <label>暗场 (Darks)</label>
+              <input id="stack-darks" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png" />
+            </div>
+            <div class="field-group">
+              <label>偏置场 (Biases)</label>
+              <input id="stack-biases" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png" />
+            </div>
+          </div>
+          <div class="param-row-2">
+            <div class="field-group">
+              <label>平场 (Flats)</label>
+              <input id="stack-flats" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png" />
+            </div>
+            <div class="field-group">
+              <label>平场暗场 (FlatDarks)</label>
+              <input id="stack-flat-darks" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png" />
+            </div>
+          </div>
+
+          <div class="param-row-2">
+            <div class="param-row">
+              <label>解拜耳 (Debayer)</label>
+              <select id="stack-debayer">
+                <option value="NONE">无 / 已是彩色</option>
+                <option value="RGGB">RGGB</option>
+                <option value="BGGR">BGGR</option>
+                <option value="GRBG">GRBG</option>
+                <option value="GBRG">GBRG</option>
+              </select>
+            </div>
+            <div class="param-row">
+              <label>Drizzle 过采样</label>
+              <select id="stack-drizzle">
+                <option value="1" selected>1x (标准分辨率)</option>
+                <option value="2">2x Fast Drizzle (细节超采样)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="param-row">
+            <label>叠加算法</label>
+            <select id="stack-method">
+              <option value="winsorized_sigma" selected>Winsorized Sigma Clipping (推荐)</option>
+              <option value="esd">ESD 广义极值偏差剔除 (1.9高精)</option>
+              <option value="linear_fit">LinearFit Clipping 线性拟合剔除</option>
+              <option value="fast">FastIntegration (大批量快速去极值)</option>
+              <option value="sigma_clip">Sigma Clipping</option>
+              <option value="median">Median 中值</option>
+              <option value="average">Average 均值</option>
+            </select>
+          </div>
+          <div class="param-row-2">
+            <div>
+              <label>Sigma Low / High</label>
+              <div style="display:flex;gap:4px;">
+                <input id="stack-sigma-low" type="number" step="0.1" min="1.0" max="6.0" value="2.8" />
+                <input id="stack-sigma-high" type="number" step="0.1" min="1.0" max="6.0" value="2.8" />
+              </div>
+            </div>
+            <div>
+              <label>Pedestal 防截断</label>
+              <input id="stack-pedestal" type="number" step="0.001" min="0.0" max="0.1" value="0.0" />
+            </div>
+          </div>
+          <div class="param-row-2">
+            <div>
+              <label>最大 FWHM (0=不限)</label>
+              <input id="stack-max-fwhm" type="number" step="0.5" min="0" max="20" value="0" />
+            </div>
+            <div>
+              <label>最大拉线 Ecc (0=不限)</label>
+              <input id="stack-max-ecc" type="number" step="0.05" min="0" max="1" value="0" />
+            </div>
+          </div>
+          <div class="checkbox-row">
+            <label><input id="stack-cosmetic" type="checkbox" checked /> 坏点修复</label>
+            <label><input id="stack-align" type="checkbox" checked /> 星点配准</label>
+            <label><input id="stack-tps-distort" type="checkbox" /> TPS 畸变纠偏</label>
+            <label><input id="stack-dark-opt" type="checkbox" /> 暗场热优化</label>
+            <label><input id="stack-local-norm" type="checkbox" /> 局部归一化</label>
+            <label><input id="stack-weights" type="checkbox" checked /> 质量加权</label>
+            <label><input id="stack-cfa-drizzle" type="checkbox" /> CFA Drizzle</label>
+            <label><input id="stack-auto-group" type="checkbox" /> 按滤镜分组</label>
+          </div>
+
+          <div class="stacking-actions">
+            <button id="btn-run-stacking" class="btn btn-amber">开始校准并叠加</button>
+            <button id="btn-demo-stacking" class="btn btn-cyan">运行合成测试集 (含卫星拖尾剔除)</button>
+          </div>
+        </div>
+
+        <div class="stacking-diag">
+          <div class="section-header">
+            <span>SubframeSelector 散点分布与配准诊断</span>
+            <span id="stack-status" class="mono muted">等待执行</span>
+          </div>
+          <div class="scatter-wrap">
+            <canvas id="stack-scatter-canvas" width="520" height="135"></canvas>
+          </div>
+          <div class="table-wrap">
+            <table class="diag-table">
+              <thead>
+                <tr>
+                  <th>帧文件</th>
+                  <th>角色</th>
+                  <th>星点</th>
+                  <th>FWHM</th>
+                  <th>拉线</th>
+                  <th>权重</th>
+                  <th>ΔX</th>
+                  <th>ΔY</th>
+                  <th>旋转°</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody id="stack-diag-body">
+                <tr><td colspan="10" class="muted center-cell">上传文件或点击“运行合成测试集”查看逐帧评估与配准结果</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quality & FITS Inspector Modal -->
+  <div id="quality-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-narrow" style="width:min(540px,94vw)">
+      <div class="modal-header">
+        <h3 id="quality-modal-title">图像质量与 FITS 元数据</h3>
+        <button id="btn-close-quality" class="btn btn-subtle">关闭</button>
+      </div>
+      <div id="quality-modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Blink Frame Inspector Modal -->
+  <div id="blink-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3>Blink 快速挑片工作台</h3>
+          <p class="muted">快速轮播/键盘方向键对比多帧亮场，实时评估 FWHM 与星点拉线，一键剔除受云/拉线/卫星污染的废片</p>
+        </div>
+        <button id="btn-close-blink" class="btn btn-subtle">关闭</button>
+      </div>
+      <div class="modal-body blink-grid">
+        <div class="blink-sidebar">
+          <label class="btn btn-cyan" style="justify-content:center;">
+            加载本地多帧 (FITS/XISF/TIFF/RAW)
+            <input id="blink-files-input" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.cr2,.cr3,.nef,.arw,.dng" hidden />
+          </label>
+          <button id="btn-blink-from-docs" class="btn btn-subtle">从当前打开图像加载</button>
+          <div class="action-bar">
+            <button id="btn-blink-prev" class="mini-btn">◀ 上一帧</button>
+            <button id="btn-blink-play" class="mini-btn">▶ 自动轮播</button>
+            <button id="btn-blink-next" class="mini-btn">下一帧 ▶</button>
+          </div>
+          <div class="param-group">
+            <div class="param-header">
+              <label for="blink-speed">轮播间隔 (ms)</label>
+              <span id="blink-speed-val" class="mono muted">500</span>
+            </div>
+            <input id="blink-speed" type="range" min="150" max="2000" step="50" value="500" />
+          </div>
+          <div id="blink-list" class="scroll-list" style="flex:1;min-height:180px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">
+            <div class="empty-hint">请加载本地多张亮场或从当前文档导入</div>
+          </div>
+          <button id="btn-blink-export-list" class="btn btn-amber">导出保留帧清单 (.txt)</button>
+        </div>
+        <div class="blink-stage">
+          <div class="blink-meta-bar mono">
+            <span id="blink-frame-name">未选择帧</span>
+            <span id="blink-frame-metrics" class="muted">FWHM: — · 拉线: — · 星点: —</span>
+            <button id="btn-blink-toggle-keep" class="mini-btn active">保留 ✓</button>
+          </div>
+          <div class="blink-preview-box">
+            <img id="blink-preview-img" alt="Blink Preview" class="hidden" />
+            <div id="blink-preview-empty" class="muted">无预览图像</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Calibration Benchmark Modal -->
+  <div id="benchmark-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3>科学算法校准与物理真值验证基准</h3>
+          <p class="muted">通过已知真值逆向反演（DarkOpt、亚像素配准、卫星剔除、去光害通量守恒、SPCC 线性度、星点分离守恒、MMT/TGV、DynamicPSF）证明处理结果科学准确</p>
+        </div>
+        <button id="btn-close-benchmark" class="btn btn-subtle">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+          <button id="btn-run-benchmark" class="btn btn-amber">运行 22 项科学验证基准</button>
+          <span id="benchmark-summary" class="mono muted">点击左侧按钮开始验证</span>
+        </div>
+        <div class="table-wrap" style="border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">
+          <table class="diag-table">
+            <thead>
+              <tr>
+                <th>校验项目</th>
+                <th>状态</th>
+                <th>实测精度</th>
+                <th>科学判定标准</th>
+                <th>耗时</th>
+              </tr>
+            </thead>
+            <tbody id="benchmark-body">
+              <tr><td colspan="5" class="muted center-cell">尚未运行基准测试</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Multi-Panel Mosaic Modal -->
+  <div id="mosaic-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-narrow" style="width:min(520px,94vw)">
+      <div class="modal-header">
+        <div>
+          <h3>多面板无缝马赛克拼接</h3>
+          <p class="muted">星点三角配准 · 重叠区亮度梯度自动对齐 · 距离羽化融合</p>
+        </div>
+        <button id="btn-close-mosaic" class="btn btn-subtle">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-group">
+          <label>选择 2 张及以上有重叠区的面板 (FITS/XISF/TIFF/PNG)</label>
+          <input id="mosaic-files" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg" />
+        </div>
+        <div class="param-row-2">
+          <div>
+            <label>羽化融合宽度 (px)</label>
+            <input id="mosaic-feather" type="number" min="8" max="200" step="4" value="48" />
+          </div>
+          <div>
+            <label>接缝融合引擎</label>
+            <select id="mosaic-blend">
+              <option value="feather" selected>距离羽化 (快速)</option>
+              <option value="poisson">Poisson 泊松梯度域重建 (5.0无缝)</option>
+            </select>
+          </div>
+        </div>
+        <div class="checkbox-row">
+          <label><input id="mosaic-match" type="checkbox" checked /> 重叠区线性亮度/增益自动匹配</label>
+        </div>
+        <div id="mosaic-status" class="mono muted">等待选择面板或运行演示</div>
+        <div class="modal-footer">
+          <button id="btn-demo-mosaic" class="btn btn-cyan">运行 2 帧重叠马赛克演示</button>
+          <button id="btn-run-mosaic" class="btn btn-amber">开始拼接</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-Destructive History Step Edit Modal -->
+  <div id="edit-step-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-narrow" style="width:min(440px,94vw)">
+      <div class="modal-header">
+        <h3 id="edit-step-title">编辑管线步骤参数</h3>
+        <button id="btn-close-edit-step" class="btn btn-subtle">取消</button>
+      </div>
+      <div id="edit-step-body" class="modal-body"></div>
+      <div class="modal-body" style="padding-top:0;">
+        <div class="modal-footer">
+          <button id="btn-apply-edit-step" class="btn btn-amber">保存并重算下游管线</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Modal -->
+  <div id="export-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-narrow">
+      <div class="modal-header">
+        <h3>导出图像</h3>
+        <button id="btn-close-export" class="btn btn-subtle">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="param-row">
+          <label>输出格式</label>
+          <select id="export-fmt">
+            <option value="fits">FITS (32-bit Float 科研格式)</option>
+            <option value="xisf">XISF 1.0 (32-bit Float)</option>
+            <option value="tiff16">TIFF (16-bit 无损)</option>
+            <option value="tiff32">TIFF (32-bit Float)</option>
+            <option value="png">PNG (8-bit)</option>
+            <option value="jpeg">JPEG (8-bit 95%)</option>
+          </select>
+        </div>
+        <div class="checkbox-row">
+          <label><input id="export-apply-stf" type="checkbox" /> 对 8-bit PNG/JPG 应用当前 STF 屏幕拉伸</label>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-confirm-export" class="btn btn-amber">下载文件</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch Processing Container Modal -->
+  <div id="batch-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-panel modal-narrow" style="width:min(500px,94vw)">
+      <div class="modal-header">
+        <div>
+          <h3>图像批量处理容器 (ProcessContainer)</h3>
+          <p class="muted">将一键预设或当前图像的处理链批量应用到多个已打开文档</p>
+        </div>
+        <button id="btn-close-batch" class="btn btn-subtle">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="param-row">
+          <label>选择执行处理链</label>
+          <select id="batch-source">
+            <option value="preset:broadband_nebula">内置流程：宽带星云 / 星系标准流程</option>
+            <option value="preset:narrowband_sho">内置流程：窄带哈勃色 (SHO)</option>
+            <option value="preset:galaxy_detail">内置流程：星系高分细节增强</option>
+            <option value="current_recipe">复用当前活动图像的可回放历史配方</option>
+          </select>
+        </div>
+        <div class="param-row">
+          <label>勾选目标图像（仅对选中文档批处理）</label>
+          <div id="batch-doc-list" class="scroll-list" style="max-height:170px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);padding:6px;"></div>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-run-batch" class="btn btn-amber">开始批量应用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,68 @@
+/** Reactive application store for AstroLab 4.0 UI. */
+
+export const store = {
+  documents: [],
+  activeDocId: null,
+  activeProcessId: "gc",
+  histogramData: null,
+  histLogScale: true,
+  histZoom: 1,
+  splitMode: false,
+  splitPos: 0.5,
+  blinkActive: false,
+  dbeSamples: [],
+  dbeRadius: 12,
+  roiMode: false,
+  roi: null,
+  rulerMode: false,
+  rulerLine: null,
+  rulerResult: null,
+  gameMode: false,
+  gameEllipses: [],
+  dynAlignPoints: [],
+  wcsOverlay: false,
+  wcsAnnotations: null,
+  wcsLayers: {
+    messier: true,
+    caldwell_ngc: true,
+    sharpless: true,
+    barnard: true,
+    stars: true,
+    grid: true,
+    compass: true,
+  },
+  astrometrySummary: null,
+  cloneSource: null,
+  clonePickingSource: false,
+  cloneRadius: 16,
+  cloneOpacity: 1.0,
+  cloneSoftness: 0.65,
+  cloneStrokes: [],
+  syncView: false,
+  previewNonce: 1,
+
+  getActiveDoc() {
+    return this.documents.find((d) => d.id === this.activeDocId) || null;
+  },
+
+  upsertDocument(docSummary) {
+    const idx = this.documents.findIndex((d) => d.id === docSummary.id);
+    if (idx >= 0) {
+      this.documents[idx] = docSummary;
+    } else {
+      this.documents.push(docSummary);
+    }
+  },
+};
+
+export function showToast(message, kind = "info") {
+  const container = document.getElementById("toast-container");
+  if (!container) return;
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.remove();
+  }, 3800);
+}

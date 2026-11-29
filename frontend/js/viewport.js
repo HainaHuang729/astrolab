@@ -1,0 +1,833 @@
+/** Interactive HTML5 Canvas image viewport with zoom, pan, split-screen compare, blink, DBE points, ROI box, and pixel probe. */
+
+import { api } from "./api.js";
+import { store } from "./store.js";
+
+export class ViewportController {
+  constructor(canvas, container, onDbeChanged, onRoiChanged, onCloneChanged, onRulerFinished = null, onGameChanged = null) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.container = container;
+    this.onDbeChanged = onDbeChanged;
+    this.onRoiChanged = onRoiChanged;
+    this.onCloneChanged = onCloneChanged;
+    this.onRulerFinished = onRulerFinished;
+    this.onGameChanged = onGameChanged;
+
+    this.currentImg = null;
+    this.prevImg = null;
+    this.livePreviewImg = null;
+    this.livePreviewUrl = null;
+    this.loadedDocId = null;
+
+    this.scale = 1;
+    this.offsetX = 0;
+    this.offsetY = 0;
+
+    this.isPanning = false;
+    this.isDraggingSplit = false;
+    this.isDrawingRoi = false;
+    this.isDrawingRuler = false;
+    this.isDrawingGame = false;
+    this.isCloning = false;
+    this.cloneAnchor = null;
+    this.lastClonePos = null;
+    this.roiDragStart = null;
+    this.gameDragStart = null;
+    this.panStart = { x: 0, y: 0 };
+    this.pointerMoved = false;
+    this.lastProbeAt = 0;
+    this.probeTimer = null;
+
+    this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
+    this.resizeObserver.observe(this.container);
+    this.resizeCanvas();
+    this.bindEvents();
+  }
+
+  resizeCanvas() {
+    const rect = this.container.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+    this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.draw();
+  }
+
+  async setLivePreviewBlob(blob) {
+    if (this.livePreviewUrl) URL.revokeObjectURL(this.livePreviewUrl);
+    const url = URL.createObjectURL(blob);
+    this.livePreviewUrl = url;
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = url;
+    });
+    this.livePreviewImg = img;
+    document.getElementById("live-preview-badge")?.classList.remove("hidden");
+    this.draw();
+  }
+
+  clearLivePreview() {
+    if (this.livePreviewUrl) {
+      URL.revokeObjectURL(this.livePreviewUrl);
+      this.livePreviewUrl = null;
+    }
+    this.livePreviewImg = null;
+    document.getElementById("live-preview-badge")?.classList.add("hidden");
+    this.draw();
+  }
+
+  async loadPreview(fitIfNewDoc = false) {
+    this.clearLivePreview();
+    const doc = store.getActiveDoc();
+    if (!doc) {
+      this.currentImg = null;
+      this.prevImg = null;
+      this.loadedDocId = null;
+      this.draw();
+      return;
+    }
+
+    const hadPrevDoc = this.loadedDocId !== null;
+    const isNew = this.loadedDocId !== doc.id;
+    this.loadedDocId = doc.id;
+    store.previewNonce += 1;
+    const nonce = store.previewNonce;
+
+    const loadImg = (url) =>
+      new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = url;
+      });
+
+    try {
+      const curr = await loadImg(api.previewUrl(doc.id, "current", nonce));
+      let prev = curr;
+      if (doc.history_index > 0) {
+        prev = await loadImg(api.previewUrl(doc.id, "previous", nonce));
+      }
+      this.currentImg = curr;
+      this.prevImg = prev;
+      if (!(store.syncView && hadPrevDoc) && (isNew || fitIfNewDoc)) {
+        this.fitToScreen();
+      } else {
+        this.draw();
+      }
+    } catch (err) {
+      console.error("预览加载失败:", err);
+    }
+  }
+
+  fitToScreen() {
+    const doc = store.getActiveDoc();
+    if (!doc || !this.currentImg) return;
+    const rect = this.container.getBoundingClientRect();
+    const pad = 28;
+    const sx = (rect.width - pad) / doc.width;
+    const sy = (rect.height - pad) / doc.height;
+    this.scale = Math.max(0.05, Math.min(sx, sy, 4.0));
+    this.offsetX = (rect.width - doc.width * this.scale) / 2;
+    this.offsetY = (rect.height - doc.height * this.scale) / 2;
+    this.updateZoomHud();
+    this.draw();
+  }
+
+  zoom100() {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const rect = this.container.getBoundingClientRect();
+    this.scale = 1.0;
+    this.offsetX = (rect.width - doc.width) / 2;
+    this.offsetY = (rect.height - doc.height) / 2;
+    this.updateZoomHud();
+    this.draw();
+  }
+
+  updateZoomHud() {
+    const el = document.getElementById("zoom-readout");
+    if (el) el.textContent = `${Math.round(this.scale * 100)}%`;
+  }
+
+  screenToImage(clientX, clientY) {
+    const rect = this.container.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const ix = (sx - this.offsetX) / this.scale;
+    const iy = (sy - this.offsetY) / this.scale;
+    return { sx, sy, ix, iy, rect };
+  }
+
+  draw() {
+    const rect = this.container.getBoundingClientRect();
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, rect.width, rect.height);
+
+    const doc = store.getActiveDoc();
+    if (!doc || !this.currentImg) return;
+
+    const dw = doc.width * this.scale;
+    const dh = doc.height * this.scale;
+    ctx.imageSmoothingEnabled = this.scale < 2.0;
+
+    const activeRightImg = this.livePreviewImg || this.currentImg;
+    const activeLeftImg = this.livePreviewImg ? this.currentImg : this.prevImg;
+
+    if (store.blinkActive && activeLeftImg) {
+      ctx.drawImage(activeLeftImg, this.offsetX, this.offsetY, dw, dh);
+    } else if (store.splitMode && activeLeftImg) {
+      const splitX = rect.width * store.splitPos;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, splitX, rect.height);
+      ctx.clip();
+      ctx.drawImage(activeLeftImg, this.offsetX, this.offsetY, dw, dh);
+      ctx.restore();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(splitX, 0, rect.width - splitX, rect.height);
+      ctx.clip();
+      ctx.drawImage(activeRightImg, this.offsetX, this.offsetY, dw, dh);
+      ctx.restore();
+
+      ctx.save();
+      ctx.strokeStyle = "#d49b4b";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(splitX, 0);
+      ctx.lineTo(splitX, rect.height);
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(20, 23, 28, 0.82)";
+      ctx.fillRect(splitX - 66, 44, 58, 20);
+      ctx.fillRect(splitX + 8, 44, 58, 20);
+      ctx.fillStyle = "#aeb8c7";
+      ctx.font = "11px -apple-system, sans-serif";
+      ctx.fillText("处理前", splitX - 55, 58);
+      ctx.fillStyle = "#f0c27b";
+      ctx.fillText(this.livePreviewImg ? "预览中" : "处理后", splitX + 19, 58);
+      ctx.restore();
+    } else {
+      ctx.drawImage(activeRightImg, this.offsetX, this.offsetY, dw, dh);
+    }
+
+    // DBE interactive sample boxes
+    if (store.activeProcessId === "dbe" && store.dbeSamples.length > 0) {
+      ctx.save();
+      for (const s of store.dbeSamples) {
+        const cx = this.offsetX + s.x * this.scale;
+        const cy = this.offsetY + s.y * this.scale;
+        const r = Math.max(5, (s.radius || store.dbeRadius) * this.scale);
+        ctx.strokeStyle = "#58b882";
+        ctx.lineWidth = 1.25;
+        ctx.strokeRect(cx - r, cy - r, r * 2, r * 2);
+        ctx.fillStyle = "rgba(88, 184, 130, 0.14)";
+        ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+        ctx.beginPath();
+        ctx.moveTo(cx - 3, cy);
+        ctx.lineTo(cx + 3, cy);
+        ctx.moveTo(cx, cy - 3);
+        ctx.lineTo(cx, cy + 3);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // ROI background box for SPCC / BackgroundNeutralization
+    if (store.roi && (store.activeProcessId === "spcc" || store.activeProcessId === "bg_neutral")) {
+      const rx = this.offsetX + store.roi.x * this.scale;
+      const ry = this.offsetY + store.roi.y * this.scale;
+      const rw = store.roi.w * this.scale;
+      const rh = store.roi.h * this.scale;
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = "#5ea8c4";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.fillStyle = "rgba(94, 168, 196, 0.12)";
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.restore();
+    }
+
+    // CloneStamp source crosshair & pending strokes
+    if (store.activeProcessId === "clone_stamp") {
+      ctx.save();
+      if (store.cloneSource) {
+        const sx = this.offsetX + store.cloneSource.x * this.scale;
+        const sy = this.offsetY + store.cloneSource.y * this.scale;
+        const r = Math.max(4, store.cloneRadius * this.scale);
+        ctx.strokeStyle = "#4ec9d4";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(sx - 8, sy);
+        ctx.lineTo(sx + 8, sy);
+        ctx.moveTo(sx, sy - 8);
+        ctx.lineTo(sx, sy + 8);
+        ctx.stroke();
+        ctx.fillStyle = "#4ec9d4";
+        ctx.font = "11px -apple-system, sans-serif";
+        ctx.fillText("源", sx + r + 4, sy + 4);
+      }
+      ctx.strokeStyle = "rgba(212, 155, 75, 0.85)";
+      ctx.fillStyle = "rgba(212, 155, 75, 0.14)";
+      ctx.lineWidth = 1.25;
+      for (const st of store.cloneStrokes) {
+        const dx = this.offsetX + st.dst_x * this.scale;
+        const dy = this.offsetY + st.dst_y * this.scale;
+        const sr = Math.max(3, st.radius * this.scale);
+        ctx.beginPath();
+        ctx.arc(dx, dy, sr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // WCS Astrometric grid & DSO / catalog star vector overlay
+    if (store.wcsOverlay && store.wcsAnnotations?.has_wcs) {
+      this.drawWcsOverlay(ctx, rect);
+    }
+
+    // GAME Interactive Ellipses overlay
+    if (store.activeProcessId === "mask" && store.gameEllipses.length > 0) {
+      ctx.save();
+      ctx.strokeStyle = "#f0c27b";
+      ctx.fillStyle = "rgba(240, 194, 123, 0.14)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      for (const ell of store.gameEllipses) {
+        const cx = this.offsetX + ell.cx * this.scale;
+        const cy = this.offsetY + ell.cy * this.scale;
+        const rx = Math.max(4, ell.rx * this.scale);
+        const ry = Math.max(4, ell.ry * this.scale);
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate((-(ell.angle_deg || 0) * Math.PI) / 180);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(-5, 0);
+        ctx.lineTo(5, 0);
+        ctx.moveTo(0, -5);
+        ctx.lineTo(0, 5);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    // WCS Angular Distance Ruler overlay
+    if (store.rulerLine) {
+      const { x1, y1, x2, y2 } = store.rulerLine;
+      const sx1 = this.offsetX + x1 * this.scale;
+      const sy1 = this.offsetY + y1 * this.scale;
+      const sx2 = this.offsetX + x2 * this.scale;
+      const sy2 = this.offsetY + y2 * this.scale;
+      ctx.save();
+      ctx.strokeStyle = "#4ec9d4";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(sx1, sy1);
+      ctx.lineTo(sx2, sy2);
+      ctx.stroke();
+      for (const [px, py] of [[sx1, sy1], [sx2, sy2]]) {
+        ctx.beginPath();
+        ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#4ec9d4";
+        ctx.fill();
+      }
+      const pxDist = Math.hypot(x2 - x1, y2 - y1);
+      let label = `${pxDist.toFixed(1)} px`;
+      if (store.rulerResult) {
+        const r = store.rulerResult;
+        if (r.has_wcs) {
+          const angStr = r.arcmin >= 1.0 ? `${r.arcmin.toFixed(2)}′` : `${r.arcsec.toFixed(1)}″`;
+          label = `${r.pixel_dist.toFixed(1)} px · ${angStr} · PA ${r.pa_deg.toFixed(1)}°`;
+        } else {
+          label = `${r.pixel_dist.toFixed(1)} px (Δ${r.dx}, Δ${r.dy})`;
+        }
+      }
+      const mx = (sx1 + sx2) * 0.5 + 8;
+      const my = (sy1 + sy2) * 0.5 - 8;
+      ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const tw = ctx.measureText(label).width + 12;
+      ctx.fillStyle = "rgba(16, 20, 26, 0.90)";
+      ctx.strokeStyle = "rgba(78, 201, 212, 0.65)";
+      ctx.lineWidth = 1;
+      ctx.fillRect(mx, my - 13, tw, 18);
+      ctx.strokeRect(mx, my - 13, tw, 18);
+      ctx.fillStyle = "#dff8fb";
+      ctx.fillText(label, mx + 6, my);
+      ctx.restore();
+    }
+  }
+
+  drawWcsOverlay(ctx, rect) {
+    const ann = store.wcsAnnotations;
+    ctx.save();
+
+    // Clip to image display area
+    if (this.currentImg) {
+      ctx.beginPath();
+      ctx.rect(
+        this.offsetX,
+        this.offsetY,
+        this.currentImg.width * this.scale,
+        this.currentImg.height * this.scale
+      );
+      ctx.clip();
+    }
+
+    // 1. RA/Dec celestial coordinate grid
+    ctx.strokeStyle = "rgba(94, 168, 196, 0.42)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.font = "10px ui-monospace, SFMono-Regular, monospace";
+    ctx.fillStyle = "rgba(138, 207, 232, 0.9)";
+
+    for (const line of ann.grid_lines || []) {
+      const pts = line.points || [];
+      if (pts.length < 2) continue;
+      ctx.beginPath();
+      let labelPt = null;
+      pts.forEach(([px, py], i) => {
+        const sx = this.offsetX + px * this.scale;
+        const sy = this.offsetY + py * this.scale;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+        if (!labelPt && sx >= 8 && sx <= rect.width - 70 && sy >= 14 && sy <= rect.height - 10) {
+          labelPt = [sx, sy];
+        }
+      });
+      ctx.stroke();
+      if (labelPt && line.label) {
+        ctx.fillText(line.label, labelPt[0] + 4, labelPt[1] - 3);
+      }
+    }
+
+    // Bounding-box collision avoider so dense labels (e.g. M42 Trapezium + M42 + M43) stay readable
+    const placedBoxes = [];
+    const overlaps = (b) =>
+      placedBoxes.some(
+        (p) => !(b.x + b.w < p.x || b.x > p.x + p.w || b.y - b.h > p.y || b.y < p.y - p.h)
+      );
+    const placeLabel = (text, baseX, baseY, color, leaderFrom = null) => {
+      const w = ctx.measureText(text).width + 6;
+      const h = 13;
+      const offsets = [
+        [0, 0],
+        [0, -15],
+        [0, 15],
+        [-w - 14, 0],
+        [0, -30],
+        [0, 30],
+        [-w - 14, -15],
+        [14, -22],
+        [14, 24],
+      ];
+      let chosen = [baseX, baseY];
+      for (const [dx, dy] of offsets) {
+        const cand = { x: baseX + dx, y: baseY + dy, w, h };
+        if (!overlaps(cand)) {
+          chosen = [cand.x, cand.y];
+          placedBoxes.push(cand);
+          break;
+        }
+      }
+      if (!overlaps({ x: chosen[0], y: chosen[1], w, h })) {
+        placedBoxes.push({ x: chosen[0], y: chosen[1], w, h });
+      }
+      if (leaderFrom && Math.hypot(chosen[0] - baseX, chosen[1] - baseY) > 6) {
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(leaderFrom[0], leaderFrom[1]);
+        ctx.lineTo(chosen[0] - 2, chosen[1] - 4);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.fillStyle = "rgba(14, 18, 24, 0.72)";
+      ctx.fillRect(chosen[0] - 2, chosen[1] - 10, w - 2, 13);
+      ctx.fillStyle = color;
+      ctx.fillText(text, chosen[0], chosen[1]);
+    };
+
+    // 2. Deep-sky catalog objects (multi-catalog color-coded oriented ellipses)
+    const catColors = {
+      messier: "#f7d494",
+      caldwell_ngc: "#7bd4f0",
+      sharpless: "#f29cb8",
+      barnard: "#b4a7d6",
+    };
+    ctx.setLineDash([]);
+    ctx.font = "11px -apple-system, sans-serif";
+    for (const obj of ann.objects || []) {
+      const sx = this.offsetX + obj.x * this.scale;
+      const sy = this.offsetY + obj.y * this.scale;
+      const rMaj = Math.max(10, Math.min(110, (obj.major_px || obj.radius_px || 18) * this.scale));
+      const rMin = Math.max(7, Math.min(rMaj, (obj.minor_px || rMaj) * this.scale));
+      const paRad = ((obj.pa_deg || 0) * Math.PI) / 180.0;
+      const col = catColors[obj.catalog] || "#f7d494";
+      ctx.strokeStyle = col;
+      ctx.beginPath();
+      ctx.ellipse(sx, sy, rMaj, rMin, paRad, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(sx - 5, sy);
+      ctx.lineTo(sx + 5, sy);
+      ctx.moveTo(sx, sy - 5);
+      ctx.lineTo(sx, sy + 5);
+      ctx.stroke();
+      const label = obj.cn_name ? `${obj.id} ${obj.cn_name}` : obj.id;
+      placeLabel(label, sx + rMaj + 6, sy + 4, col, [sx + rMaj * 0.7, sy]);
+    }
+
+    // 3. Reference catalog stars (auto-decluttered around DSO labels)
+    ctx.strokeStyle = "rgba(88, 184, 130, 0.85)";
+    ctx.font = "10.5px ui-monospace, SFMono-Regular, monospace";
+    for (const star of ann.stars || []) {
+      const sx = this.offsetX + star.x * this.scale;
+      const sy = this.offsetY + star.y * this.scale;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+      ctx.stroke();
+      placeLabel(star.name, sx + 9, sy + 3, "#8ce0ae", [sx + 5, sy]);
+    }
+
+    // 4. Celestial North-East compass & arcmin scale bar
+    if (ann.compass) {
+      const c = ann.compass;
+      const ox = this.offsetX + c.origin[0] * this.scale;
+      const oy = this.offsetY + c.origin[1] * this.scale;
+      const nx = this.offsetX + c.north_tip[0] * this.scale;
+      const ny = this.offsetY + c.north_tip[1] * this.scale;
+      const ex = this.offsetX + c.east_tip[0] * this.scale;
+      const ey = this.offsetY + c.east_tip[1] * this.scale;
+
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = "#f7d494";
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(nx, ny);
+      ctx.stroke();
+      ctx.fillStyle = "#f7d494";
+      ctx.font = "11px ui-monospace, monospace";
+      ctx.fillText("N", nx + 3, ny - 3);
+
+      ctx.strokeStyle = "#7bd4f0";
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.fillStyle = "#7bd4f0";
+      ctx.fillText("E", ex - 10, ey - 3);
+
+      const barPx = Math.max(20, (c.scale_bar_px || 40) * this.scale);
+      ctx.strokeStyle = "#d8dee8";
+      ctx.beginPath();
+      ctx.moveTo(ox, oy + 14);
+      ctx.lineTo(ox + barPx, oy + 14);
+      ctx.stroke();
+      ctx.fillStyle = "#d8dee8";
+      ctx.fillText(`${c.scale_bar_arcmin}'`, ox, oy + 26);
+    }
+
+    ctx.restore();
+  }
+
+  bindEvents() {
+    this.canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      if (!store.getActiveDoc()) return;
+      const { sx, sy } = this.screenToImage(e.clientX, e.clientY);
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextScale = Math.max(0.05, Math.min(16.0, this.scale * factor));
+      const ratio = nextScale / this.scale;
+      this.offsetX = sx - (sx - this.offsetX) * ratio;
+      this.offsetY = sy - (sy - this.offsetY) * ratio;
+      this.scale = nextScale;
+      this.updateZoomHud();
+      this.draw();
+    }, { passive: false });
+
+    this.canvas.addEventListener("mousedown", (e) => {
+      if (e.button !== 0) return;
+      const doc = store.getActiveDoc();
+      const { sx, ix, iy } = this.screenToImage(e.clientX, e.clientY);
+      const rect = this.container.getBoundingClientRect();
+      if (store.splitMode && Math.abs(sx - rect.width * store.splitPos) < 10) {
+        this.isDraggingSplit = true;
+        return;
+      }
+      if (store.roiMode && doc) {
+        this.isDrawingRoi = true;
+        const cx = Math.max(0, Math.min(doc.width - 1, Math.round(ix)));
+        const cy = Math.max(0, Math.min(doc.height - 1, Math.round(iy)));
+        this.roiDragStart = { x: cx, y: cy };
+        store.roi = { x: cx, y: cy, w: 4, h: 4 };
+        this.draw();
+        return;
+      }
+      if (store.rulerMode && doc) {
+        this.isDrawingRuler = true;
+        const cx = Math.max(0, Math.min(doc.width - 1, ix));
+        const cy = Math.max(0, Math.min(doc.height - 1, iy));
+        store.rulerResult = null;
+        store.rulerLine = { x1: cx, y1: cy, x2: cx, y2: cy };
+        this.draw();
+        return;
+      }
+      if (store.gameMode && doc) {
+        this.isDrawingGame = true;
+        const cx = Math.max(0, Math.min(doc.width - 1, ix));
+        const cy = Math.max(0, Math.min(doc.height - 1, iy));
+        this.gameDragStart = { x: cx, y: cy };
+        store.gameEllipses.push({
+          cx,
+          cy,
+          rx: 24,
+          ry: 24,
+          angle_deg: store.gameAngle || 0,
+          feather: store.gameFeather || 0.35,
+        });
+        this.draw();
+        return;
+      }
+      if (store.activeProcessId === "clone_stamp" && doc && ix >= 0 && iy >= 0 && ix < doc.width && iy < doc.height) {
+        const cx = Math.round(ix);
+        const cy = Math.round(iy);
+        if (e.shiftKey || store.clonePickingSource || !store.cloneSource) {
+          store.cloneSource = { x: cx, y: cy };
+          store.clonePickingSource = false;
+          if (this.onCloneChanged) this.onCloneChanged();
+          this.draw();
+          return;
+        }
+        this.isCloning = true;
+        this.cloneAnchor = { dstX: cx, dstY: cy, srcX: store.cloneSource.x, srcY: store.cloneSource.y };
+        this.lastClonePos = { x: cx, y: cy };
+        store.cloneStrokes.push({
+          src_x: store.cloneSource.x,
+          src_y: store.cloneSource.y,
+          dst_x: cx,
+          dst_y: cy,
+          radius: store.cloneRadius,
+          opacity: store.cloneOpacity,
+          softness: store.cloneSoftness,
+        });
+        if (this.onCloneChanged) this.onCloneChanged();
+        this.draw();
+        return;
+      }
+      this.isPanning = true;
+      this.pointerMoved = false;
+      this.panStart = { x: e.clientX - this.offsetX, y: e.clientY - this.offsetY };
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (this.isDraggingSplit) {
+        const rect = this.container.getBoundingClientRect();
+        store.splitPos = Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width));
+        this.draw();
+        return;
+      }
+      if (this.isCloning && this.cloneAnchor) {
+        const doc = store.getActiveDoc();
+        if (!doc) return;
+        const { ix, iy } = this.screenToImage(e.clientX, e.clientY);
+        const cx = Math.max(0, Math.min(doc.width - 1, Math.round(ix)));
+        const cy = Math.max(0, Math.min(doc.height - 1, Math.round(iy)));
+        const stepSpacing = Math.max(3, Math.round(store.cloneRadius * 0.45));
+        if (!this.lastClonePos || Math.hypot(cx - this.lastClonePos.x, cy - this.lastClonePos.y) >= stepSpacing) {
+          const dx = cx - this.cloneAnchor.dstX;
+          const dy = cy - this.cloneAnchor.dstY;
+          store.cloneStrokes.push({
+            src_x: this.cloneAnchor.srcX + dx,
+            src_y: this.cloneAnchor.srcY + dy,
+            dst_x: cx,
+            dst_y: cy,
+            radius: store.cloneRadius,
+            opacity: store.cloneOpacity,
+            softness: store.cloneSoftness,
+          });
+          this.lastClonePos = { x: cx, y: cy };
+          if (this.onCloneChanged) this.onCloneChanged();
+          this.draw();
+        }
+        return;
+      }
+      if (this.isDrawingRoi && this.roiDragStart) {
+        const doc = store.getActiveDoc();
+        if (!doc) return;
+        const { ix, iy } = this.screenToImage(e.clientX, e.clientY);
+        const cx = Math.max(0, Math.min(doc.width, Math.round(ix)));
+        const cy = Math.max(0, Math.min(doc.height, Math.round(iy)));
+        store.roi = {
+          x: Math.min(this.roiDragStart.x, cx),
+          y: Math.min(this.roiDragStart.y, cy),
+          w: Math.max(4, Math.abs(cx - this.roiDragStart.x)),
+          h: Math.max(4, Math.abs(cy - this.roiDragStart.y)),
+        };
+        if (this.onRoiChanged) this.onRoiChanged();
+        this.draw();
+        return;
+      }
+      if (this.isDrawingRuler && store.rulerLine) {
+        const doc = store.getActiveDoc();
+        if (!doc) return;
+        const { ix, iy } = this.screenToImage(e.clientX, e.clientY);
+        store.rulerLine.x2 = Math.max(0, Math.min(doc.width - 1, ix));
+        store.rulerLine.y2 = Math.max(0, Math.min(doc.height - 1, iy));
+        this.draw();
+        return;
+      }
+      if (this.isDrawingGame && this.gameDragStart && store.gameEllipses.length > 0) {
+        const doc = store.getActiveDoc();
+        if (!doc) return;
+        const { ix, iy } = this.screenToImage(e.clientX, e.clientY);
+        const ell = store.gameEllipses[store.gameEllipses.length - 1];
+        ell.rx = Math.max(10, Math.abs(ix - this.gameDragStart.x));
+        ell.ry = Math.max(10, Math.abs(iy - this.gameDragStart.y));
+        if (this.onGameChanged) this.onGameChanged();
+        this.draw();
+        return;
+      }
+      if (this.isPanning) {
+        const nx = e.clientX - this.panStart.x;
+        const ny = e.clientY - this.panStart.y;
+        if (Math.hypot(nx - this.offsetX, ny - this.offsetY) > 3) {
+          this.pointerMoved = true;
+        }
+        this.offsetX = nx;
+        this.offsetY = ny;
+        this.draw();
+        return;
+      }
+      this.handleHoverProbe(e.clientX, e.clientY);
+    });
+
+    window.addEventListener("mouseup", (e) => {
+      if (this.isDraggingSplit) {
+        this.isDraggingSplit = false;
+        return;
+      }
+      if (this.isCloning) {
+        this.isCloning = false;
+        this.cloneAnchor = null;
+        this.lastClonePos = null;
+        return;
+      }
+      if (this.isDrawingRoi) {
+        this.isDrawingRoi = false;
+        store.roiMode = false;
+        if (this.onRoiChanged) this.onRoiChanged();
+        this.draw();
+        return;
+      }
+      if (this.isDrawingRuler) {
+        this.isDrawingRuler = false;
+        if (this.onRulerFinished && store.rulerLine) this.onRulerFinished(store.rulerLine);
+        this.draw();
+        return;
+      }
+      if (this.isDrawingGame) {
+        this.isDrawingGame = false;
+        if (this.onGameChanged) this.onGameChanged();
+        this.draw();
+        return;
+      }
+      if (!this.isPanning) return;
+      this.isPanning = false;
+
+      if (!this.pointerMoved && store.activeProcessId === "dbe") {
+        const doc = store.getActiveDoc();
+        if (!doc) return;
+        const { ix, iy } = this.screenToImage(e.clientX, e.clientY);
+        if (ix >= 0 && iy >= 0 && ix < doc.width && iy < doc.height) {
+          const hitIdx = store.dbeSamples.findIndex(
+            (s) => Math.hypot(s.x - ix, s.y - iy) <= (s.radius || store.dbeRadius) + 4
+          );
+          if (hitIdx >= 0) {
+            store.dbeSamples.splice(hitIdx, 1);
+          } else {
+            store.dbeSamples.push({
+              x: Math.round(ix),
+              y: Math.round(iy),
+              radius: store.dbeRadius,
+            });
+          }
+          if (this.onDbeChanged) this.onDbeChanged();
+          this.draw();
+        }
+      }
+    });
+
+    this.canvas.addEventListener("dblclick", () => this.fitToScreen());
+  }
+
+  handleHoverProbe(clientX, clientY) {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const rect = this.container.getBoundingClientRect();
+    if (
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return;
+    }
+    const { ix, iy } = this.screenToImage(clientX, clientY);
+    const px = Math.floor(ix);
+    const py = Math.floor(iy);
+    const xyEl = document.getElementById("probe-xy");
+    const linEl = document.getElementById("probe-linear");
+    const aduEl = document.getElementById("probe-adu");
+    if (px < 0 || py < 0 || px >= doc.width || py >= doc.height) {
+      if (xyEl) xyEl.textContent = "— , —";
+      return;
+    }
+    if (xyEl) xyEl.textContent = `${px}, ${py}`;
+
+    const now = performance.now();
+    if (now - this.lastProbeAt < 55) {
+      clearTimeout(this.probeTimer);
+      this.probeTimer = setTimeout(() => this.fetchProbe(doc.id, px, py, linEl, aduEl), 60);
+      return;
+    }
+    this.lastProbeAt = now;
+    this.fetchProbe(doc.id, px, py, linEl, aduEl);
+  }
+
+  async fetchProbe(docId, x, y, linEl, aduEl) {
+    try {
+      const res = await api.probePixel(docId, x, y);
+      if (!res.in_bounds) return;
+      if (res.channels === 1) {
+        if (linEl) linEl.textContent = `L:${res.linear[0].toFixed(4)}`;
+        if (aduEl) aduEl.textContent = `${res.adu16[0]}`;
+      } else {
+        const [r, g, b] = res.linear;
+        const [ar, ag, ab] = res.adu16;
+        if (linEl) linEl.textContent = `R:${r.toFixed(4)} G:${g.toFixed(4)} B:${b.toFixed(4)}`;
+        if (aduEl) aduEl.textContent = `${ar} / ${ag} / ${ab}`;
+      }
+    } catch (_) {
+      // ignore transient probe cancellation
+    }
+  }
+}

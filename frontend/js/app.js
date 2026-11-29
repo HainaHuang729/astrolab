@@ -1364,12 +1364,14 @@ function renderInspector() {
       ["caldwell_ngc", `Caldwell/NGC (${sum.caldwell_ngc})`],
       ["sharpless", `Sharpless Sh2 (${sum.sharpless})`],
       ["barnard", `暗星云 B/LDN (${sum.barnard})`],
+      ["custom", "自定义 CSV/SQLite 星表"],
       ["stars", `光度星表 (${sum.photometric_stars})`],
       ["grid", "RA/Dec 天球网格"],
       ["compass", "N-E 指北针与比例尺"],
     ];
     body.innerHTML = `
-      ${tipBox("WCS 天体测量 (5.0 全星表)", `内置 M(${sum.messier})/C·NGC(${sum.caldwell_ngc})/Sh2(${sum.sharpless})/Barnard(${sum.barnard}) 全天目录与四星盲解星，支持 TAN-SIP 畸变拟合与星图烧录导出。`)}
+      ${tipBox("WCS 天体测量 (7.0 SQLite 全天星表)", `内置 SQLite 空间索引全天目录 + 四星盲解，支持 Gaia/CSV 离线扩容、TAN-SIP 畸变拟合与天文馆铭牌烧录导出。`)}
+      <div id="ast-db-stats" class="mono muted" style="font-size:11px;">正在读取本地 SQLite 星表统计...</div>
       <div class="param-row">
         <label>当前图像天球中心 (CRVAL1/2 · ${doc?.header?.CTYPE1 || "TAN"})</label>
         <div class="mono muted">RA: ${wcsHeaderRa} · Dec: ${wcsHeaderDec}</div>
@@ -1395,6 +1397,14 @@ function renderInspector() {
       </div>
       <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
       <div class="param-row">
+        <label>导入自定义 CSV 星表 (含 name,ra,dec,mag,bv 列)</label>
+        <div style="display:flex;gap:4px;align-items:center;">
+          <select id="ast-csv-kind" style="width:92px;"><option value="stars">恒星 Stars</option><option value="dso">深空 DSO</option></select>
+          <input id="ast-csv-file" type="file" accept=".csv,.txt" style="flex:1;font-size:11px;" />
+          <button id="btn-ast-csv-clear" class="mini-btn" title="清除自定义 CSV 条目">清空</button>
+        </div>
+      </div>
+      <div class="param-row">
         <label>星表叠加图层过滤</label>
         <div class="checkbox-row" style="gap:6px 10px;">
           ${layerDefs
@@ -1405,10 +1415,48 @@ function renderInspector() {
             .join("")}
         </div>
       </div>
+      <div class="checkbox-row"><label><input id="ast-nameplate" type="checkbox" /> 导出烧录图附加天文馆铭牌底框</label></div>
       <div class="action-bar">
         <button id="btn-gaia-query" class="btn btn-cyan">在线 Gaia 查询</button>
         <button id="btn-export-annotated" class="btn btn-subtle">导出烧录星图 PNG</button>
       </div>`;
+
+    const refreshDbStats = async () => {
+      try {
+        const dbSt = await api.getCatalogDbStats();
+        const el = document.getElementById("ast-db-stats");
+        if (el) el.textContent = `SQLite: ${dbSt.total_stars} 星 / ${dbSt.total_dso} 深空天体 (${dbSt.size_kb} KB)`;
+      } catch (_) {}
+    };
+    refreshDbStats();
+
+    document.getElementById("ast-csv-file").addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const kind = document.getElementById("ast-csv-kind").value;
+        const res = await api.importCatalogCsv(f, "custom", kind);
+        await refreshDbStats();
+        if (doc && store.wcsOverlay) {
+          store.wcsAnnotations = await api.getAnnotations(doc.id, store.wcsLayers);
+          viewport.draw();
+        }
+        showToast(`CSV 导入完成 (+${res.imported} 条, 跳过 ${res.skipped} 条)`);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+      e.target.value = "";
+    });
+
+    document.getElementById("btn-ast-csv-clear").addEventListener("click", async () => {
+      try {
+        const res = await api.clearCustomCatalog("custom");
+        await refreshDbStats();
+        showToast(`已清理自定义 CSV 星表 (-${res.deleted_stars} 星 / -${res.deleted_dso} DSO)`);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
 
     document.querySelectorAll(".ast-layer-chk").forEach((chk) => {
       chk.addEventListener("change", async () => {
@@ -1426,6 +1474,7 @@ function renderInspector() {
       btn.disabled = true;
       try {
         const res = await api.queryGaia(doc.id);
+        await refreshDbStats();
         showToast(`星表检索完成 (${res.source}): 返回 ${res.count} 颗带色指数恒星`);
       } catch (err) {
         showToast(err.message, "error");
@@ -1436,8 +1485,9 @@ function renderInspector() {
 
     document.getElementById("btn-export-annotated").addEventListener("click", () => {
       if (!doc) return showToast("请先打开或加载图像", "warn");
-      window.location.href = api.exportAnnotatedUrl(doc.id, store.wcsLayers);
-      showToast("正在导出含矢量星图烧录的 PNG 成片");
+      const np = Boolean(document.getElementById("ast-nameplate")?.checked);
+      window.location.href = api.exportAnnotatedUrl(doc.id, store.wcsLayers, np);
+      showToast(np ? "正在导出含天文馆铭牌与星图烧录的 PNG" : "正在导出含矢量星图烧录的 PNG 成片");
     });
 
     document.getElementById("btn-run-solve").addEventListener("click", async (e) => {
@@ -2045,13 +2095,18 @@ function renderInspector() {
           .join("")
       : `<div class="empty-hint">暂无已存工艺图标，可一键将当前文档操作链存为桌面快捷工艺图标</div>`;
     body.innerHTML = `
-      ${tipBox("本地零上传直读 & 工艺图标 6.5", "直接读取 macOS 本地磁盘 FITS/XISF/RAW 路径（免浏览器拷贝），或将常用处理链路存为 Process Icon 跨会话一键复用。")}
+      ${tipBox("本地零上传直读 & macOS 原生集成 7.0", "支持调用 macOS Finder 选择器零拷贝直读大尺寸 FITS/XISF，查看 Apple Silicon 并行引擎状态，或生成桌面版 AstroLab.app。")}
+      <div id="accel-status-box" class="mono muted" style="font-size:11px;padding:6px 8px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">正在检测 Apple Silicon Numba / CoreML 引擎...</div>
       <div class="param-row">
         <label>本地图像绝对路径（FITS / XISF / TIFF / RAW）</label>
-        <input id="local-file-path" type="text" placeholder="/Users/.../M42_Master.fits" />
+        <div style="display:flex;gap:4px;">
+          <input id="local-file-path" type="text" placeholder="/Users/.../M42_Master.fits" style="flex:1;" />
+          <button id="btn-pick-local-file" class="mini-btn" title="通过 macOS Finder 挑文件">📂 Finder</button>
+        </div>
       </div>
       <div class="action-bar">
         <button id="btn-open-local-file" class="btn btn-cyan">直接从本地磁盘打开</button>
+        <button id="btn-build-macos-app" class="btn btn-subtle">生成 AstroLab.app</button>
       </div>
       <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
       <div class="param-row">
@@ -2062,6 +2117,37 @@ function renderInspector() {
         </div>
       </div>
       <div id="pi-icon-list">${iconHtml}</div>`;
+
+    api.getAccelStatus()
+      .then((acc) => {
+        const el = document.getElementById("accel-status-box");
+        if (el) {
+          el.textContent = `Apple Silicon 加速: Numba ${acc.numba_threads} 线程 (${acc.kernels.length} 并行核) · CoreML: ${acc.coreml_available ? "就绪" : "CPU"} · 缓存图层: ${acc.cache?.cached_frames ?? 0}`;
+        }
+      })
+      .catch(() => {});
+
+    document.getElementById("btn-pick-local-file").addEventListener("click", async () => {
+      try {
+        const res = await api.pickLocalPath("file", "选择本地 FITS / XISF / TIFF / RAW 图像");
+        if (res.path) document.getElementById("local-file-path").value = res.path;
+        else if (res.supported === false) showToast("非 macOS 系统请手动输入本地路径", "warn");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+
+    document.getElementById("btn-build-macos-app").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const res = await api.buildMacApp();
+        showToast(`macOS 桌面应用已生成：${res.app_path}`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
     document.getElementById("btn-open-local-file").addEventListener("click", async (e) => {
       const p = document.getElementById("local-file-path").value.trim();
       if (!p) return showToast("请输入本地文件路径", "warn");
@@ -2214,15 +2300,27 @@ function renderInspector() {
 
   if (pid === "ai_onnx") {
     body.innerHTML = `
-      ${tipBox("本地 ONNX / CoreML 宿主 6.0", "支持重叠 Hann 羽化分块在 32-bit 浮点空间运行用户 .onnx 模型（如 StarNet/去星/降噪），优先调用 Apple Silicon CoreML 加速。")}
+      ${tipBox("本地 ONNX / CoreML 宿主 7.0", "支持 StarNet / GraXpert 等生态模型预置参数，在线性空间自动执行可逆 MTF 预拉伸 → 重叠 Hann 滑窗推理 → 无损逆拉伸还原。")}
       <div id="ai-rt-status" class="mono muted" style="font-size:11px;">正在检测 ONNX Runtime 环境...</div>
+      <div class="param-row">
+        <label>模型生态预设配置 (Model Profile)</label>
+        <select id="ai-profile-select">
+          <option value="starnet_v2">StarNet++ v2 线性预拉伸去星</option>
+          <option value="graxpert_denoise">GraXpert AI Denoise 降噪</option>
+          <option value="graxpert_bg">GraXpert AI Background 去光害</option>
+          <option value="custom" selected>自定义 ONNX 模型直通</option>
+        </select>
+      </div>
       <div class="param-row">
         <label>上传自定义 .onnx 模型（本地保存至 models/）</label>
         <input id="ai-onnx-file" type="file" accept=".onnx" />
       </div>
       <div class="param-row">
         <label>模型引擎选择</label>
-        <select id="ai-model-select"><option value="builtin">内置 32-bit 分块平滑宿主 (Builtin Tiled)</option></select>
+        <div style="display:flex;gap:4px;">
+          <select id="ai-model-select" style="flex:1;"><option value="builtin">内置 32-bit 分块平滑宿主 (Builtin Tiled)</option></select>
+          <button id="btn-ai-del-model" class="mini-btn" title="删除选中的自定义模型">删除</button>
+        </div>
       </div>
       <div class="param-row">
         <label>推理任务类型</label>
@@ -2236,6 +2334,7 @@ function renderInspector() {
       ${sliderField("ai-tile-size", "滑窗分块尺寸 (px)", 64, 512, 32, 256)}
       ${sliderField("ai-overlap", "羽化重叠宽度 (px)", 16, 96, 8, 32)}
       ${sliderField("ai-blend", "混合比例", 0.1, 1.0, 0.05, 1.0, (v) => v.toFixed(2))}
+      <div class="checkbox-row"><label><input id="ai-pre-stretch" type="checkbox" checked /> 线性数据自动 MTF 预拉伸 → 推理 → 无损逆还原</label></div>
       <div class="checkbox-row"><label><input id="ai-coreml" type="checkbox" checked /> 优先启用 Apple Silicon CoreML 加速</label></div>
       <div class="checkbox-row"><label><input id="ai-create-new" type="checkbox" /> 输出为新图像文档</label></div>
       <div class="action-bar">
@@ -2246,9 +2345,18 @@ function renderInspector() {
     bindSliderReadout("ai-overlap");
     bindSliderReadout("ai-blend", (v) => v.toFixed(2));
 
+    let aiProfiles = {};
+    document.getElementById("ai-profile-select").addEventListener("change", (e) => {
+      const p = aiProfiles[e.target.value];
+      if (!p) return;
+      document.getElementById("ai-task-select").value = p.task || "custom";
+      document.getElementById("ai-pre-stretch").checked = Boolean(p.pre_stretch);
+    });
+
     const refreshAiStatus = async () => {
       try {
         const st = await api.aiStatus();
+        aiProfiles = st.profiles || {};
         const stEl = document.getElementById("ai-rt-status");
         if (stEl) {
           stEl.textContent = st.available
@@ -2265,6 +2373,18 @@ function renderInspector() {
       } catch (_) {}
     };
     refreshAiStatus();
+
+    document.getElementById("btn-ai-del-model").addEventListener("click", async () => {
+      const sel = document.getElementById("ai-model-select");
+      if (!sel || sel.value === "builtin") return showToast("无法删除内置模型宿主", "warn");
+      try {
+        await api.aiDeleteModel(sel.value);
+        await refreshAiStatus();
+        showToast("已删除自定义 ONNX 模型");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
 
     document.getElementById("ai-onnx-file").addEventListener("change", async (e) => {
       const f = e.target.files?.[0];
@@ -2289,16 +2409,18 @@ function renderInspector() {
           doc_id: doc.id,
           task: document.getElementById("ai-task-select").value,
           model_name: document.getElementById("ai-model-select").value,
+          profile: document.getElementById("ai-profile-select").value,
           tile_size: parseInt(document.getElementById("ai-tile-size").value, 10),
           overlap: parseInt(document.getElementById("ai-overlap").value, 10),
           blend_amount: parseFloat(document.getElementById("ai-blend").value),
           prefer_coreml: document.getElementById("ai-coreml").checked,
+          pre_stretch: document.getElementById("ai-pre-stretch").checked,
           create_new: document.getElementById("ai-create-new").checked,
         });
         store.upsertDocument(res.document);
         store.activeDocId = res.document.id;
         await refreshWorkspace(Boolean(res.created_new));
-        showToast(`分块推理完成 (${res.ai_info.provider || res.ai_info.engine} · ${res.ai_info.tiles_run} 块)`);
+        showToast(`分块推理完成 (${res.ai_info.provider || res.ai_info.engine} · ${res.ai_info.tiles_run} 块${res.ai_info.pre_stretch ? " · MTF预拉伸" : ""})`);
       } catch (err) {
         showToast(err.message, "error");
       } finally {

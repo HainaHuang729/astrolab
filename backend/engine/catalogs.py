@@ -560,11 +560,26 @@ def query_online_gaia_cone(
             GAIA_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
             cache[key] = stars
             GAIA_CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+            try:
+                from backend.engine.catalog_db import upsert_gaia_stars
+
+                upsert_gaia_stars(stars)
+            except Exception:
+                pass
             return {"source": "gaia_dr3", "count": len(stars), "stars": stars}
     except Exception:
         pass
 
-    # Graceful offline fallback using PHOTOMETRIC_STARS cone search
+    # Graceful offline fallback using SQLite spatial star catalog (falling back to PHOTOMETRIC_STARS)
+    try:
+        from backend.engine.catalog_db import query_stars_cone
+
+        db_stars = query_stars_cone(ra_deg, dec_deg, radius_deg=max(rad, 5.0), limit=limit)
+        if db_stars:
+            return {"source": "sqlite_catalog", "count": len(db_stars), "stars": db_stars}
+    except Exception:
+        pass
+
     fallback = [
         {"name": n, "ra_deg": r, "dec_deg": d, "mag": m, "bv": bv}
         for (n, r, d, m, bv, _sp) in PHOTOMETRIC_STARS

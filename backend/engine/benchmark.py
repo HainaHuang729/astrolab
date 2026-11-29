@@ -788,6 +788,158 @@ def run_calibration_benchmark() -> dict[str, Any]:
         )
     )
 
+    # 27. Offline SQLite Spatial Catalog & Custom CSV Import
+    t0 = time.perf_counter()
+    import tempfile
+    from pathlib import Path
+    from backend.engine.catalog_db import (
+        clear_custom_catalog,
+        get_catalog_db_stats,
+        import_custom_csv,
+        query_dso_cone,
+        query_stars_cone,
+    )
+
+    with tempfile.TemporaryDirectory() as td_cat:
+        db_p = Path(td_cat) / "bench_catalog.sqlite"
+        csv_stars = "name,ra_deg,dec_deg,mag,bv\nCustom_Ori_A,83.8200,-5.3900,8.50,0.42\nCustom_Ori_B,83.8500,-5.4100,9.10,0.85\n"
+        csv_dso = "id,cn_name,ra_deg,dec_deg,major_arcmin,type\nCUS1,测试反射星云,83.8300,-5.4000,15.0,反射星云\n"
+        res_s = import_custom_csv(csv_stars, catalog_name="custom_bench", kind="stars", db_path=db_p)
+        res_d = import_custom_csv(csv_dso, catalog_name="custom_bench", kind="dso", db_path=db_p)
+        cone_s = query_stars_cone(83.82, -5.39, radius_deg=0.5, db_path=db_p)
+        cone_d = query_dso_cone(83.83, -5.40, radius_deg=0.5, catalogs=["custom_bench"], db_path=db_p)
+        st_b = get_catalog_db_stats(db_p)
+        clear_custom_catalog("custom_bench", db_path=db_p)
+        st_after = get_catalog_db_stats(db_p)
+        cat_ok = (
+            res_s["imported"] == 2
+            and res_d["imported"] == 1
+            and any(s["name"] == "Custom_Ori_A" and s["sep_deg"] < 0.001 for s in cone_s)
+            and len(cone_d) == 1
+            and st_b["total_stars"] > st_after["total_stars"]
+        )
+    checks.append(
+        _check_entry(
+            "sqlite_catalog_and_csv_import",
+            "离线 SQLite 空间星表索引与 CSV 扩容",
+            cat_ok,
+            f"SQLite 星数={st_b['total_stars']}, 锥形检索命中={len(cone_s)}星/{len(cone_d)}DSO",
+            "自定义 CSV 导入 + B-Tree 空间锥形检索偏差 < 0.001° 且可安全清空",
+            "在独立 SQLite 空间索引库验证 Messier/光度星表播种、自定义 CSV 恒星与 DSO 导入及锥形检索",
+            t0,
+        )
+    )
+
+    # 28. Apple Silicon Numba Parallel Kernels Parity
+    t0 = time.perf_counter()
+    from scipy.ndimage import convolve1d
+    from scipy.stats import t as student_t
+    from skimage.restoration import denoise_tv_chambolle
+    from backend.engine.accel import (
+        atrous_b3_smooth_fast,
+        esd_clip_fast,
+        linear_fit_clip_fast,
+        tv_chambolle_numba_fast,
+    )
+
+    rng_nb = np.random.default_rng(707)
+    plane_b = rng_nb.uniform(0.05, 0.85, (96, 128)).astype(np.float32)
+    b3 = np.array([1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0], dtype=np.float32)
+    nb_sm = atrous_b3_smooth_fast(plane_b, 1)
+    k1 = np.zeros(9, dtype=np.float32)
+    k1[::2] = b3
+    ref_sm = convolve1d(convolve1d(plane_b, k1, axis=1, mode="reflect"), k1, axis=0, mode="reflect")
+    b3_err = float(np.max(np.abs(nb_sm - ref_sm))) if nb_sm is not None else 1.0
+
+    st_frames = rng_nb.normal(0.25, 0.015, (6, 48, 64)).astype(np.float32)
+    st_frames[2, 10:30, 10:30] = 0.88  # inject outlier block
+    st_frames = np.clip(st_frames, 0.0, 1.0)
+    wts = np.full(6, 1.0 / 6.0, dtype=np.float64)
+    lams = np.array(
+        [((6 - k - 1.0) * float(student_t.ppf(1.0 - 0.05 / (2.0 * (6 - k)), max(1, 6 - k - 2))))
+         / np.sqrt((6 - k - 2.0 + float(student_t.ppf(1.0 - 0.05 / (2.0 * (6 - k)), max(1, 6 - k - 2))) ** 2) * (6 - k))
+         for k in range(2)],
+        dtype=np.float64,
+    )
+    esd_nb = esd_clip_fast(st_frames, wts, 2, lams)
+    lf_nb = linear_fit_clip_fast(st_frames, wts, 2.8, 2.8)
+    esd_err = float(np.max(np.abs(esd_nb - 0.25))) if esd_nb is not None else 1.0
+    lf_err = float(np.max(np.abs(lf_nb - 0.25))) if lf_nb is not None else 1.0
+
+    tv_nb = tv_chambolle_numba_fast(plane_b, weight=0.04, max_iter=35)
+    tv_ref = denoise_tv_chambolle(plane_b, weight=0.04, max_num_iter=35).astype(np.float32)
+    tv_mae = float(np.mean(np.abs(tv_nb - tv_ref))) if tv_nb is not None else 1.0
+    checks.append(
+        _check_entry(
+            "numba_parallel_kernels_parity",
+            "Apple Silicon Numba 并行加速核数值一致性",
+            b3_err < 1e-5 and esd_err < 0.08 and lf_err < 0.08 and tv_mae < 8e-3,
+            f"B3误差={b3_err:.1e}, ESD误差={esd_err:.3f}, LF误差={lf_err:.3f}, TV差异={tv_mae:.4f}",
+            "B3 < 1e-5, ESD/LinearFit 剔除后误差 < 0.08 且 TV MAE < 8e-3",
+            "定量校验 @njit(parallel=True) 加速的 a trous B3、ESD、LinearFit 与 Chambolle TV 数值精度",
+            t0,
+        )
+    )
+
+    # 29. Invertible MTF Pre-Stretch + AI ONNX Tiled Pipeline Roundtrip
+    t0 = time.perf_counter()
+    from backend.engine.ai_onnx import run_onnx_tiled as _run_onnx_tiled_v7
+
+    lin_sub = np.clip(neb_ref[:96, :128] * 0.35, 0.0, 1.0).astype(np.float32)
+    rt_out, rt_meta = _run_onnx_tiled_v7(
+        lin_sub,
+        onnx_bytes,
+        tile_size=64,
+        overlap=16,
+        prefer_coreml=True,
+        pre_stretch=True,
+        target_bg=0.22,
+    )
+    rt_err = float(np.max(np.abs(rt_out - lin_sub)))
+    checks.append(
+        _check_entry(
+            "ai_invertible_mtf_prestretch_pipeline",
+            "AI 模型可逆 MTF 预拉伸线性无损管线",
+            bool(rt_meta.get("pre_stretch")) and rt_err < 1e-4,
+            f"最大线性往返误差={rt_err:.2e}, MTF中灰={rt_meta.get('pre_stretch_midtones', [0])[0]:.4f}",
+            "pre_stretch=True 且线性空间 MTF→ONNX→InvMTF 误差 < 1e-4",
+            "对弱线性数据先 Auto-MTF 拉伸再分块 ONNX 推理并解析逆变换还原，检验通量严格守恒",
+            t0,
+        )
+    )
+
+    # 30. macOS AstroLab.app Bundle, Formula Evaluator, Blink Timelapse GIF & Nameplate Export
+    t0 = time.perf_counter()
+    from backend.engine.astrometry import render_annotated_png as _render_ann_v7
+    from backend.engine.diagnostics import render_timelapse_gif
+    from backend.engine.macos_native import build_macos_app
+    from backend.engine.preprocess import evaluate_subframe_formula
+
+    with tempfile.TemporaryDirectory() as td_app:
+        app_res = build_macos_app(output_dir=td_app, app_name="AstroLabTest")
+        plist_ok = Path(app_res["plist_path"]).exists() and "CFBundleIdentifier" in Path(app_res["plist_path"]).read_text(encoding="utf-8")
+        exec_ok = Path(app_res["executable_path"]).exists()
+
+    w_eval = evaluate_subframe_formula("10.0 / (FWHM * (1.0 + ECC))", {"median_fwhm": 2.0, "median_eccentricity": 0.25})
+    gif_bytes = render_timelapse_gif([neb_ref[:64, :64], np.clip(neb_ref[:64, :64] * 0.9, 0.0, 1.0)], duration_ms=250, max_dim=64)
+    np_png = _render_ann_v7(neb_ref[:80, :100], {"OBJECT": "M42 Bench"}, nameplate=True)
+    np_im = PILImage.open(io.BytesIO(np_png))
+    checks.append(
+        _check_entry(
+            "macos_app_bundle_timelapse_and_formula",
+            "macOS App 打包、公式加权、延时 GIF 与铭牌导出",
+            plist_ok
+            and exec_ok
+            and abs(w_eval - 4.0) < 1e-6
+            and gif_bytes.startswith(b"GIF8")
+            and np_im.size == (148, 176),
+            f".app就绪={plist_ok and exec_ok}, 公式权重={w_eval:.2f}, GIF={len(gif_bytes)}B, 铭牌尺寸={np_im.size}",
+            ".app Plist 完整, 公式计算==4.00, 合法 GIF8 序列, 铭牌扩边 148x176",
+            "验证 AstroLab.app Plist/启动器生成、安全 AST 权重公式、Blink 延时 GIF 编码与天文馆铭牌出图",
+            t0,
+        )
+    )
+
     passed = sum(1 for c in checks if c["passed"])
     total = len(checks)
     return {

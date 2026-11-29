@@ -503,6 +503,7 @@ export class ViewportController {
       caldwell_ngc: "#7bd4f0",
       sharpless: "#f29cb8",
       barnard: "#b4a7d6",
+      custom: "#a8e6cf",
     };
     ctx.setLineDash([]);
     ctx.font = "11px -apple-system, sans-serif";

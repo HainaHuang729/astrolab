@@ -15,6 +15,41 @@ except Exception:  # pragma: no cover
 
 MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
 
+AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
+    "custom": {
+        "label": "自定义 ONNX 模型直通",
+        "task": "custom",
+        "tile_size": 256,
+        "overlap": 32,
+        "pre_stretch": False,
+        "target_bg": 0.22,
+    },
+    "starnet_v2": {
+        "label": "StarNet++ v2 线性预拉伸去星",
+        "task": "starless",
+        "tile_size": 256,
+        "overlap": 32,
+        "pre_stretch": True,
+        "target_bg": 0.22,
+    },
+    "graxpert_denoise": {
+        "label": "GraXpert AI Denoise 降噪",
+        "task": "denoise",
+        "tile_size": 256,
+        "overlap": 32,
+        "pre_stretch": True,
+        "target_bg": 0.20,
+    },
+    "graxpert_bg": {
+        "label": "GraXpert AI Background 去光害",
+        "task": "bg_extract",
+        "tile_size": 256,
+        "overlap": 32,
+        "pre_stretch": False,
+        "target_bg": 0.20,
+    },
+}
+
 
 def _pb_varint(val: int) -> bytes:
     out = bytearray()
@@ -165,6 +200,7 @@ def get_onnx_runtime_info() -> dict[str, Any]:
             "providers": [],
             "coreml_available": False,
             "models": models,
+            "profiles": AI_MODEL_PROFILES,
         }
     provs = list(ort.get_available_providers())
     return {
@@ -173,7 +209,20 @@ def get_onnx_runtime_info() -> dict[str, Any]:
         "providers": provs,
         "coreml_available": "CoreMLExecutionProvider" in provs,
         "models": models,
+        "profiles": AI_MODEL_PROFILES,
     }
+
+
+def delete_onnx_model(model_name: str) -> dict[str, Any]:
+    """Delete a previously uploaded .onnx model inside MODEL_DIR."""
+    safe = Path(model_name).name
+    if not safe or not safe.lower().endswith(".onnx"):
+        raise ValueError(f"非法模型文件名: {model_name}")
+    target = (MODEL_DIR / safe).resolve()
+    if target.parent != MODEL_DIR.resolve() or not target.exists():
+        raise FileNotFoundError(f"未找到模型文件: {safe}")
+    target.unlink()
+    return {"deleted": safe}
 
 
 def _open_session(model_source: bytes | str | Path, prefer_coreml: bool = True):
@@ -217,9 +266,23 @@ def run_onnx_tiled(
     overlap: int = 32,
     prefer_coreml: bool = True,
     blend_amount: float = 1.0,
+    pre_stretch: bool = False,
+    target_bg: float = 0.22,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Run tiled float32 inference using an ONNX model with optional CoreML acceleration."""
+    """Run tiled float32 inference using an ONNX model with optional CoreML acceleration & invertible MTF pre-stretch."""
+    from backend.engine.stf import (
+        apply_stf_params,
+        compute_invertible_prestretch_params,
+        inverse_stf_params,
+    )
+
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    ps_params: dict[str, list[float]] | None = None
+    infer_input = work
+    if pre_stretch:
+        ps_params = compute_invertible_prestretch_params(work, target_bg=target_bg, linked=True)
+        infer_input = apply_stf_params(work, ps_params)
+
     sess, active_provider = _open_session(model_source, prefer_coreml=prefer_coreml)
     inp_meta = sess.get_inputs()[0]
     out_meta = sess.get_outputs()[0]
@@ -227,7 +290,7 @@ def run_onnx_tiled(
 
     # Detect layout (NCHW vs NHWC) and fixed spatial size if non-dynamic
     layout = "NCHW"
-    expected_c = 3 if work.ndim == 3 else 1
+    expected_c = 3 if infer_input.ndim == 3 else 1
     eff_ts = int(tile_size)
     if len(in_shape) == 4:
         c1, c3 = in_shape[1], in_shape[3]
@@ -278,17 +341,23 @@ def run_onnx_tiled(
             out_arr = np.repeat(out_arr[..., np.newaxis], 3, axis=2)
         return np.clip(out_arr.astype(np.float32, copy=False), 0.0, 1.0)
 
-    merged, tiles_run = tiled_blend_apply(work, _infer_tile, tile_size=eff_ts, overlap=overlap)
+    merged, tiles_run = tiled_blend_apply(infer_input, _infer_tile, tile_size=eff_ts, overlap=overlap)
+    if ps_params is not None:
+        merged = inverse_stf_params(merged, ps_params)
     amt = float(np.clip(blend_amount, 0.0, 1.0))
     blended = np.clip(work * (1.0 - amt) + merged * amt, 0.0, 1.0).astype(np.float32)
-    return blended, {
+    meta: dict[str, Any] = {
         "engine": "onnxruntime",
         "provider": active_provider,
         "layout": layout,
         "tile_size": eff_ts,
         "overlap": int(overlap),
         "tiles_run": tiles_run,
+        "pre_stretch": bool(pre_stretch),
     }
+    if ps_params is not None:
+        meta["pre_stretch_midtones"] = ps_params["midtones"]
+    return blended, meta
 
 
 def run_ai_task(
@@ -299,8 +368,28 @@ def run_ai_task(
     overlap: int = 32,
     blend_amount: float = 1.0,
     prefer_coreml: bool = True,
+    pre_stretch: bool = False,
+    profile: str | None = None,
+    target_bg: float = 0.22,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Run local ONNX tiled inference (when model_name != 'builtin') or builtin tiled AI-parity engine."""
+    """Run local ONNX tiled inference or builtin tiled AI-parity engine with optional invertible MTF pre-stretch."""
+    from backend.engine.stf import (
+        apply_stf_params,
+        compute_invertible_prestretch_params,
+        inverse_stf_params,
+    )
+
+    eff_task = task
+    eff_pre = pre_stretch
+    eff_bg = target_bg
+    if profile and profile in AI_MODEL_PROFILES:
+        prof = AI_MODEL_PROFILES[profile]
+        if not task or task == "custom":
+            eff_task = str(prof.get("task", task))
+        if not pre_stretch:
+            eff_pre = bool(prof.get("pre_stretch", False))
+        eff_bg = float(prof.get("target_bg", target_bg))
+
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
     mname = (model_name or "builtin").strip()
     if mname and mname != "builtin":
@@ -316,12 +405,20 @@ def run_ai_task(
             overlap=overlap,
             prefer_coreml=prefer_coreml,
             blend_amount=blend_amount,
+            pre_stretch=eff_pre,
+            target_bg=eff_bg,
         )
 
     from backend.engine.background import gradient_correction
     from backend.engine.denoise_sharpen import mmt_denoise, separate_stars
 
-    t_norm = (task or "starless").lower()
+    ps_params: dict[str, list[float]] | None = None
+    infer_input = work
+    if eff_pre:
+        ps_params = compute_invertible_prestretch_params(work, target_bg=eff_bg, linked=True)
+        infer_input = apply_stf_params(work, ps_params)
+
+    t_norm = (eff_task or "starless").lower()
     if t_norm == "denoise":
         fn = lambda tile: mmt_denoise(tile, n_layers=3, amount=0.6)
     elif t_norm == "bg_extract":
@@ -330,13 +427,20 @@ def run_ai_task(
         t_norm = "starless"
         fn = lambda tile: separate_stars(tile, sensitivity=3.5, halo_radius=3)[0]
 
-    merged, tiles_run = tiled_blend_apply(work, fn, tile_size=tile_size, overlap=overlap)
+    merged, tiles_run = tiled_blend_apply(infer_input, fn, tile_size=tile_size, overlap=overlap)
+    if ps_params is not None:
+        merged = inverse_stf_params(merged, ps_params)
     amt = float(np.clip(blend_amount, 0.0, 1.0))
     blended = np.clip(work * (1.0 - amt) + merged * amt, 0.0, 1.0).astype(np.float32)
-    return blended, {
+    meta: dict[str, Any] = {
         "engine": "builtin_tiled",
         "task": t_norm,
+        "profile": profile or "custom",
         "tile_size": int(tile_size),
         "overlap": int(overlap),
         "tiles_run": tiles_run,
+        "pre_stretch": bool(eff_pre),
     }
+    if ps_params is not None:
+        meta["pre_stretch_midtones"] = ps_params["midtones"]
+    return blended, meta

@@ -149,15 +149,15 @@ def test_v65_api_routes_local_paths_icc_26_benchmark_and_cli(tmp_path: Path):
     wb_loc = client.post("/api/stacking/wbpp-local", json={"lights_dir": str(local_dir), "drizzle_scale": 2, "drop_size": 0.7})
     assert wb_loc.status_code == 200 and wb_loc.json()["document"]["width"] == 320
 
-    # 26-check Benchmark API + Direct + CLI
+    # Benchmark API + Direct + CLI
     bm = client.post("/api/benchmark/run")
-    assert bm.status_code == 200 and bm.json()["total"] == 26 and bm.json()["passed"] == 26
+    assert bm.status_code == 200 and bm.json()["total"] >= 26 and bm.json()["passed"] == bm.json()["total"]
 
     direct = run_calibration_benchmark()
-    assert direct["total"] == 26 and direct["passed"] == 26
+    assert direct["total"] >= 26 and direct["passed"] == direct["total"]
 
     res_bm = subprocess.run([CLI_BIN, "benchmark"], capture_output=True, text=True, check=True)
-    assert "26/26" in res_bm.stdout
+    assert "PASS" in res_bm.stdout and "100" in res_bm.stdout
 
     # CLI align, nsg, drizzle, convert --icc
     al_out = tmp_path / "aligned.fits"

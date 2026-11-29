@@ -137,7 +137,7 @@ export const api = {
 
   getAnnotations: (docId, layers = null) => {
     if (!layers) return requestJSON(`/api/astrometry/annotations/${docId}`);
-    const cats = ["messier", "caldwell_ngc", "sharpless", "barnard"].filter((k) => layers[k] !== false).join(",");
+    const cats = ["messier", "caldwell_ngc", "sharpless", "barnard", "custom"].filter((k) => layers[k] !== false).join(",");
     const q = new URLSearchParams({
       grid: layers.grid !== false ? "true" : "false",
       stars: layers.stars !== false ? "true" : "false",
@@ -150,15 +150,29 @@ export const api = {
   queryGaia: (docId, radiusDeg = 0.8) =>
     requestJSON(`/api/astrometry/gaia-query/${docId}?radius_deg=${radiusDeg}`, { method: "POST" }),
 
-  exportAnnotatedUrl: (docId, layers = null) => {
+  getCatalogDbStats: () => requestJSON("/api/catalog/db/stats"),
+
+  importCatalogCsv: (file, catalogName = "custom", kind = "stars") => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("catalog_name", catalogName);
+    fd.append("kind", kind);
+    return requestJSON("/api/catalog/db/import-csv", { method: "POST", body: fd });
+  },
+
+  clearCustomCatalog: (catalogName = "custom") =>
+    requestJSON(`/api/catalog/db/custom?catalog_name=${encodeURIComponent(catalogName)}`, { method: "DELETE" }),
+
+  exportAnnotatedUrl: (docId, layers = null, nameplate = false) => {
     const cats = layers
-      ? ["messier", "caldwell_ngc", "sharpless", "barnard"].filter((k) => layers[k] !== false).join(",")
-      : "messier,caldwell_ngc,sharpless,barnard";
+      ? ["messier", "caldwell_ngc", "sharpless", "barnard", "custom"].filter((k) => layers[k] !== false).join(",")
+      : "messier,caldwell_ngc,sharpless,barnard,custom";
     const q = new URLSearchParams({
       catalogs: cats,
       grid: layers?.grid !== false ? "true" : "false",
       stars: layers?.stars !== false ? "true" : "false",
       compass: layers?.compass !== false ? "true" : "false",
+      nameplate: nameplate ? "true" : "false",
     });
     return `/api/documents/${docId}/export-annotated?${q.toString()}`;
   },
@@ -216,12 +230,51 @@ export const api = {
     return requestJSON("/api/ai/models/upload", { method: "POST", body: fd });
   },
 
+  aiDeleteModel: (name) =>
+    requestJSON(`/api/ai/models/${encodeURIComponent(name)}`, { method: "DELETE" }),
+
   aiRun: (payload) =>
     requestJSON("/api/ai/run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
+
+  getAccelStatus: () => requestJSON("/api/system/accel"),
+
+  pickLocalPath: (mode = "file", prompt = "选择天文图像") =>
+    requestJSON("/api/system/pick-path", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, prompt }),
+    }),
+
+  buildMacApp: (outputDir = null) =>
+    requestJSON("/api/system/build-app", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ output_dir: outputDir }),
+    }),
+
+  blinkInspectLocal: (directory) =>
+    requestJSON("/api/blink/inspect-local", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ directory }),
+    }),
+
+  blinkTimelapseBlob: async (payload) => {
+    const res = await fetch("/api/blink/timelapse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const msg = await res.text();
+      throw new Error(msg || "延时 GIF 导出失败");
+    }
+    return res.blob();
+  },
 
   starAlign: (payload) =>
     requestJSON("/api/align/star", {

@@ -456,3 +456,42 @@ def smart_advisor_diagnose(
         "findings": findings,
         "recommended_pipeline": recs,
     }
+
+
+def render_timelapse_gif(
+    frames: list[np.ndarray],
+    duration_ms: int = 350,
+    max_dim: int = 720,
+    apply_stf: bool = True,
+) -> bytes:
+    """Render a multi-frame Blink / Comet sequence into a lossless-preview animated GIF."""
+    import io
+
+    from PIL import Image
+
+    from backend.engine.stf import render_preview_png
+
+    if len(frames) < 2:
+        raise ValueError("延时 GIF 导出至少需要 2 帧图像")
+
+    pil_frames: list[Image.Image] = []
+    target_size: tuple[int, int] | None = None
+    for arr in frames:
+        png = render_preview_png(arr, stf_enabled=apply_stf, max_dim=int(max_dim))
+        im = Image.open(io.BytesIO(png)).convert("RGB")
+        if target_size is None:
+            target_size = im.size
+        elif im.size != target_size:
+            im = im.resize(target_size, Image.Resampling.BILINEAR)
+        pil_frames.append(im.convert("P", palette=Image.Palette.ADAPTIVE, colors=256))
+
+    buf = io.BytesIO()
+    pil_frames[0].save(
+        buf,
+        format="GIF",
+        save_all=True,
+        append_images=pil_frames[1:],
+        duration=max(80, min(3000, int(duration_ms))),
+        loop=0,
+    )
+    return buf.getvalue()

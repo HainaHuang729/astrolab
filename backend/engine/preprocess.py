@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import ast
 import math
 from typing import Any
 
@@ -245,6 +246,86 @@ def measure_subframe_quality(img: np.ndarray, stars: list[dict[str, float]] | No
         "quality_score": round(score, 4),
         "psf_signal_weight": round(max(psf_signal_weight, 1e-4), 4),
     }
+
+
+_SAFE_BINOPS: dict[type[ast.AST], Any] = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.Pow: lambda a, b: a ** b,
+}
+_SAFE_UNARYOPS: dict[type[ast.AST], Any] = {
+    ast.UAdd: lambda a: +a,
+    ast.USub: lambda a: -a,
+}
+_SAFE_FUNCS: dict[str, Any] = {
+    "min": min,
+    "max": max,
+    "abs": abs,
+    "sqrt": math.sqrt,
+    "log": math.log,
+    "exp": math.exp,
+}
+
+
+def evaluate_subframe_formula(formula: str, metrics: dict[str, Any]) -> float:
+    """Safely evaluate a custom SubframeSelector weight expression using AST node whitelisting."""
+    expr_str = (formula or "").strip()
+    if not expr_str:
+        raise ValueError("权重公式不能为空")
+    try:
+        tree = ast.parse(expr_str, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"权重公式语法错误: {exc}") from exc
+
+    fwhm = max(float(metrics.get("median_fwhm", 0.0) or 0.0), 0.5)
+    ecc = max(float(metrics.get("median_eccentricity", 0.0) or 0.0), 0.0)
+    stars = float(metrics.get("star_count", 0) or 0)
+    noise = max(float(metrics.get("noise_mad", 1e-4) or 1e-4), 1e-6)
+    med = float(metrics.get("bg_median", 0.0) or 0.0)
+    snr = float(metrics.get("psf_signal_weight", 1.0) or 1.0)
+    env: dict[str, float] = {
+        "FWHM": fwhm,
+        "ECC": ecc,
+        "STARS": stars,
+        "SNR": snr,
+        "NOISE": noise,
+        "MEDIAN": med,
+    }
+
+    def _eval(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant):
+            if isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                return float(node.value)
+            raise ValueError("公式仅支持数值常量")
+        if isinstance(node, ast.Name):
+            key = node.id.upper()
+            if key in env:
+                return env[key]
+            raise ValueError(f"未知或受限变量: {node.id} (可用: FWHM, ECC, STARS, SNR, NOISE, MEDIAN)")
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARYOPS:
+            return float(_SAFE_UNARYOPS[type(node.op)](_eval(node.operand)))
+        if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
+            left = _eval(node.left)
+            right = _eval(node.right)
+            if isinstance(node.op, ast.Div) and abs(right) < 1e-12:
+                raise ValueError("公式计算出现除以零")
+            return float(_SAFE_BINOPS[type(node.op)](left, right))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fname = node.func.id.lower()
+            if fname not in _SAFE_FUNCS or node.keywords:
+                raise ValueError(f"禁止调用函数: {node.func.id}")
+            args = [_eval(a) for a in node.args]
+            return float(_SAFE_FUNCS[fname](*args))
+        raise ValueError(f"禁止使用的语法结构: {type(node).__name__}")
+
+    val = float(_eval(tree))
+    if not math.isfinite(val):
+        raise ValueError("权重公式求值结果非有限实数")
+    return max(1e-4, val)
 
 
 def _triangle_descriptors(stars: list[dict[str, float]], limit: int = 28) -> tuple[np.ndarray, list[tuple[int, int, int]]]:
@@ -536,16 +617,25 @@ def integrate_frames(
         # Generalized Extreme Studentized Deviate (Rosner sequential outlier rejection)
         from scipy.stats import t as student_t
 
+        from backend.engine.accel import esd_clip_fast
+
         max_out = max(1, min(n_frames - 3, int(round(0.30 * n_frames))))
         if n_frames >= 5:
-            valid_e = np.ones(stack.shape, dtype=bool)
-            step_order = np.full(stack.shape, n_frames + 1, dtype=np.int32)
-            last_sig_k = np.zeros(stack.shape[1:], dtype=np.int32)
+            lambdas = np.empty(max_out, dtype=np.float64)
             for k in range(max_out):
                 nk = n_frames - k
                 p_crit = 1.0 - 0.05 / (2.0 * nk)
                 t_crit = float(student_t.ppf(p_crit, max(1, nk - 2)))
-                lam = ((nk - 1.0) * t_crit) / np.sqrt((nk - 2.0 + t_crit * t_crit) * nk)
+                lambdas[k] = ((nk - 1.0) * t_crit) / np.sqrt((nk - 2.0 + t_crit * t_crit) * nk)
+            fast_esd = esd_clip_fast(stack, w_arr, max_out, lambdas)
+            if fast_esd is not None:
+                return fast_esd
+
+            valid_e = np.ones(stack.shape, dtype=bool)
+            step_order = np.full(stack.shape, n_frames + 1, dtype=np.int32)
+            last_sig_k = np.zeros(stack.shape[1:], dtype=np.int32)
+            for k in range(max_out):
+                lam = float(lambdas[k])
 
                 cnt = np.sum(valid_e, axis=0, keepdims=True)
                 s_v = np.where(valid_e, stack, 0.0)
@@ -571,6 +661,12 @@ def integrate_frames(
 
     if m == "linear_fit":
         # LinearFit Clipping: regress core trimmed distribution (ignoring top/bottom outliers), then reject residuals
+        from backend.engine.accel import linear_fit_clip_fast
+
+        fast_lf = linear_fit_clip_fast(stack, w_arr, sigma_low=sigma_low, sigma_high=sigma_high)
+        if fast_lf is not None:
+            return fast_lf
+
         sorted_s = np.sort(stack, axis=0)
         order = np.argsort(stack, axis=0)
         t_axis = np.linspace(-1.0, 1.0, n_frames, dtype=np.float32).reshape((n_frames,) + (1,) * (stack.ndim - 1))
@@ -760,6 +856,7 @@ def run_wbpp_pipeline(
     integration_method: str = "winsorized_sigma",
     sigma_low: float = 2.8,
     sigma_high: float = 2.8,
+    weight_formula: str | None = None,
 ) -> tuple[np.ndarray, list[dict[str, Any]]]:
     """Execute full WBPP 3.0: Calibration -> Cosmetic -> Debayer / CFA Drizzle -> SubframeSelector -> Alignment -> LocalNorm -> Integration/Drizzle."""
     if not light_items:
@@ -794,16 +891,19 @@ def run_wbpp_pipeline(
     # Measure subframe quality to pick best reference frame & compute quality weights
     frame_stars: list[list[dict[str, float]]] = []
     frame_qualities: list[dict[str, Any]] = []
+    custom_formula = (weight_formula or "").strip()
     for _, img in calibrated:
-        stars = detect_stars(img) if (do_align or max_fwhm > 0 or max_eccentricity > 0 or use_quality_weights) else []
+        stars = detect_stars(img) if (do_align or max_fwhm > 0 or max_eccentricity > 0 or use_quality_weights or custom_formula) else []
         qual = measure_subframe_quality(img, stars=stars)
+        if custom_formula:
+            qual["formula_weight"] = evaluate_subframe_formula(custom_formula, qual)
         frame_stars.append(stars)
         frame_qualities.append(qual)
 
     excl = set(excluded_filenames or ())
     # Pick best non-excluded frame as registration/normalization reference
     candidates = [i for i, (fn, _) in enumerate(calibrated) if fn not in excl] or list(range(len(calibrated)))
-    ref_idx = max(candidates, key=lambda i: frame_qualities[i]["quality_score"])
+    ref_idx = max(candidates, key=lambda i: frame_qualities[i].get("formula_weight", frame_qualities[i]["quality_score"]))
     ref_name, ref_img = calibrated[ref_idx]
     ref_shape = (ref_img.shape[0], ref_img.shape[1])
     ref_stars = frame_stars[ref_idx]
@@ -819,7 +919,7 @@ def run_wbpp_pipeline(
         qual = frame_qualities[idx]
         fwhm = qual["median_fwhm"]
         ecc = qual["median_eccentricity"]
-        q_score = qual["quality_score"]
+        q_score = float(qual.get("formula_weight", qual["quality_score"]))
 
         # Subframe rejection check (never reject the reference frame itself)
         reject_reason = None

@@ -37,6 +37,7 @@ export const store = {
     caldwell_ngc: true,
     sharpless: true,
     barnard: true,
+    custom: true,
     stars: true,
     grid: true,
     compass: true,

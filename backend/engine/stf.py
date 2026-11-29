@@ -111,6 +111,67 @@ def apply_stf_params(data: np.ndarray, params: dict[str, list[float]]) -> np.nda
     return out
 
 
+def inverse_mtf(m: float, y: np.ndarray | float) -> np.ndarray:
+    """Exact analytic inverse of MTF(m, x): satisfies inverse_mtf(m, mtf(m, x)) == x for m in (0, 1)."""
+    return mtf(1.0 - float(m), y)
+
+
+def compute_invertible_prestretch_params(
+    data: np.ndarray,
+    target_bg: float = 0.22,
+    linked: bool = True,
+) -> dict[str, list[float]]:
+    """Compute lossless zero-clipping MTF pre-stretch parameters (shadows=0, highlights=1)."""
+    if data.ndim == 2:
+        channels = [data]
+    else:
+        channels = [data[..., c] for c in range(data.shape[2])]
+
+    meds = [float(np.clip(_channel_median_mad(c)[0], 1e-5, 0.95)) for c in channels]
+    if linked and len(meds) > 1:
+        avg_med = sum(meds) / len(meds)
+        meds = [avg_med] * len(meds)
+
+    t = float(np.clip(target_bg, 0.05, 0.45))
+    midtones: list[float] = []
+    for med in meds:
+        denom = med + t - 2.0 * med * t
+        m = (med * (1.0 - t)) / denom if abs(denom) > 1e-9 else 0.5
+        midtones.append(round(float(max(0.001, min(0.999, m))), 6))
+
+    if len(channels) == 1:
+        midtones = midtones * 3
+
+    return {
+        "shadows": [0.0, 0.0, 0.0],
+        "midtones": midtones,
+        "highlights": [1.0, 1.0, 1.0],
+    }
+
+
+def inverse_stf_params(stretched: np.ndarray, params: dict[str, list[float]]) -> np.ndarray:
+    """Invert apply_stf_params back to linear float32 space."""
+    sh = params.get("shadows", [0.0, 0.0, 0.0])
+    mt = params.get("midtones", [0.5, 0.5, 0.5])
+    hi = params.get("highlights", [1.0, 1.0, 1.0])
+
+    if stretched.ndim == 2:
+        c0, m, c1 = float(sh[0]), float(mt[0]), float(hi[0])
+        span = max(c1 - c0, 1e-6)
+        lin = inverse_mtf(m, stretched)
+        return np.clip(c0 + lin * span, 0.0, 1.0).astype(np.float32)
+
+    out = np.empty_like(stretched, dtype=np.float32)
+    for c in range(stretched.shape[2]):
+        c0 = float(sh[c]) if c < len(sh) else float(sh[0])
+        m = float(mt[c]) if c < len(mt) else float(mt[0])
+        c1 = float(hi[c]) if c < len(hi) else float(hi[0])
+        span = max(c1 - c0, 1e-6)
+        lin = inverse_mtf(m, stretched[..., c])
+        out[..., c] = np.clip(c0 + lin * span, 0.0, 1.0)
+    return out
+
+
 def compute_histogram(
     data: np.ndarray,
     bins: int = 256,

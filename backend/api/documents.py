@@ -404,6 +404,9 @@ def export_annotated_document(
     grid: bool = Query(default=True),
     stars: bool = Query(default=True),
     compass: bool = Query(default=True),
+    nameplate: bool = Query(default=False),
+    title: str | None = Query(default=None),
+    subtitle: str | None = Query(default=None),
 ) -> Response:
     from backend.engine.astrometry import render_annotated_png
 
@@ -418,6 +421,9 @@ def export_annotated_document(
         show_grid=grid,
         show_stars=stars,
         show_compass=compass,
+        nameplate=nameplate,
+        title=title,
+        subtitle=subtitle,
     )
     base = doc.name.rsplit(".", 1)[0]
     headers = {"Content-Disposition": f'attachment; filename="{base}_annotated.png"'}

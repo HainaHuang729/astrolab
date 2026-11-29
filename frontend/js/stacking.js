@@ -206,6 +206,8 @@ export function initStackingModal(onDocumentsUpdated) {
     fd.append("cfa_drizzle", document.getElementById("stack-cfa-drizzle")?.checked ? "true" : "false");
     fd.append("auto_group_filters", document.getElementById("stack-auto-group")?.checked ? "true" : "false");
     fd.append("use_quality_weights", document.getElementById("stack-weights").checked ? "true" : "false");
+    const wf = document.getElementById("stack-weight-formula")?.value?.trim();
+    if (wf) fd.append("weight_formula", wf);
     if (excludedFiles.size > 0) {
       fd.append("excluded_filenames", Array.from(excludedFiles).join(","));
     }
@@ -233,11 +235,26 @@ export function initStackingModal(onDocumentsUpdated) {
     }
   });
 
+  document.getElementById("btn-pick-local-wbpp-dir")?.addEventListener("click", async () => {
+    try {
+      const res = await api.pickLocalPath("folder", "选择亮场文件夹");
+      if (res.path) {
+        const inp = document.getElementById("stack-local-lights-dir");
+        if (inp) inp.value = res.path;
+      } else if (res.supported === false) {
+        showToast("当前系统不支持 macOS Finder 选择器", "warn");
+      }
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
   document.getElementById("btn-run-local-wbpp")?.addEventListener("click", async () => {
     const dir = document.getElementById("stack-local-lights-dir")?.value?.trim();
     if (!dir) return showToast("请输入本地亮场文件夹路径", "warn");
     statusEl.textContent = "正在从本地磁盘直读校准并叠加...";
     try {
+      const wf = document.getElementById("stack-weight-formula")?.value?.trim() || null;
       const res = await api.runLocalWbpp({
         lights_dir: dir,
         integration_method: document.getElementById("stack-method").value,
@@ -249,6 +266,7 @@ export function initStackingModal(onDocumentsUpdated) {
         dark_optimization: document.getElementById("stack-dark-opt").checked,
         do_local_norm: document.getElementById("stack-local-norm").checked,
         use_quality_weights: document.getElementById("stack-weights").checked,
+        weight_formula: wf,
       });
       renderDiagnostics(res.diagnostics);
       store.upsertDocument(res.document);

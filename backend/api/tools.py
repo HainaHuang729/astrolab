@@ -13,6 +13,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
 
+from backend.engine.accel import get_accel_info
 from backend.engine.advanced import (
     comet_alignment,
     dynamic_alignment,
@@ -20,22 +21,36 @@ from backend.engine.advanced import (
     generate_synthetic_hdr_pair,
     hdr_composition,
 )
-from backend.engine.ai_onnx import get_onnx_runtime_info, run_ai_task, save_onnx_model
+from backend.engine.ai_onnx import (
+    delete_onnx_model,
+    get_onnx_runtime_info,
+    run_ai_task,
+    save_onnx_model,
+)
 from backend.engine.astrometry import (
     catalog_summary,
     compute_annotations,
     get_dso_catalog,
+    invalidate_quad_cache,
     parse_wcs,
     query_online_gaia_cone,
     solve_astrometry,
 )
 from backend.engine.benchmark import run_calibration_benchmark
+from backend.engine.catalog_db import (
+    clear_custom_catalog,
+    get_catalog_db_stats,
+    import_custom_csv,
+    query_stars_cone,
+)
 from backend.engine.diagnostics import (
     aberration_inspector,
     render_tilt_heatmap_png,
+    render_timelapse_gif,
     smart_advisor_diagnose,
 )
 from backend.engine.io_handler import load_image_bytes
+from backend.engine.macos_native import build_macos_app, pick_local_path_macos
 from backend.engine.mosaic import generate_synthetic_mosaic_panels, stitch_mosaic
 from backend.engine.preprocess import (
     measure_subframe_quality,
@@ -523,11 +538,25 @@ class AIRunRequest(BaseModel):
     doc_id: str
     task: str = "starless"
     model_name: str = "builtin"
+    profile: str | None = None
     tile_size: int = 256
     overlap: int = 32
     blend_amount: float = 1.0
     prefer_coreml: bool = True
+    pre_stretch: bool = False
+    target_bg: float = 0.22
     create_new: bool = False
+
+
+@router.delete("/ai/models/{model_name}")
+def delete_onnx_model_api(model_name: str) -> dict[str, Any]:
+    try:
+        res = delete_onnx_model(model_name)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**res, "status": get_onnx_runtime_info()}
 
 
 @router.post("/ai/run")
@@ -545,6 +574,9 @@ def run_ai_api(req: AIRunRequest) -> dict[str, Any]:
             overlap=req.overlap,
             blend_amount=req.blend_amount,
             prefer_coreml=req.prefer_coreml,
+            pre_stretch=req.pre_stretch,
+            profile=req.profile,
+            target_bg=req.target_bg,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"AI 分块推理失败: {exc}") from exc
@@ -659,3 +691,141 @@ def inspect_blink_local(req: LocalBlinkRequest) -> dict[str, Any]:
             }
         )
     return {"frames": frames_out, "count": len(frames_out)}
+
+
+@router.get("/catalog/db/stats")
+def get_catalog_db_stats_api() -> dict[str, Any]:
+    return get_catalog_db_stats()
+
+
+@router.get("/catalog/db/cone")
+def query_catalog_db_cone_api(
+    ra_deg: float = Query(...),
+    dec_deg: float = Query(...),
+    radius_deg: float = Query(default=2.0, ge=0.05, le=45.0),
+    max_mag: float = Query(default=16.0),
+    limit: int = Query(default=200, ge=1, le=2000),
+) -> dict[str, Any]:
+    stars = query_stars_cone(ra_deg, dec_deg, radius_deg=radius_deg, max_mag=max_mag, limit=limit)
+    return {"count": len(stars), "stars": stars}
+
+
+class ImportCsvTextRequest(BaseModel):
+    csv_text: str
+    catalog_name: str = "custom"
+    kind: str = "stars"
+
+
+@router.post("/catalog/db/import-csv-text")
+def import_catalog_csv_text_api(req: ImportCsvTextRequest) -> dict[str, Any]:
+    try:
+        res = import_custom_csv(req.csv_text, catalog_name=req.catalog_name, kind=req.kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    invalidate_quad_cache()
+    return res
+
+
+@router.post("/catalog/db/import-csv")
+async def import_catalog_csv_file_api(
+    file: UploadFile = File(...),
+    catalog_name: str = Form(default="custom"),
+    kind: str = Form(default="stars"),
+) -> dict[str, Any]:
+    raw = await file.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    try:
+        res = import_custom_csv(text, catalog_name=catalog_name, kind=kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    invalidate_quad_cache()
+    return res
+
+
+@router.delete("/catalog/db/custom")
+def clear_custom_catalog_api(catalog_name: str = Query(default="custom")) -> dict[str, Any]:
+    try:
+        res = clear_custom_catalog(catalog_name=catalog_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    invalidate_quad_cache()
+    return res
+
+
+@router.get("/system/accel")
+def get_system_accel_api() -> dict[str, Any]:
+    return {**get_accel_info(), "cache": workspace.cache_stats()}
+
+
+class PickPathRequest(BaseModel):
+    mode: str = "file"
+    prompt: str = "选择天文图像文件"
+
+
+@router.post("/system/pick-path")
+def pick_system_path_api(req: PickPathRequest) -> dict[str, Any]:
+    try:
+        return pick_local_path_macos(mode=req.mode, prompt=req.prompt)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class BuildAppRequest(BaseModel):
+    output_dir: str | None = None
+    app_name: str = "AstroLab"
+
+
+@router.post("/system/build-app")
+def build_macos_app_api(req: BuildAppRequest | None = None) -> dict[str, Any]:
+    cfg = req or BuildAppRequest()
+    return build_macos_app(output_dir=cfg.output_dir, app_name=cfg.app_name)
+
+
+class BlinkTimelapseRequest(BaseModel):
+    doc_ids: list[str] | None = None
+    directory: str | None = None
+    paths: list[str] | None = None
+    duration_ms: int = 350
+    max_dim: int = 720
+    apply_stf: bool = True
+
+
+@router.post("/blink/timelapse")
+def export_blink_timelapse_api(req: BlinkTimelapseRequest) -> Response:
+    frames_arr = []
+    if req.paths:
+        for p_str in req.paths:
+            p = Path(p_str).expanduser().resolve()
+            if p.is_file():
+                arr, _ = load_image_bytes(p.name, p.read_bytes())
+                frames_arr.append(arr)
+    elif req.directory:
+        d = Path(req.directory).expanduser().resolve()
+        if not d.is_dir():
+            raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
+        exts = {".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng"}
+        for f in sorted(d.iterdir()):
+            if f.is_file() and f.suffix.lower() in exts:
+                arr, _ = load_image_bytes(f.name, f.read_bytes())
+                frames_arr.append(arr)
+    elif req.doc_ids:
+        for did in req.doc_ids:
+            try:
+                doc = workspace.get_doc(did)
+                frames_arr.append(doc.data)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if len(frames_arr) < 2:
+        raise HTTPException(status_code=400, detail="延时 GIF 导出至少需要 2 帧图像")
+    gif_bytes = render_timelapse_gif(
+        frames_arr,
+        duration_ms=req.duration_ms,
+        max_dim=req.max_dim,
+        apply_stf=req.apply_stf,
+    )
+    headers = {"Content-Disposition": 'attachment; filename="astrolab_timelapse.gif"'}
+    return Response(content=gif_bytes, media_type="image/gif", headers=headers)

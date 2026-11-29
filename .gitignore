@@ -8,3 +8,6 @@ models/*.onnx
 *.astrolab
 *.dat
 *.tmp
+dist/
+*.app/
+data/*.sqlite*

@@ -9,6 +9,7 @@ export function initBlinkModal() {
   const closeBtn = document.getElementById("btn-close-blink");
   const filesInput = document.getElementById("blink-files-input");
   const fromDocsBtn = document.getElementById("btn-blink-from-docs");
+  const pickLocalDirBtn = document.getElementById("btn-blink-pick-local-dir");
   const prevBtn = document.getElementById("btn-blink-prev");
   const nextBtn = document.getElementById("btn-blink-next");
   const playBtn = document.getElementById("btn-blink-play");
@@ -19,10 +20,11 @@ export function initBlinkModal() {
   const metricsEl = document.getElementById("blink-frame-metrics");
   const keepBtn = document.getElementById("btn-blink-toggle-keep");
   const exportBtn = document.getElementById("btn-blink-export-list");
+  const exportGifBtn = document.getElementById("btn-blink-export-gif");
   const imgEl = document.getElementById("blink-preview-img");
   const emptyEl = document.getElementById("blink-preview-empty");
 
-  let frames = []; // { filename, preview_data_url, quality, keep }
+  let frames = []; // { filename, doc_id?, path?, preview_data_url, quality, keep }
   let activeIdx = -1;
   let timer = null;
 
@@ -114,6 +116,7 @@ export function initBlinkModal() {
         }
         return {
           filename: d.name,
+          doc_id: d.id,
           quality: q,
           preview_data_url: api.previewUrl(d.id, "current", Date.now()),
           keep: true,
@@ -121,6 +124,22 @@ export function initBlinkModal() {
       })
     );
     if (frames.length) selectFrame(0);
+  });
+
+  pickLocalDirBtn?.addEventListener("click", async () => {
+    try {
+      const picked = await api.pickLocalPath("folder", "选择 Blink 待挑片文件夹");
+      if (!picked.path) return;
+      stopPlay();
+      nameEl.textContent = "正在零上传扫描本地目录...";
+      const res = await api.blinkInspectLocal(picked.path);
+      frames = (res.frames || []).map((f) => ({ ...f, keep: true }));
+      if (frames.length) selectFrame(0);
+      else renderList();
+      showToast(`Blink 本地直读完成：${frames.length} 帧`);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
 
   prevBtn?.addEventListener("click", () => selectFrame(activeIdx - 1));
@@ -162,6 +181,33 @@ export function initBlinkModal() {
     a.click();
     URL.revokeObjectURL(url);
     showToast(`已导出 ${kept.length} 条保留帧清单`);
+  });
+
+  exportGifBtn?.addEventListener("click", async () => {
+    const kept = frames.filter((f) => f.keep);
+    if (kept.length < 2) return showToast("延时 GIF 至少需要 2 帧保留图像", "warn");
+    const docIds = kept.map((f) => f.doc_id).filter(Boolean);
+    const paths = kept.map((f) => f.path).filter(Boolean);
+    if (!docIds.length && !paths.length) {
+      return showToast("请通过「从当前打开图像加载」或「从 macOS 目录直读」加载后导出 GIF", "warn");
+    }
+    try {
+      const ms = parseInt(speedInput?.value || "350", 10) || 350;
+      const blob = await api.blinkTimelapseBlob({
+        doc_ids: docIds.length >= 2 ? docIds : null,
+        paths: paths.length >= 2 ? paths : null,
+        duration_ms: ms,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "astrolab_timelapse.gif";
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`已生成 ${kept.length} 帧延时动画 GIF`);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
 
   window.addEventListener("keydown", (e) => {

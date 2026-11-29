@@ -23,12 +23,16 @@ def _dilated_b3_kernel(scale_idx: int) -> np.ndarray:
 
 def atrous_b3_decompose(img_2d: np.ndarray, n_layers: int = 4) -> tuple[list[np.ndarray], np.ndarray]:
     """Decompose a 2D float32 image into n_layers detail planes plus residual plane."""
+    from backend.engine.accel import atrous_b3_smooth_fast
+
     c_prev = img_2d.astype(np.float32, copy=False)
     layers: list[np.ndarray] = []
     for j in range(n_layers):
-        k = _dilated_b3_kernel(j)
-        smooth = convolve1d(c_prev, k, axis=1, mode="reflect")
-        smooth = convolve1d(smooth, k, axis=0, mode="reflect")
+        smooth = atrous_b3_smooth_fast(c_prev, j)
+        if smooth is None:
+            k = _dilated_b3_kernel(j)
+            smooth = convolve1d(c_prev, k, axis=1, mode="reflect")
+            smooth = convolve1d(smooth, k, axis=0, mode="reflect")
         layers.append((c_prev - smooth).astype(np.float32))
         c_prev = smooth
     return layers, c_prev.astype(np.float32)
@@ -275,18 +279,25 @@ def tgv_denoise(
     """Edge-preserving Total Variation / TGV-style denoising in luminance & chrominance."""
     from skimage.restoration import denoise_tv_chambolle
 
+    from backend.engine.accel import tv_chambolle_numba_fast
+
     w_lum = float(np.clip(strength, 0.002, 0.25))
     iters = max(10, min(80, int(max_iter)))
 
+    def _tv_plane(pl: np.ndarray, wt: float) -> np.ndarray:
+        nb = tv_chambolle_numba_fast(pl, weight=wt, max_iter=iters)
+        if nb is not None:
+            return nb
+        return denoise_tv_chambolle(pl.astype(np.float32), weight=wt, max_num_iter=iters).astype(np.float32)
+
     if data.ndim == 2:
-        out = denoise_tv_chambolle(data.astype(np.float32), weight=w_lum, max_num_iter=iters)
-        return np.clip(out, 0.0, 1.0).astype(np.float32)
+        return np.clip(_tv_plane(data, w_lum), 0.0, 1.0).astype(np.float32)
 
     ycrcb = cv2.cvtColor(data.astype(np.float32, copy=False), cv2.COLOR_RGB2YCrCb)
-    ycrcb[..., 0] = denoise_tv_chambolle(ycrcb[..., 0], weight=w_lum, max_num_iter=iters)
+    ycrcb[..., 0] = _tv_plane(ycrcb[..., 0], w_lum)
     w_chr = w_lum * float(np.clip(chrominance_boost, 0.5, 4.0))
-    ycrcb[..., 1] = denoise_tv_chambolle(ycrcb[..., 1], weight=w_chr, max_num_iter=iters)
-    ycrcb[..., 2] = denoise_tv_chambolle(ycrcb[..., 2], weight=w_chr, max_num_iter=iters)
+    ycrcb[..., 1] = _tv_plane(ycrcb[..., 1], w_chr)
+    ycrcb[..., 2] = _tv_plane(ycrcb[..., 2], w_chr)
     rgb = cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2RGB)
     return np.clip(rgb, 0.0, 1.0).astype(np.float32)
 

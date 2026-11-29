@@ -57,6 +57,7 @@ async def run_stacking(
     integration_method: str = Form(default="winsorized_sigma"),
     sigma_low: float = Form(default=2.8),
     sigma_high: float = Form(default=2.8),
+    weight_formula: str | None = Form(default=None),
     output_name: str = Form(default="Master_Light.fits"),
 ) -> dict[str, Any]:
     try:
@@ -91,6 +92,7 @@ async def run_stacking(
                 integration_method=integration_method,
                 sigma_low=sigma_low,
                 sigma_high=sigma_high,
+                weight_formula=weight_formula,
             )
             created_docs = []
             combined_diag: list[dict[str, Any]] = []
@@ -139,6 +141,7 @@ async def run_stacking(
             integration_method=integration_method,
             sigma_low=sigma_low,
             sigma_high=sigma_high,
+            weight_formula=weight_formula,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"叠加处理失败: {exc}") from exc
@@ -173,6 +176,7 @@ class LocalWBPPRequest(BaseModel):
     dark_optimization: bool = False
     do_local_norm: bool = False
     use_quality_weights: bool = True
+    weight_formula: str | None = None
     output_name: str = "Local_Master_Light.fits"
 
 
@@ -222,6 +226,7 @@ def run_wbpp_local(req: LocalWBPPRequest) -> dict[str, Any]:
             integration_method=req.integration_method,
             sigma_low=req.sigma_low,
             sigma_high=req.sigma_high,
+            weight_formula=req.weight_formula,
         )
         if req.drizzle_scale >= 2 and req.drop_size < 0.99:
             master, _ = drizzle_integrate_drop_shrink(

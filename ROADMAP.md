@@ -110,3 +110,17 @@
   - **macOS ColorSync ICC 广色域管理**：PNG / JPEG / 16·32-bit TIFF 支持嵌入 **`Display P3`、`AdobeRGB 1998`、`sRGB`** 色彩配置
   - **可写 `FITSHeader` 编辑器**、**R / G / B 分通道独立手动 STF 微调**、浏览器 `localStorage` **工艺图标库（Process Icons）**，以及**本地路径/文件夹零上传直读 WBPP 与 Blink**
   - 科学真值校准基准扩展至 **26 项**
+
+---
+
+## v7.0 — 离线 SQLite 星表、Apple Silicon 全核加速、AI 预拉伸生态与 macOS 原生应用（已完成）
+- **离线 SQLite 空间星表索引 + 自定义 CSV 星表**：
+  - 构建本地 `data/catalog.sqlite` B-Tree 空间索引星表，永久缓存内置光度星表、DSO 全天目录与 Gaia DR3 在线检索结果；支持通过 Web/API/CLI 导入自定义 `.csv` 恒星与深空天体目录，一键接入盲解星、`SPCC` 黑体定标与 WCS 图层叠加
+- **Apple Silicon 全管线 Numba `@njit(parallel=True)` 并发加速**：
+  - 将 **Rosner ESD**、**LinearFit Clipping**、**À trous B3-spline 小波分解**与 **Chambolle Total Variation (TGV)** 全面迁移至多核 `@njit(parallel=True)` 机器码内核，并提供 `/api/system/accel` 与 `./astrolab accel` 硬件自检面板
+- **AI 开源模型生态与可逆 MTF 线性预拉伸管线**：
+  - 新增 `StarNet++ v2`、`GraXpert AI Denoise`、`GraXpert AI Background` 等标准配置文件与模型管理删除接口；支持在 32-bit 线性空间自动计算零截断 `Auto-MTF` 预拉伸 → 重叠 Hann 滑窗 ONNX/CoreML 推理 → 解析逆变换 `inverse_mtf` 无损还原线性空间
+- **原生 macOS Finder 文件/目录选择器与 `AstroLab.app` 桌面封装**：
+  - 通过 `osascript` 调用原生 macOS Finder 拾取本地 FITS/XISF 文件与 Blink/WBPP 文件夹；提供一键生成可双击启动并支持桌面拖放打开 `.fits`/`.xisf`/`.astrolab` 文件的 `AstroLab.app` 打包脚本
+- **工作流体验终极打磨与 30 项科学真值基准**：
+  - 新增 **SubframeSelector 安全 AST 自定义权重公式**（`FWHM`/`ECC`/`STARS`/`SNR`）、**Blink 延时动画 GIF 导出** 与 **天文馆风格铭牌（Nameplate）烧录导出**；科学验证基准扩充至 **30 项**

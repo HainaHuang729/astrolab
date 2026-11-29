@@ -16,6 +16,11 @@ from astropy.io import fits
 from astropy.wcs import WCS
 from scipy.spatial import cKDTree
 
+from backend.engine.catalog_db import (
+    list_bright_stars,
+    query_dso_cone,
+    query_stars_cone,
+)
 from backend.engine.catalogs import (
     ALL_DSO,
     DSO_CATALOG,
@@ -170,7 +175,7 @@ def match_catalog_stars_for_spcc(
     data: np.ndarray,
     header: dict[str, Any],
 ) -> list[dict[str, float]]:
-    """Project REF_STARS via WCS and extract local aperture RGB fluxes + B-V color index."""
+    """Project SQLite/REF_STARS catalog via WCS and extract local aperture RGB fluxes + B-V color index."""
     if data.ndim != 3 or data.shape[2] != 3:
         return []
     h, w = data.shape[:2]
@@ -178,8 +183,22 @@ def match_catalog_stars_for_spcc(
     if wcs is None:
         return []
 
+    cand_stars: list[tuple[float, float, float]] = [
+        (float(ra_d), float(dec_d), float(bv)) for _, ra_d, dec_d, _, bv in REF_STARS
+    ]
+    try:
+        sky_c = wcs.pixel_to_world_values(w * 0.5, h * 0.5)
+        ra0, dec0 = float(sky_c[0]), float(sky_c[1])
+        db_hits = query_stars_cone(ra0, dec0, radius_deg=8.0, max_mag=16.5, limit=300)
+        for st in db_hits:
+            ra_f, dec_f, bv_f = float(st["ra_deg"]), float(st["dec_deg"]), float(st["bv"])
+            if not any(abs(ra_f - r0) < 0.002 and abs(dec_f - d0) < 0.002 for r0, d0, _ in cand_stars):
+                cand_stars.append((ra_f, dec_f, bv_f))
+    except Exception:
+        pass
+
     matches: list[dict[str, float]] = []
-    for _, ra_d, dec_d, _, bv in REF_STARS:
+    for ra_d, dec_d, bv in cand_stars:
         try:
             px, py = wcs.world_to_pixel_values(ra_d, dec_d)
             fx, fy = float(px), float(py)
@@ -219,9 +238,20 @@ def match_catalog_stars_for_spcc(
 _QUAD_CACHE: tuple[cKDTree, list[dict[str, Any]], np.ndarray] | None = None
 
 
+def invalidate_quad_cache() -> None:
+    """Clear cached sky quad-hash k-d tree after custom catalog updates."""
+    global _QUAD_CACHE
+    _QUAD_CACHE = None
+
+
 def _get_dedup_sky_coords() -> np.ndarray:
     """Return deduplicated catalog (ra, dec) sorted brightest-first, skipping pairs < 0.02 deg."""
-    ordered = sorted(PHOTOMETRIC_STARS, key=lambda s: float(s[3]))
+    merged: list[tuple[str, float, float, float, float, str]] = list(PHOTOMETRIC_STARS)
+    try:
+        merged.extend(list_bright_stars(limit=400))
+    except Exception:
+        pass
+    ordered = sorted(merged, key=lambda s: float(s[3]))
     kept: list[tuple[float, float]] = []
     for _, ra_d, dec_d, _, _, _ in ordered:
         ra_f, dec_f = float(ra_d), float(dec_d)
@@ -806,6 +836,7 @@ def compute_annotations(
     wanted_cats = {c.strip().lower() for c in catalogs} if catalogs is not None else None
     objects: list[dict[str, Any]] = []
     if show_dso:
+        seen_dso: set[tuple[str, str]] = set()
         for oid, cat, cn_name, ra_d, dec_d, maj_am, min_am, pa_d, mag, otype in ALL_DSO:
             if wanted_cats is not None and cat not in wanted_cats:
                 continue
@@ -816,6 +847,7 @@ def compute_annotations(
             if math.isfinite(fx) and math.isfinite(fy) and -35 <= fx <= width + 35 and -35 <= fy <= height + 35:
                 maj_px = max(14.0, min(min(width, height) * 0.45, (maj_am * 60.0) / pix_arcsec))
                 min_px = max(10.0, min(maj_px, (min_am * 60.0) / pix_arcsec))
+                seen_dso.add((oid, cat))
                 objects.append(
                     {
                         "id": oid,
@@ -833,15 +865,52 @@ def compute_annotations(
                         "dec_deg": dec_d,
                     }
                 )
+        try:
+            fov_deg = max(3.0, min(25.0, max(width, height) * pix_arcsec / 3600.0 * 1.4))
+            for d_db in query_dso_cone(ra_center, dec_center, radius_deg=fov_deg):
+                d_cat = str(d_db["catalog"]).lower()
+                if d_cat in ("messier", "caldwell_ngc", "sharpless", "barnard"):
+                    continue
+                if wanted_cats is not None and d_cat not in wanted_cats and "custom" not in wanted_cats:
+                    continue
+                if (d_db["id"], d_db["catalog"]) in seen_dso:
+                    continue
+                px, py = wcs.world_to_pixel_values(d_db["ra_deg"], d_db["dec_deg"])
+                fx, fy = float(px), float(py)
+                if math.isfinite(fx) and math.isfinite(fy) and -35 <= fx <= width + 35 and -35 <= fy <= height + 35:
+                    maj_px = max(14.0, min(min(width, height) * 0.45, (d_db["major_arcmin"] * 60.0) / pix_arcsec))
+                    min_px = max(10.0, min(maj_px, (d_db["minor_arcmin"] * 60.0) / pix_arcsec))
+                    seen_dso.add((d_db["id"], d_db["catalog"]))
+                    objects.append(
+                        {
+                            "id": d_db["id"],
+                            "catalog": d_db["catalog"],
+                            "cn_name": d_db["cn_name"],
+                            "type": d_db["type"],
+                            "x": round(fx, 1),
+                            "y": round(fy, 1),
+                            "radius_px": round(maj_px, 1),
+                            "major_px": round(maj_px, 1),
+                            "minor_px": round(min_px, 1),
+                            "pa_deg": d_db["pa_deg"],
+                            "mag": d_db["mag"],
+                            "ra_deg": d_db["ra_deg"],
+                            "dec_deg": d_db["dec_deg"],
+                        }
+                    )
+        except Exception:
+            pass
 
     stars: list[dict[str, Any]] = []
     if show_stars:
+        seen_stars: set[str] = set()
         for sname, ra_d, dec_d, mag, bv, sp in PHOTOMETRIC_STARS:
             if abs(dec_d - dec_center) > 15.0:
                 continue
             px, py = wcs.world_to_pixel_values(ra_d, dec_d)
             fx, fy = float(px), float(py)
             if math.isfinite(fx) and math.isfinite(fy) and 0 <= fx <= width and 0 <= fy <= height:
+                seen_stars.add(sname)
                 stars.append(
                     {
                         "name": sname,
@@ -852,6 +921,28 @@ def compute_annotations(
                         "spectral_type": sp,
                     }
                 )
+        try:
+            fov_deg = max(2.0, min(20.0, max(width, height) * pix_arcsec / 3600.0 * 1.4))
+            for st in query_stars_cone(ra_center, dec_center, radius_deg=fov_deg, max_mag=16.5, limit=120):
+                if st["source"] == "builtin" or st["name"] in seen_stars:
+                    continue
+                px, py = wcs.world_to_pixel_values(st["ra_deg"], st["dec_deg"])
+                fx, fy = float(px), float(py)
+                if math.isfinite(fx) and math.isfinite(fy) and 0 <= fx <= width and 0 <= fy <= height:
+                    seen_stars.add(st["name"])
+                    stars.append(
+                        {
+                            "name": st["name"],
+                            "x": round(fx, 1),
+                            "y": round(fy, 1),
+                            "mag": st["mag"],
+                            "bv": st["bv"],
+                            "spectral_type": st["spectral_type"],
+                            "source": st["source"],
+                        }
+                    )
+        except Exception:
+            pass
 
     compass: dict[str, Any] | None = None
     if show_compass:
@@ -899,8 +990,11 @@ def render_annotated_png(
     show_grid: bool = True,
     show_stars: bool = True,
     show_compass: bool = True,
+    nameplate: bool = False,
+    title: str | None = None,
+    subtitle: str | None = None,
 ) -> bytes:
-    """Burn-in vector WCS grid, multi-catalog ellipses, decluttered labels, and N-E compass onto high-res PNG."""
+    """Burn-in vector WCS grid, multi-catalog ellipses, decluttered labels, N-E compass, and optional observatory nameplate."""
     import io
 
     from PIL import Image, ImageDraw
@@ -939,13 +1033,14 @@ def render_annotated_png(
             "caldwell_ngc": (123, 212, 240, 235),
             "sharpless": (242, 156, 184, 235),
             "barnard": (180, 167, 214, 235),
+            "custom": (168, 230, 207, 235),
         }
         # 2. DSO circles/ellipses & labels
         for obj in ann["objects"]:
             cx, cy = obj["x"] * sx_f, obj["y"] * sy_f
             rmaj = max(8.0, obj["major_px"] * sx_f)
             rmin = max(6.0, obj["minor_px"] * sx_f)
-            col = cat_colors.get(obj.get("catalog", "messier"), (247, 212, 148, 235))
+            col = cat_colors.get(obj.get("catalog", "messier").lower(), (168, 230, 207, 235))
             draw.ellipse([cx - rmaj, cy - rmin, cx + rmaj, cy + rmin], outline=col, width=2)
             draw.line([(cx - 5, cy), (cx + 5, cy)], fill=col, width=1)
             draw.line([(cx, cy - 5), (cx, cy + 5)], fill=col, width=1)
@@ -972,6 +1067,37 @@ def render_annotated_png(
             bar_px = comp["scale_bar_px"] * sx_f
             draw.line([(ox, oy + 14), (ox + bar_px, oy + 14)], fill=(216, 222, 232, 230), width=2)
             draw.text((ox, oy + 18), f"{comp['scale_bar_arcmin']}'", fill=(216, 222, 232, 230))
+
+    if nameplate:
+        pad_side = 24
+        pad_top = 24
+        pad_bottom = 72
+        cw, ch = rw + 2 * pad_side, rh + pad_top + pad_bottom
+        framed = Image.new("RGB", (cw, ch), (13, 16, 22))
+        framed.paste(img, (pad_side, pad_top))
+        fdraw = ImageDraw.Draw(framed)
+        fdraw.rectangle((pad_side - 1, pad_top - 1, pad_side + rw, pad_top + rh), outline=(58, 66, 82), width=1)
+        obj_title = (title or str(header.get("OBJECT") or "AstroLab Deep-Sky")).strip()
+        if subtitle:
+            sub_txt = subtitle.strip()
+        else:
+            parts = []
+            if "CRVAL1" in header and "CRVAL2" in header:
+                try:
+                    parts.append(f"RA {format_ra(float(header['CRVAL1']))}  Dec {format_dec(float(header['CRVAL2']))}")
+                except Exception:
+                    pass
+            if "PIXSCALE" in header:
+                parts.append(f"{header['PIXSCALE']}\"/px")
+            if "FILTER" in header:
+                parts.append(f"Filter {header['FILTER']}")
+            if "EXPTIME" in header:
+                parts.append(f"Exp {header['EXPTIME']}s")
+            parts.append("AstroLab v7.0")
+            sub_txt = "  ·  ".join(parts)
+        fdraw.text((pad_side, pad_top + rh + 16), obj_title, fill=(242, 200, 114))
+        fdraw.text((pad_side, pad_top + rh + 38), sub_txt, fill=(162, 174, 194))
+        img = framed
 
     out = io.BytesIO()
     img.save(out, format="PNG")

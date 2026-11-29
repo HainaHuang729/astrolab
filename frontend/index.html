@@ -353,6 +353,9 @@
             <label><input id="stack-cfa-drizzle" type="checkbox" /> CFA Drizzle</label>
             <label><input id="stack-auto-group" type="checkbox" /> 按滤镜分组</label>
           </div>
+          <div class="param-row" style="margin-top:4px;">
+            <input id="stack-weight-formula" type="text" placeholder="Subframe 权重公式（可选，如 1/(FWHM*(1+ECC)) ）" style="font-size:11px;" />
+          </div>
 
           <div class="stacking-actions">
             <button id="btn-run-stacking" class="btn btn-amber">开始校准并叠加</button>
@@ -360,6 +363,7 @@
           </div>
           <div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border-hair);display:flex;gap:6px;align-items:center;">
             <input id="stack-local-lights-dir" type="text" placeholder="本地亮场目录 (零上传直读，如 ~/Astro/Lights)" style="flex:1;font-size:11px;" />
+            <button id="btn-pick-local-wbpp-dir" class="mini-btn" title="通过 macOS Finder 挑选文件夹">📂</button>
             <button id="btn-run-local-wbpp" class="mini-btn" style="white-space:nowrap;">本地直读叠加</button>
           </div>
         </div>
@@ -426,6 +430,7 @@
             <input id="blink-files-input" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.cr2,.cr3,.nef,.arw,.dng" hidden />
           </label>
           <button id="btn-blink-from-docs" class="btn btn-subtle">从当前打开图像加载</button>
+          <button id="btn-blink-pick-local-dir" class="btn btn-subtle">📂 从 macOS 目录直读</button>
           <div class="action-bar">
             <button id="btn-blink-prev" class="mini-btn">◀ 上一帧</button>
             <button id="btn-blink-play" class="mini-btn">▶ 自动轮播</button>
@@ -441,7 +446,10 @@
           <div id="blink-list" class="scroll-list" style="flex:1;min-height:180px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">
             <div class="empty-hint">请加载本地多张亮场或从当前文档导入</div>
           </div>
-          <button id="btn-blink-export-list" class="btn btn-amber">导出保留帧清单 (.txt)</button>
+          <div style="display:flex;gap:6px;">
+            <button id="btn-blink-export-list" class="btn btn-amber" style="flex:1;">导出清单 (.txt)</button>
+            <button id="btn-blink-export-gif" class="btn btn-cyan" style="flex:1;">导出延时 (.gif)</button>
+          </div>
         </div>
         <div class="blink-stage">
           <div class="blink-meta-bar mono">
@@ -470,7 +478,7 @@
       </div>
       <div class="modal-body">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <button id="btn-run-benchmark" class="btn btn-amber">运行 26 项科学验证基准</button>
+          <button id="btn-run-benchmark" class="btn btn-amber">运行 30 项科学验证基准</button>
           <span id="benchmark-summary" class="mono muted">点击左侧按钮开始验证</span>
         </div>
         <div class="table-wrap" style="border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">

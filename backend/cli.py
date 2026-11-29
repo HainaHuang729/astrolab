@@ -12,12 +12,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from backend.engine.accel import get_accel_info
 from backend.engine.advanced import comet_alignment, debanding_reduction, hdr_composition
-from backend.engine.ai_onnx import run_ai_task
-from backend.engine.astrometry import solve_astrometry
+from backend.engine.ai_onnx import AI_MODEL_PROFILES, run_ai_task
+from backend.engine.astrometry import invalidate_quad_cache, solve_astrometry
 from backend.engine.benchmark import run_calibration_benchmark
+from backend.engine.catalog_db import get_catalog_db_stats, import_custom_csv, query_stars_cone
 from backend.engine.diagnostics import aberration_inspector, render_tilt_heatmap_png, smart_advisor_diagnose
 from backend.engine.io_handler import export_image_bytes, load_image_bytes
+from backend.engine.macos_native import build_macos_app
 from backend.engine.mosaic import stitch_mosaic
 from backend.engine.pipeline import AUTO_PRESETS, execute_recipe
 from backend.engine.preprocess import (
@@ -460,9 +463,48 @@ def cmd_ai_run(args: argparse.Namespace) -> int:
         overlap=args.overlap,
         blend_amount=args.blend,
         prefer_coreml=not args.cpu,
+        pre_stretch=bool(args.pre_stretch),
+        profile=args.profile,
     )
     saved = _save_file(out, hdr, Path(args.output), fmt=args.format)
-    print(f"AI 分块推理完成 ({info['engine']} · tiles={info['tiles_run']}) -> {saved}")
+    print(f"AI 分块推理完成 ({info['engine']} · tiles={info['tiles_run']} · pre_stretch={info.get('pre_stretch')}) -> {saved}")
+    return 0
+
+
+def cmd_catalog(args: argparse.Namespace) -> int:
+    act = args.action
+    if act == "stats":
+        print(json.dumps(get_catalog_db_stats(), ensure_ascii=False, indent=2))
+        return 0
+    if act == "import":
+        if not args.csv_file:
+            print("错误: catalog import 需要提供 CSV 文件路径", file=sys.stderr)
+            return 1
+        raw = Path(args.csv_file).expanduser().read_text(encoding="utf-8-sig")
+        res = import_custom_csv(raw, catalog_name=args.name, kind=args.kind)
+        invalidate_quad_cache()
+        print(f"导入成功 ({res['kind']}/{res['catalog_name']}): +{res['imported']} 条, 跳过 {res['skipped']} 条")
+        return 0
+    if act == "cone":
+        if args.ra is None or args.dec is None:
+            print("错误: catalog cone 需要指定 --ra 与 --dec", file=sys.stderr)
+            return 1
+        stars = query_stars_cone(args.ra, args.dec, radius_deg=args.radius, limit=args.limit)
+        print(json.dumps({"count": len(stars), "stars": stars}, ensure_ascii=False, indent=2))
+        return 0
+    print(f"未知 catalog 操作: {act}", file=sys.stderr)
+    return 1
+
+
+def cmd_accel(_args: argparse.Namespace) -> int:
+    info = get_accel_info()
+    print(json.dumps(info, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_build_app(args: argparse.Namespace) -> int:
+    info = build_macos_app(output_dir=args.output_dir, app_name=args.name, port=args.port)
+    print(f"macOS 应用已生成: {info['app_path']}")
     return 0
 
 
@@ -585,7 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_run.set_defaults(func=cmd_run_op)
 
-    p_bm = sub.add_parser("benchmark", help="运行 26 项科学真值验证基准")
+    p_bm = sub.add_parser("benchmark", help="运行 30 项科学真值验证基准")
     p_bm.add_argument("-o", "--out", help="输出 JSON 报告路径")
     p_bm.set_defaults(func=cmd_benchmark)
 
@@ -651,6 +693,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ai.add_argument("file")
     p_ai.add_argument("--task", default="starless", choices=["starless", "denoise", "bg_extract", "custom"])
     p_ai.add_argument("--model", default="builtin", help="builtin 或 .onnx 模型路径")
+    p_ai.add_argument("--profile", default=None, choices=list(AI_MODEL_PROFILES.keys()), help="预设模型管线配置")
+    p_ai.add_argument("--pre-stretch", action="store_true", dest="pre_stretch", help="推理前自动可逆 MTF 拉伸并在推理后逆还原线性空间")
     p_ai.add_argument("--tile", type=int, default=256)
     p_ai.add_argument("--overlap", type=int, default=32)
     p_ai.add_argument("--blend", type=float, default=1.0)
@@ -682,6 +726,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_dr.add_argument("-o", "--output", default="Drizzle_Master.fits")
     p_dr.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_dr.set_defaults(func=cmd_drizzle)
+
+    p_cat = sub.add_parser("catalog", help="离线 SQLite 星表管理与自定义 CSV 导入/锥形检索")
+    p_cat.add_argument("action", choices=["stats", "import", "cone"])
+    p_cat.add_argument("csv_file", nargs="?", help="import 操作时的 CSV 文件路径")
+    p_cat.add_argument("--name", default="custom", help="自定义星表源名称")
+    p_cat.add_argument("--kind", default="stars", choices=["stars", "dso"])
+    p_cat.add_argument("--ra", type=float, help="cone 查询中心 RA (°)")
+    p_cat.add_argument("--dec", type=float, help="cone 查询中心 Dec (°)")
+    p_cat.add_argument("--radius", type=float, default=2.0, help="cone 查询半径 (°)")
+    p_cat.add_argument("--limit", type=int, default=50)
+    p_cat.set_defaults(func=cmd_catalog)
+
+    p_acc = sub.add_parser("accel", help="查看 Apple Silicon Numba 并行与 CoreML 加速引擎状态")
+    p_acc.set_defaults(func=cmd_accel)
+
+    p_app = sub.add_parser("build-app", help="打包生成可双击启动与拖放打开文件的 macOS AstroLab.app")
+    p_app.add_argument("-o", "--output-dir", dest="output_dir", default=None, help="输出目录（默认 dist/）")
+    p_app.add_argument("--name", default="AstroLab")
+    p_app.add_argument("--port", type=int, default=8766)
+    p_app.set_defaults(func=cmd_build_app)
 
     return parser
 

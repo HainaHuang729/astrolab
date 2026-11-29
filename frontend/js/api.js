@@ -6,7 +6,13 @@ async function requestJSON(url, options = {}) {
     let msg = `请求失败 (${res.status})`;
     try {
       const err = await res.json();
-      if (err && err.detail) msg = err.detail;
+      if (err && err.detail) {
+        msg = Array.isArray(err.detail)
+          ? err.detail.map((d) => d.msg || JSON.stringify(d)).join("; ")
+          : typeof err.detail === "string"
+            ? err.detail
+            : JSON.stringify(err.detail);
+      }
     } catch (_) {
       // ignore non-JSON errors
     }

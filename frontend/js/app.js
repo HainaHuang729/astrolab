@@ -6,12 +6,16 @@ import { CurvesEditor } from "./curves.js";
 import { renderHistogram } from "./histogram.js";
 import {
   DEVELOP_QUICK_TOOLS,
+  DEVELOP_STEPS,
   EDIT_QUICK_TOOLS,
+  EDIT_STEPS,
   PRESET_CARDS,
   PROCESS_CATEGORIES,
   PROCESS_TITLES,
+  findStepForProcess,
   getProcessMeta,
   getTierCounts,
+  isStepCompleted,
 } from "./process_catalog.js";
 import { initStackingModal } from "./stacking.js";
 import { showToast, store } from "./store.js";
@@ -69,6 +73,7 @@ async function refreshWorkspace(fitIfNewDoc = false) {
   renderDocuments();
   renderHistory();
   updateTopbarControls();
+  renderWorkflowStepBar();
   syncManualStfControls();
 
   if (active) {
@@ -219,7 +224,7 @@ function selectProcess(pid) {
   store.activeProcessId = pid;
   store.roiMode = false;
   viewport?.clearLivePreview();
-  renderQuickToolGrids();
+  renderWorkflowStepBar();
   renderProcessExplorer();
   renderInspector();
   updateTopbarControls();
@@ -244,10 +249,12 @@ function renderPresetCards() {
     card.addEventListener("click", async () => {
       const doc = store.getActiveDoc();
       if (!doc) return showToast("请先打开或加载示例图像", "warn");
+      document.getElementById("preset-popover")?.classList.add("hidden");
+      document.getElementById("btn-preset-popover")?.setAttribute("aria-expanded", "false");
       const preset = card.dataset.preset;
       card.disabled = true;
       const status = document.getElementById("status-message");
-      if (status) status.textContent = "正在执行暗房预设...";
+      if (status) status.textContent = "正在执行预设...";
       try {
         if (preset === "quick_clean") {
           await api.runGenericProcess(doc.id, "auto_crop", { threshold: 0.0002, margin_px: 2 });
@@ -279,25 +286,93 @@ function renderPresetCards() {
   });
 }
 
+function _renderStepGroup(stepList, stepperId, subtoolsId) {
+  const stepperEl = document.getElementById(stepperId);
+  const subEl = document.getElementById(subtoolsId);
+  if (!stepperEl || !subEl) return null;
+  const doc = store.getActiveDoc();
+  const curStep = findStepForProcess(store.workspaceTab, store.activeProcessId);
+
+  stepperEl.innerHTML = stepList
+    .map((step) => {
+      const active = step.id === curStep.id;
+      const done = isStepCompleted(step, doc);
+      const cls = ["step-pill", active ? "active" : "", done ? "done" : ""].filter(Boolean).join(" ");
+      const numText = done ? "✓" : String(step.num);
+      return `<button type="button" class="${cls}" data-step-id="${step.id}"><span class="step-num mono">${numText}</span><span>${step.label}</span></button>`;
+    })
+    .join("");
+
+  stepperEl.querySelectorAll(".step-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetStep = stepList.find((s) => s.id === btn.dataset.stepId);
+      if (!targetStep) return;
+      const currentMatch = targetStep.tools.find((t) => t.id === store.activeProcessId);
+      selectProcess((currentMatch || targetStep.tools[0]).id);
+    });
+  });
+
+  if (curStep.tools.length > 1) {
+    subEl.classList.remove("hidden");
+    subEl.innerHTML = curStep.tools
+      .map(
+        (t) =>
+          `<button type="button" class="subtool-pill ${store.activeProcessId === t.id ? "active" : ""}" data-proc="${t.id}">${t.label}</button>`
+      )
+      .join("");
+    subEl.querySelectorAll(".subtool-pill").forEach((btn) => {
+      btn.addEventListener("click", () => selectProcess(btn.dataset.proc));
+    });
+  } else {
+    subEl.classList.add("hidden");
+    subEl.innerHTML = "";
+  }
+  return curStep;
+}
+
+function renderWorkflowStepBar() {
+  const devCur = _renderStepGroup(DEVELOP_STEPS, "develop-stepper", "develop-subtools");
+  const editCur = _renderStepGroup(EDIT_STEPS, "edit-stepper", "edit-subtools");
+
+  const doc = store.getActiveDoc();
+  const hintEl = document.getElementById("stretch-stage-hint");
+  if (hintEl) {
+    const isNonlin = Boolean(doc && !doc.stf_enabled);
+    hintEl.textContent = !doc ? "先打开图像" : isNonlin ? "非线性成片空间" : "线性 · 建议先拉伸";
+    hintEl.classList.toggle("ready", isNonlin);
+  }
+
+  const footer = document.getElementById("step-nav-footer");
+  if (footer) {
+    footer.classList.toggle("hidden", store.workspaceTab === "pro");
+  }
+  const activeList = store.workspaceTab === "edit" ? EDIT_STEPS : DEVELOP_STEPS;
+  const curStep = store.workspaceTab === "edit" ? editCur : devCur;
+  if (!curStep) return;
+  const idx = activeList.findIndex((s) => s.id === curStep.id);
+
+  const progEl = document.getElementById("step-progress-text");
+  if (progEl) progEl.textContent = `${idx + 1} / ${activeList.length}`;
+
+  const prevBtn = document.getElementById("btn-step-prev");
+  if (prevBtn) prevBtn.disabled = store.workspaceTab === "develop" && idx <= 0;
+
+  const nextBtn = document.getElementById("btn-step-next");
+  if (nextBtn) {
+    const isLast = idx >= activeList.length - 1;
+    nextBtn.classList.toggle("cta-stage", isLast);
+    if (store.workspaceTab === "develop" && isLast) {
+      nextBtn.textContent = "进入编辑拉伸 ›";
+    } else if (store.workspaceTab === "edit" && isLast) {
+      nextBtn.textContent = "导出成品 ›";
+    } else {
+      nextBtn.textContent = "下一步 ›";
+    }
+  }
+}
+
 function renderQuickToolGrids() {
-  const devGrid = document.getElementById("develop-tool-grid");
-  if (devGrid) {
-    devGrid.innerHTML = DEVELOP_QUICK_TOOLS.map(
-      (t) => `<button type="button" class="quick-pill ${store.activeProcessId === t.id ? "active" : ""}" data-proc="${t.id}">${t.label}</button>`
-    ).join("");
-    devGrid.querySelectorAll(".quick-pill").forEach((btn) => {
-      btn.addEventListener("click", () => selectProcess(btn.dataset.proc));
-    });
-  }
-  const editGrid = document.getElementById("edit-tool-grid");
-  if (editGrid) {
-    editGrid.innerHTML = EDIT_QUICK_TOOLS.map(
-      (t) => `<button type="button" class="quick-pill ${store.activeProcessId === t.id ? "active" : ""}" data-proc="${t.id}">${t.label}</button>`
-    ).join("");
-    editGrid.querySelectorAll(".quick-pill").forEach((btn) => {
-      btn.addEventListener("click", () => selectProcess(btn.dataset.proc));
-    });
-  }
+  renderWorkflowStepBar();
 }
 
 function applyWorkspaceTab(tab, persist = true) {
@@ -339,7 +414,7 @@ function applyWorkspaceTab(tab, persist = true) {
   }
 
   renderPresetCards();
-  renderQuickToolGrids();
+  renderWorkflowStepBar();
   renderProcessExplorer();
   renderInspector();
   updateTopbarControls();
@@ -403,10 +478,52 @@ async function openQualityModal(docId) {
   }
 }
 
+function renderCanvasDocTabs() {
+  const bar = document.getElementById("canvas-doc-tabs");
+  if (!bar) return;
+  if (store.documents.length < 2) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.innerHTML = store.documents
+    .map(
+      (d) => `
+      <div class="canvas-doc-tab ${d.id === store.activeDocId ? "active" : ""}" data-doc-id="${d.id}" role="tab">
+        <span>${d.name}</span>
+        <span class="canvas-doc-close" data-close-id="${d.id}" title="关闭">×</span>
+      </div>`
+    )
+    .join("");
+
+  bar.querySelectorAll(".canvas-doc-tab").forEach((tabEl) => {
+    tabEl.addEventListener("click", async (e) => {
+      const closeBtn = e.target.closest(".canvas-doc-close");
+      if (closeBtn) {
+        e.stopPropagation();
+        const cid = closeBtn.dataset.closeId;
+        await api.deleteDocument(cid);
+        store.documents = store.documents.filter((d) => d.id !== cid);
+        if (store.activeDocId === cid) store.activeDocId = store.documents[0]?.id || null;
+        await refreshWorkspace(true);
+        return;
+      }
+      store.activeDocId = tabEl.dataset.docId;
+      store.dbeSamples = [];
+      store.roi = null;
+      store.wcsAnnotations = null;
+      await refreshWorkspace(true);
+      renderInspector();
+    });
+  });
+}
+
 function renderDocuments() {
   const list = document.getElementById("document-list");
   const countEl = document.getElementById("doc-count");
   countEl.textContent = String(store.documents.length);
+  renderCanvasDocTabs();
   if (!store.documents.length) {
     list.innerHTML = `<div class="empty-hint">暂未打开图像</div>`;
     return;
@@ -531,13 +648,16 @@ function openEditStepModal(doc, entry) {
 function renderHistory() {
   const list = document.getElementById("history-list");
   const countEl = document.getElementById("history-count");
+  const footHistBtn = document.getElementById("btn-footer-history");
   const doc = store.getActiveDoc();
   if (!doc) {
     countEl.textContent = "0";
+    if (footHistBtn) footHistBtn.textContent = "第 0 步 ▾";
     list.innerHTML = `<div class="empty-hint">无历史步骤</div>`;
     return;
   }
   countEl.textContent = String(doc.history.length);
+  if (footHistBtn) footHistBtn.textContent = `第 ${doc.history_index} 步 ▾`;
   list.innerHTML = doc.history
     .map((h) => {
       const cls = [
@@ -665,6 +785,9 @@ async function execProcess(btnEl, endpoint, payload, postCb) {
   if (!doc && !endpoint.startsWith("channel-combine") && !endpoint.startsWith("star-recombine")) {
     showToast("请先打开或加载一张图像", "warn");
     return;
+  }
+  if (doc && payload && typeof payload === "object" && payload.doc_id == null && !endpoint.startsWith("channel-combine") && !endpoint.startsWith("star-recombine")) {
+    payload.doc_id = doc.id;
   }
   if (btnEl) btnEl.disabled = true;
   const status = document.getElementById("status-message");
@@ -3265,6 +3388,55 @@ function initTopbarAndShortcuts() {
     e.currentTarget.classList.toggle("active", store.rightDrawerOpen);
     workbenchEl?.classList.toggle("right-open", store.rightDrawerOpen);
     requestAnimationFrame(() => viewport?.resizeCanvas());
+  });
+  document.getElementById("btn-footer-history")?.addEventListener("click", () => {
+    document.getElementById("btn-toggle-right")?.click();
+  });
+
+  const presetPopBtn = document.getElementById("btn-preset-popover");
+  const presetPopover = document.getElementById("preset-popover");
+  if (presetPopBtn && presetPopover) {
+    presetPopBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = presetPopover.classList.contains("hidden");
+      presetPopover.classList.toggle("hidden", !willOpen);
+      presetPopBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    document.addEventListener("click", (e) => {
+      if (!presetPopover.classList.contains("hidden") && !e.target.closest(".preset-menu-wrap")) {
+        presetPopover.classList.add("hidden");
+        presetPopBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  document.getElementById("btn-step-prev")?.addEventListener("click", () => {
+    const activeList = store.workspaceTab === "edit" ? EDIT_STEPS : DEVELOP_STEPS;
+    const curStep = findStepForProcess(store.workspaceTab, store.activeProcessId);
+    const idx = activeList.findIndex((s) => s.id === curStep.id);
+    if (idx > 0) {
+      selectProcess(activeList[idx - 1].tools[0].id);
+    } else if (store.workspaceTab === "edit") {
+      applyWorkspaceTab("develop");
+      selectProcess(DEVELOP_STEPS[DEVELOP_STEPS.length - 1].tools[0].id);
+    }
+  });
+
+  document.getElementById("btn-step-next")?.addEventListener("click", () => {
+    const activeList = store.workspaceTab === "edit" ? EDIT_STEPS : DEVELOP_STEPS;
+    const curStep = findStepForProcess(store.workspaceTab, store.activeProcessId);
+    const idx = activeList.findIndex((s) => s.id === curStep.id);
+    if (idx < activeList.length - 1) {
+      selectProcess(activeList[idx + 1].tools[0].id);
+    } else if (store.workspaceTab === "develop") {
+      applyWorkspaceTab("edit");
+      selectProcess(EDIT_STEPS[0].tools[0].id);
+      showToast("已进入非线性编辑拉伸阶段");
+    } else if (store.workspaceTab === "edit") {
+      const doc = store.getActiveDoc();
+      if (!doc) return showToast("请先打开或生成图像", "warn");
+      document.getElementById("btn-export-modal")?.click();
+    }
   });
 
   const moreBtn = document.getElementById("btn-more-menu");

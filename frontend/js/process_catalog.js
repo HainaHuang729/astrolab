@@ -1,27 +1,117 @@
 /** Stage-ordered AstroLab process taxonomy with SpektraLab-style Develop / Edit / Pro workspace curation. */
 
-export const DEVELOP_QUICK_TOOLS = [
-  { id: "auto_crop", label: "自动裁边" },
-  { id: "gc", label: "去光害" },
-  { id: "spcc", label: "光谱校色" },
-  { id: "scnr", label: "去绿噪" },
-  { id: "bxt_lite", label: "像差复原" },
-  { id: "mlt", label: "小波降噪" },
-  { id: "star_sep", label: "星云分离" },
-  { id: "star_reduce", label: "缩星" },
+export const DEVELOP_STEPS = [
+  {
+    id: "crop",
+    num: 1,
+    label: "裁边",
+    tools: [
+      { id: "auto_crop", label: "自动裁边" },
+      { id: "geometry", label: "手动裁剪/旋转" },
+    ],
+    matchOps: ["auto_crop", "geometry"],
+    matchLabels: ["AutoCrop", "裁剪"],
+  },
+  {
+    id: "bg",
+    num: 2,
+    label: "去光害",
+    tools: [{ id: "gc", label: "GC 自动去光害" }],
+    matchOps: ["gradient_correction", "gc", "abe", "dbe", "mgc"],
+    matchLabels: ["去光害", "背景提取", "GC", "MGC", "ABE", "DBE"],
+  },
+  {
+    id: "color",
+    num: 3,
+    label: "校色",
+    tools: [
+      { id: "spcc", label: "SPCC 光谱校色" },
+      { id: "scnr", label: "SCNR 去绿" },
+    ],
+    matchOps: ["spcc", "scnr", "color_calibration", "background_neutralization", "spfc"],
+    matchLabels: ["SPCC", "SCNR", "色彩校准", "背景中和", "SPFC"],
+  },
+  {
+    id: "restore",
+    num: 4,
+    label: "复原降噪",
+    tools: [
+      { id: "bxt_lite", label: "BXT 像差复原" },
+      { id: "mlt", label: "MLT 小波降噪" },
+    ],
+    matchOps: ["bxt_lite", "mlt", "mmt", "tgv_denoise", "multiscale_tgv", "dynamic_psf_deconv"],
+    matchLabels: ["BXT", "MLT", "MMT", "TGV", "反卷积", "降噪"],
+  },
 ];
 
-export const EDIT_QUICK_TOOLS = [
-  { id: "mas", label: "自动拉伸" },
-  { id: "ghs", label: "双曲拉伸" },
-  { id: "curves", label: "曲线" },
-  { id: "hdrmt", label: "HDR 压光" },
-  { id: "lhe", label: "局部对比" },
-  { id: "color_saturation", label: "饱和度" },
-  { id: "selective_color", label: "分色精调" },
-  { id: "continuum_blend", label: "Ha 注入" },
-  { id: "image_blend", label: "图层混合" },
+export const EDIT_STEPS = [
+  {
+    id: "stretch",
+    num: 1,
+    label: "拉伸",
+    tools: [
+      { id: "mas", label: "MAS 自适应" },
+      { id: "ghs", label: "GHS 双曲" },
+    ],
+    matchOps: ["mas", "ghs", "histogram", "arcsinh", "masked_stretch", "stf_bake"],
+    matchLabels: ["MAS", "GHS", "直方图", "拉伸", "Arcsinh", "STF"],
+  },
+  {
+    id: "tone",
+    num: 2,
+    label: "影调",
+    tools: [
+      { id: "curves", label: "Curves 曲线" },
+      { id: "hdrmt", label: "HDR 压光" },
+      { id: "lhe", label: "局部对比 LHE" },
+    ],
+    matchOps: ["curves", "hdrmt", "lhe", "exp_transform"],
+    matchLabels: ["Curves", "曲线", "HDR", "LHE", "指数"],
+  },
+  {
+    id: "finish_color",
+    num: 3,
+    label: "色彩",
+    tools: [
+      { id: "color_saturation", label: "饱和度" },
+      { id: "selective_color", label: "分色精调" },
+    ],
+    matchOps: ["color_saturation", "selective_color", "nbn"],
+    matchLabels: ["饱和", "SelectiveColor", "分色", "NBN"],
+  },
+  {
+    id: "blend",
+    num: 4,
+    label: "星云融合",
+    tools: [
+      { id: "star_sep", label: "星云分离" },
+      { id: "star_reduce", label: "缩星" },
+      { id: "continuum_blend", label: "Ha 注入" },
+      { id: "image_blend", label: "图层混合" },
+    ],
+    matchOps: ["star_sep", "star_reduction", "star_reduce", "continuum_blend", "image_blend"],
+    matchLabels: ["星点", "星云", "缩星", "连续谱", "ImageBlend"],
+  },
 ];
+
+export const DEVELOP_QUICK_TOOLS = DEVELOP_STEPS.flatMap((s) => s.tools);
+export const EDIT_QUICK_TOOLS = EDIT_STEPS.flatMap((s) => s.tools);
+
+export function findStepForProcess(tab, pid) {
+  const list = tab === "edit" ? EDIT_STEPS : DEVELOP_STEPS;
+  return list.find((s) => s.tools.some((t) => t.id === pid)) || list[0];
+}
+
+export function isStepCompleted(step, doc) {
+  if (!doc || !Array.isArray(doc.history) || doc.history_index <= 0) return false;
+  const activeHist = doc.history.slice(1, doc.history_index + 1).filter((h) => h && h.enabled !== false);
+  return activeHist.some((h) => {
+    const op = String(h.op || "").toLowerCase();
+    const lbl = String(h.label || "");
+    if (op && step.matchOps.some((m) => op === m || op.includes(m))) return true;
+    return (step.matchLabels || []).some((kw) => lbl.includes(kw));
+  });
+}
 
 export const PRESET_CARDS = [
   {

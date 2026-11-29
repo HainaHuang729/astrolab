@@ -352,7 +352,9 @@ html, body {
 
 .dock-left {
   border-right: 1px solid var(--border-hair);
-  overflow-y: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 
 .workbench.left-collapsed .dock-left {
@@ -453,7 +455,7 @@ html, body {
 
 #histogram-canvas {
   width: 100%;
-  height: 80px;
+  height: 68px;
   display: block;
   border-radius: 5px;
   background: var(--bg-well);
@@ -471,6 +473,154 @@ html, body {
   padding: 0 0 8px;
   border-bottom: 1px solid var(--border-hair);
   flex-shrink: 0;
+  position: relative;
+}
+
+.stepper-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 6px;
+}
+
+.stepper-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.stage-hint {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ink-muted);
+}
+
+.stage-hint.ready {
+  color: var(--accent-green);
+  background: rgba(88, 184, 130, 0.12);
+}
+
+.stepper-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  padding: 0 12px;
+}
+
+.step-pill {
+  appearance: none;
+  border: 1px solid transparent;
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 6px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.step-pill:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.step-pill.active {
+  background: #f0f1f4;
+  color: #111214;
+  font-weight: 600;
+}
+
+.step-pill.done:not(.active) {
+  border-color: rgba(88, 184, 130, 0.35);
+  color: var(--ink-primary);
+}
+
+.step-num {
+  font-size: 10px;
+  opacity: 0.72;
+}
+
+.step-pill.done .step-num {
+  color: var(--accent-green);
+  opacity: 1;
+}
+
+.step-pill.active .step-num {
+  color: #111214;
+  opacity: 0.75;
+}
+
+.subtool-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 6px 12px 0;
+}
+
+.subtool-pill {
+  appearance: none;
+  border: 1px solid var(--border-hair);
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.subtool-pill:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.subtool-pill.active {
+  background: rgba(223, 168, 88, 0.16);
+  border-color: rgba(223, 168, 88, 0.55);
+  color: #f4cb89;
+}
+
+/* Preset Menu Popover */
+.preset-menu-wrap {
+  position: relative;
+}
+
+.preset-trigger {
+  color: var(--accent-amber);
+  border-color: rgba(223, 168, 88, 0.35);
+}
+
+.preset-popover {
+  position: absolute;
+  top: 26px;
+  right: 0;
+  width: 284px;
+  background: #202228;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 6px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  z-index: 45;
+}
+
+.preset-pop-label {
+  font-size: 10.5px;
+  color: var(--ink-dim);
+  padding: 2px 6px 6px;
+}
+
+.preset-popover .preset-grid {
+  padding: 0;
 }
 
 .zone-label {
@@ -595,11 +745,13 @@ html, body {
   padding: 0 8px 4px;
 }
 
-/* Embedded Active Tool Inspector */
+/* Embedded Active Tool Inspector (Independently Scrollable Middle) */
 .inspector-section {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 
 .inspector-head {
@@ -608,6 +760,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 #inspector-title {
@@ -617,10 +770,136 @@ html, body {
 }
 
 .inspector-body {
-  padding: 6px 12px 18px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
+}
+
+.inspector-body > .action-bar:last-child {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-console);
+  padding: 8px 0 4px;
+  margin-top: auto;
+  border-top: 1px solid var(--border-hair);
+  z-index: 5;
+}
+
+/* Sticky Step Progression Footer */
+.step-nav-footer {
+  height: 38px;
+  padding: 0 12px;
+  border-top: 1px solid var(--border-hair);
+  background: #17181c;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.step-nav-btn {
+  height: 26px;
+  font-size: 11.5px;
+  padding: 0 10px;
+}
+
+.btn-step-next {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--ink-primary);
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.btn-step-next:hover {
+  background: rgba(255, 255, 255, 0.15);
+}
+
+.btn-step-next.cta-stage {
+  background: rgba(223, 168, 88, 0.2);
+  border-color: rgba(223, 168, 88, 0.55);
+  color: #f4cb89;
+}
+
+/* Auto-Appearing Multi-Document Strip Above Canvas */
+.canvas-doc-tabs {
+  height: 30px;
+  padding: 0 10px;
+  background: #15161a;
+  border-bottom: 1px solid var(--border-hair);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.canvas-doc-tab {
+  appearance: none;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-muted);
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.canvas-doc-tab:hover {
+  color: var(--ink-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.canvas-doc-tab.active {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.canvas-doc-close {
+  opacity: 0.55;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.canvas-doc-close:hover {
+  opacity: 1;
+  color: var(--accent-red);
+}
+
+.footer-hist-pill {
+  appearance: none;
+  border: 1px solid var(--border-hair);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.footer-hist-pill:hover {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
 }
 
 .tip-banner {

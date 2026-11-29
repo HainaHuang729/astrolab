@@ -72,9 +72,9 @@
 
     <!-- Main Canvas-First 2-Column Workbench (+ Collapsible Right Drawer) -->
     <main id="workbench" class="workbench">
-      <!-- Left Darkroom Control Panel -->
+      <!-- Left Darkroom Control Panel (Fixed Histogram + Stepper + Scrollable Sliders + Sticky Footer) -->
       <aside class="dock dock-left">
-        <!-- Compact Histogram + Collapsible Manual STF -->
+        <!-- Fixed Top: Compact Histogram + Collapsible Manual STF -->
         <details id="hist-details" class="darkroom-fold" open>
           <summary class="fold-head">
             <span>直方图</span>
@@ -86,7 +86,7 @@
             </span>
           </summary>
           <div class="hist-wrap">
-            <canvas id="histogram-canvas" width="284" height="82"></canvas>
+            <canvas id="histogram-canvas" width="284" height="68"></canvas>
           </div>
           <div id="hist-stats" class="hist-stats mono"></div>
           <details id="stf-manual-details" class="stf-manual-details">
@@ -123,23 +123,30 @@
           </details>
         </details>
 
-        <!-- Tab 1: Develop (冲洗 - 线性流程 & 一键方案卡片) -->
+        <!-- Tab 1: Develop Stepper (冲洗 1→4) + Compact Preset Popover -->
         <div id="tab-develop-panel" class="tab-zone">
-          <details id="presets-details" class="darkroom-fold" open>
-            <summary class="fold-head">
-              <span>暗房预设</span>
-              <span class="muted" style="font-size:10.5px;">点击一键执行</span>
-            </summary>
-            <div id="preset-grid" class="preset-grid"></div>
-          </details>
-          <div class="zone-label">线性处理</div>
-          <div id="develop-tool-grid" class="quick-tool-grid"></div>
+          <div class="stepper-head">
+            <span class="stepper-title">线性冲洗动线</span>
+            <div class="preset-menu-wrap">
+              <button id="btn-preset-popover" type="button" class="mini-btn preset-trigger" aria-expanded="false">⚡ 一键预设 ▾</button>
+              <div id="preset-popover" class="preset-popover hidden">
+                <div class="preset-pop-label">点击直接跑完对应管线</div>
+                <div id="preset-grid" class="preset-grid"></div>
+              </div>
+            </div>
+          </div>
+          <div id="develop-stepper" class="stepper-row"></div>
+          <div id="develop-subtools" class="subtool-row hidden"></div>
         </div>
 
-        <!-- Tab 2: Edit (编辑 - 非线性拉伸与调色) -->
+        <!-- Tab 2: Edit Stepper (编辑 1→4) -->
         <div id="tab-edit-panel" class="tab-zone hidden">
-          <div class="zone-label">拉伸与精修</div>
-          <div id="edit-tool-grid" class="quick-tool-grid"></div>
+          <div class="stepper-head">
+            <span class="stepper-title">非线性成片动线</span>
+            <span id="stretch-stage-hint" class="stage-hint mono">线性状态</span>
+          </div>
+          <div id="edit-stepper" class="stepper-row"></div>
+          <div id="edit-subtools" class="subtool-row hidden"></div>
         </div>
 
         <!-- Tab 3: Pro (专业 - 全部 63 项工具与实时搜索) -->
@@ -151,7 +158,7 @@
           <div id="process-explorer" class="process-tree-pro"></div>
         </div>
 
-        <!-- Inline Active Tool Inspector (Same Left Column) -->
+        <!-- Scrollable Active Tool Inspector (Middle Fill) -->
         <section class="inspector-section">
           <div class="inspector-head">
             <span id="inspector-title">GC 多尺度去光害</span>
@@ -159,10 +166,18 @@
           </div>
           <div id="inspector-body" class="inspector-body"></div>
         </section>
+
+        <!-- Fixed Bottom Step Progression Bar (Develop / Edit) -->
+        <footer id="step-nav-footer" class="step-nav-footer">
+          <button id="btn-step-prev" type="button" class="quiet-btn step-nav-btn">‹ 上一步</button>
+          <span id="step-progress-text" class="mono muted" style="font-size:11px;">1 / 4</span>
+          <button id="btn-step-next" type="button" class="btn-step-next">下一步 ›</button>
+        </footer>
       </aside>
 
       <!-- Center Pure Darkroom Canvas -->
       <section class="viewport-stage">
+        <div id="canvas-doc-tabs" class="canvas-doc-tabs hidden" role="tablist" aria-label="多文档快速切换"></div>
         <div id="viewport-container" class="viewport-container">
           <canvas id="viewport-canvas"></canvas>
 
@@ -217,6 +232,7 @@
         <footer class="probe-bar">
           <div class="probe-left">
             <span id="canvas-doc-meta" class="mono muted">未打开图像</span>
+            <button id="btn-footer-history" type="button" class="footer-hist-pill mono" title="展开/收起右侧历史步骤抽屉">第 0 步 ▾</button>
             <span id="status-message" class="muted">空格对比</span>
           </div>
           <div class="probe-telemetry mono muted">

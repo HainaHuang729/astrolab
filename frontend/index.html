@@ -22,7 +22,7 @@
         </div>
         <label class="quiet-btn" title="打开 FITS / XISF / TIFF / RAW / PNG">
           打开
-          <input id="file-upload-input" type="file" accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.cr2,.cr3,.nef,.arw,.dng,.orf,.raf" multiple hidden />
+          <input id="file-upload-input" type="file" accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" multiple hidden />
         </label>
         <button id="btn-load-demo" class="quiet-btn" title="生成含光害梯度与星云的 32-bit 线性测试帧">示例</button>
         <button id="btn-open-stacking" class="quiet-btn" title="打开 WBPP 3.0 校准、配准与叠加工作台">叠加</button>
@@ -300,26 +300,26 @@
         <div class="stacking-inputs">
           <div class="field-group">
             <label>亮场 (Lights, 至少 1 帧)</label>
-            <input id="stack-lights" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.cr2,.cr3,.nef,.arw,.dng" />
+            <input id="stack-lights" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" />
           </div>
           <div class="param-row-2">
             <div class="field-group">
               <label>暗场 (Darks)</label>
-              <input id="stack-darks" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png" />
+              <input id="stack-darks" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" />
             </div>
             <div class="field-group">
               <label>偏置场 (Biases)</label>
-              <input id="stack-biases" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png" />
+              <input id="stack-biases" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" />
             </div>
           </div>
           <div class="param-row-2">
             <div class="field-group">
               <label>平场 (Flats)</label>
-              <input id="stack-flats" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png" />
+              <input id="stack-flats" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" />
             </div>
             <div class="field-group">
               <label>平场暗场 (FlatDarks)</label>
-              <input id="stack-flat-darks" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png" />
+              <input id="stack-flat-darks" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" />
             </div>
           </div>
 
@@ -465,7 +465,7 @@
         <div class="blink-sidebar">
           <label class="btn btn-cyan" style="justify-content:center;">
             加载本地多帧 (FITS/XISF/TIFF/RAW)
-            <input id="blink-files-input" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.cr2,.cr3,.nef,.arw,.dng" hidden />
+            <input id="blink-files-input" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" hidden />
           </label>
           <button id="btn-blink-from-docs" class="btn btn-subtle">从当前打开图像加载</button>
           <button id="btn-blink-pick-local-dir" class="btn btn-subtle">📂 从 macOS 目录直读</button>
@@ -551,8 +551,8 @@
       </div>
       <div class="modal-body">
         <div class="field-group">
-          <label>选择 2 张及以上有重叠区的面板 (FITS/XISF/TIFF/PNG)</label>
-          <input id="mosaic-files" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg" />
+          <label>选择 2 张及以上有重叠区的面板 (FITS/XISF/TIFF/RAW/PNG)</label>
+          <input id="mosaic-files" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" />
         </div>
         <div class="param-row-2">
           <div>

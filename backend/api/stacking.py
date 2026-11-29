@@ -8,7 +8,11 @@ from typing import Any
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from backend.engine.io_handler import generate_synthetic_stack_dataset, load_image_bytes
+from backend.engine.io_handler import (
+    SUPPORTED_IMAGE_EXTS,
+    generate_synthetic_stack_dataset,
+    load_image_bytes,
+)
 from backend.engine.preprocess import (
     drizzle_integrate_drop_shrink,
     run_wbpp_grouped_pipeline,
@@ -19,7 +23,10 @@ from backend.state import workspace
 router = APIRouter(prefix="/api/stacking", tags=["stacking"])
 
 
-async def _decode_uploads(files: list[UploadFile] | None) -> list[tuple[str, Any, dict[str, Any]]]:
+async def _decode_uploads(
+    files: list[UploadFile] | None,
+    raw_cfa: bool = False,
+) -> list[tuple[str, Any, dict[str, Any]]]:
     items: list[tuple[str, Any, dict[str, Any]]] = []
     if not files:
         return items
@@ -28,7 +35,7 @@ async def _decode_uploads(files: list[UploadFile] | None) -> list[tuple[str, Any
         if not raw:
             continue
         fname = f.filename or "frame.fits"
-        arr, hdr = load_image_bytes(fname, raw)
+        arr, hdr = load_image_bytes(fname, raw, raw_cfa=raw_cfa)
         items.append((fname, arr, hdr))
     return items
 
@@ -61,12 +68,13 @@ async def run_stacking(
     output_name: str = Form(default="Master_Light.fits"),
 ) -> dict[str, Any]:
     try:
-        light_entries = await _decode_uploads(lights)
-        dark_entries = await _decode_uploads(darks)
-        flat_entries = await _decode_uploads(flats)
-        fd_entries = await _decode_uploads(flat_darks)
-        bias_entries = await _decode_uploads(biases)
         pattern = None if debayer_pattern.upper() == "NONE" else debayer_pattern.upper()
+        use_cfa = pattern is not None or cfa_drizzle
+        light_entries = await _decode_uploads(lights, raw_cfa=use_cfa)
+        dark_entries = await _decode_uploads(darks, raw_cfa=use_cfa)
+        flat_entries = await _decode_uploads(flats, raw_cfa=use_cfa)
+        fd_entries = await _decode_uploads(flat_darks, raw_cfa=use_cfa)
+        bias_entries = await _decode_uploads(biases, raw_cfa=use_cfa)
         excl_set = {s.strip() for s in excluded_filenames.split(",") if s.strip()}
 
         if auto_group_filters:
@@ -167,6 +175,8 @@ class LocalWBPPRequest(BaseModel):
     darks_dir: str | None = None
     flats_dir: str | None = None
     biases_dir: str | None = None
+    debayer_pattern: str = "NONE"
+    cfa_drizzle: bool = False
     integration_method: str = "winsorized_sigma"
     sigma_low: float = 2.8
     sigma_high: float = 2.8
@@ -180,17 +190,19 @@ class LocalWBPPRequest(BaseModel):
     output_name: str = "Local_Master_Light.fits"
 
 
-def _load_dir_entries(directory: str | None) -> list[tuple[str, Any, dict[str, Any]]]:
+def _load_dir_entries(
+    directory: str | None,
+    raw_cfa: bool = False,
+) -> list[tuple[str, Any, dict[str, Any]]]:
     if not directory:
         return []
     d = Path(directory).expanduser().resolve()
     if not d.is_dir():
         raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
-    exts = {".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng"}
     entries = []
     for f in sorted(d.iterdir()):
-        if f.is_file() and f.suffix.lower() in exts:
-            arr, hdr = load_image_bytes(f.name, f.read_bytes())
+        if f.is_file() and f.suffix.lower() in SUPPORTED_IMAGE_EXTS:
+            arr, hdr = load_image_bytes(f.name, f.read_bytes(), raw_cfa=raw_cfa)
             entries.append((f.name, arr, hdr))
     return entries
 
@@ -198,12 +210,14 @@ def _load_dir_entries(directory: str | None) -> list[tuple[str, Any, dict[str, A
 @router.post("/wbpp-local")
 def run_wbpp_local(req: LocalWBPPRequest) -> dict[str, Any]:
     """Run WBPP directly from local macOS disk directories without browser file uploads."""
-    light_entries = _load_dir_entries(req.lights_dir)
+    pattern = None if req.debayer_pattern.upper() == "NONE" else req.debayer_pattern.upper()
+    use_cfa = pattern is not None or req.cfa_drizzle
+    light_entries = _load_dir_entries(req.lights_dir, raw_cfa=use_cfa)
     if not light_entries:
         raise HTTPException(status_code=400, detail="亮场目录内未找到可用图像文件")
-    dark_entries = _load_dir_entries(req.darks_dir)
-    flat_entries = _load_dir_entries(req.flats_dir)
-    bias_entries = _load_dir_entries(req.biases_dir)
+    dark_entries = _load_dir_entries(req.darks_dir, raw_cfa=use_cfa)
+    flat_entries = _load_dir_entries(req.flats_dir, raw_cfa=use_cfa)
+    bias_entries = _load_dir_entries(req.biases_dir, raw_cfa=use_cfa)
 
     if req.drizzle_scale >= 2 and req.drop_size < 0.99 and not dark_entries and not flat_entries:
         master, d_info = drizzle_integrate_drop_shrink(
@@ -218,6 +232,8 @@ def run_wbpp_local(req: LocalWBPPRequest) -> dict[str, Any]:
             darks=[arr for _, arr, _ in dark_entries] or None,
             flats=[arr for _, arr, _ in flat_entries] or None,
             biases=[arr for _, arr, _ in bias_entries] or None,
+            debayer_pattern=pattern,
+            cfa_drizzle=req.cfa_drizzle,
             distortion_correction=req.distortion_correction,
             dark_optimization=req.dark_optimization,
             do_local_norm=req.do_local_norm,

@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from backend.engine.io_handler import (
+    SUPPORTED_IMAGE_EXTS,
     export_image_bytes,
     generate_synthetic_nebula,
     load_image_bytes,
@@ -388,11 +389,10 @@ def scan_local_directory(req: ScanDirRequest) -> dict[str, Any]:
     d = Path(req.directory).expanduser().resolve()
     if not d.is_dir():
         raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
-    exts = {".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng"}
     files = [
         {"name": f.name, "path": str(f), "size_mb": round(f.stat().st_size / (1024 * 1024), 2)}
         for f in sorted(d.iterdir())
-        if f.is_file() and f.suffix.lower() in exts
+        if f.is_file() and f.suffix.lower() in SUPPORTED_IMAGE_EXTS
     ]
     return {"directory": str(d), "count": len(files), "files": files}
 

@@ -24,9 +24,30 @@ except ImportError:
     rawpy = None
     HAS_RAWPY = False
 
-RAW_EXTS = {".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".raf", ".rw2", ".pef"}
+RAW_EXTS = {
+    ".arw", ".srf", ".sr2",          # Sony
+    ".cr2", ".cr3", ".crw",          # Canon
+    ".nef", ".nrw",                  # Nikon
+    ".raf",                          # Fujifilm
+    ".orf",                          # Olympus / OM System
+    ".rw2", ".raw",                  # Panasonic / Leica
+    ".pef",                          # Pentax
+    ".dng",                          # Adobe / Leica / DJI / Smartphones / Astro
+    ".rwl",                          # Leica
+    ".3fr", ".fff",                  # Hasselblad
+    ".iiq",                          # Phase One
+    ".srw",                          # Samsung
+    ".erf",                          # Epson
+    ".mrw",                          # Konica Minolta
+    ".dcr", ".kdc",                  # Kodak
+    ".mef", ".mos",                  # Mamiya / Leaf
+    ".x3f",                          # Sigma Foveon
+    ".gpr",                          # GoPro RAW
+}
 FITS_EXTS = {".fit", ".fits", ".fts"}
 TIFF_EXTS = {".tif", ".tiff"}
+RASTER_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+SUPPORTED_IMAGE_EXTS = FITS_EXTS | {".xisf"} | TIFF_EXTS | RASTER_EXTS | RAW_EXTS
 XISF_MAGIC = b"XISF0100"
 
 
@@ -159,7 +180,170 @@ def _load_xisf(raw_bytes: bytes) -> tuple[np.ndarray, dict[str, Any]]:
     return _normalize_array_to_float32(arr), header
 
 
-def load_image_bytes(filename: str, raw_bytes: bytes) -> tuple[np.ndarray, dict[str, Any]]:
+def _ratio_to_float(val: Any) -> float | None:
+    """Convert EXIF rational tuple, IFDRational, or scalar into float."""
+    if val is None:
+        return None
+    if isinstance(val, (tuple, list)) and len(val) == 2:
+        try:
+            den = float(val[1])
+            return float(val[0]) / den if den != 0.0 else None
+        except Exception:
+            return None
+    try:
+        return float(val)
+    except Exception:
+        return None
+
+
+def _apply_exif_fields(meta: dict[str, Any], tags: dict[str, Any]) -> None:
+    """Populate standardized FITS-style header fields from TIFF/EXIF tags."""
+    make = str(tags.get("Make", "")).strip().rstrip("\x00")
+    model = str(tags.get("Model", "")).strip().rstrip("\x00")
+    if make:
+        meta["MAKE"] = make
+    if model:
+        meta["MODEL"] = model
+    if make or model:
+        if make and model.lower().startswith(make.lower()):
+            meta["INSTRUME"] = model
+        else:
+            meta["INSTRUME"] = f"{make} {model}".strip()
+
+    lens = str(tags.get("LensModel", "")).strip().rstrip("\x00")
+    if lens:
+        meta["LENS"] = lens
+
+    date_obs = str(tags.get("DateTimeOriginal") or tags.get("DateTime") or "").strip().rstrip("\x00")
+    if date_obs:
+        meta["DATE-OBS"] = date_obs
+
+    focal = _ratio_to_float(tags.get("FocalLength"))
+    if focal and focal > 0:
+        meta["FOCALLEN"] = round(focal, 2)
+
+    focal35 = _ratio_to_float(tags.get("FocalLengthIn35mmFilm"))
+    if focal35 and focal35 > 0:
+        meta["FOCAL35"] = int(round(focal35))
+
+    fnum = _ratio_to_float(tags.get("FNumber"))
+    if fnum and fnum > 0:
+        meta["APERTURE"] = round(fnum, 2)
+
+    exp = _ratio_to_float(tags.get("ExposureTime"))
+    if exp and exp > 0:
+        meta["EXPTIME"] = round(exp, 6)
+        meta["EXPSHUT"] = f"1/{int(round(1.0 / exp))}s" if exp < 0.5 else f"{exp:.2f}s"
+
+    iso_raw = tags.get("ISOSpeedRatings") or tags.get("PhotographicSensitivity")
+    if isinstance(iso_raw, (tuple, list)) and iso_raw:
+        iso_raw = iso_raw[0]
+    iso_val = _ratio_to_float(iso_raw)
+    if iso_val and iso_val > 0:
+        meta["ISOSPEED"] = int(round(iso_val))
+
+
+def _extract_raw_metadata(raw_bytes: bytes, raw_obj: Any, ext: str) -> dict[str, Any]:
+    """Extract sensor parameters (Bayer pattern, bit depth, WB) and EXIF tags from camera RAW."""
+    meta: dict[str, Any] = {
+        "FORMAT": f"RAW ({ext})",
+        "IS_LINEAR": True,
+    }
+    if HAS_RAWPY and rawpy is not None:
+        try:
+            ver = getattr(rawpy, "libraw_version", None)
+            if ver is not None:
+                meta["RAW_LIB"] = ".".join(str(v) for v in ver) if isinstance(ver, (tuple, list)) else str(ver)
+        except Exception:
+            pass
+
+    # Sensor layout & levels from LibRaw
+    try:
+        cdesc = raw_obj.color_desc
+        desc_str = cdesc.decode("ascii", errors="ignore") if isinstance(cdesc, (bytes, bytearray)) else str(cdesc or "")
+        pat = getattr(raw_obj, "raw_pattern", None)
+        if pat is not None and desc_str:
+            if pat.shape == (2, 2):
+                meta["BAYERPAT"] = "".join(
+                    desc_str[int(idx)] if 0 <= int(idx) < len(desc_str) else "?"
+                    for idx in pat.flatten()
+                )
+            elif pat.shape == (6, 6):
+                meta["BAYERPAT"] = "X-TRANS"
+    except Exception:
+        pass
+
+    try:
+        bl = getattr(raw_obj, "black_level_per_channel", None)
+        if bl is not None and len(bl) > 0:
+            meta["BLKLEVEL"] = int(round(float(np.median(bl))))
+    except Exception:
+        pass
+
+    try:
+        wl = int(getattr(raw_obj, "white_level", 0) or 0)
+        if wl > 0:
+            meta["WHTLEVEL"] = wl
+            meta["BITDEPTH"] = int(np.ceil(np.log2(max(wl, 2))))
+    except Exception:
+        pass
+
+    try:
+        wb = getattr(raw_obj, "camera_whitebalance", None)
+        if wb is not None and len(wb) >= 3 and float(wb[1]) > 0:
+            g = float(wb[1])
+            meta["CAMWB"] = f"{float(wb[0]) / g:.3f},{1.0:.3f},{float(wb[2]) / g:.3f}"
+    except Exception:
+        pass
+
+    # Primary EXIF: TIFF/IFD structure (ARW, CR2, NEF, DNG, ORF, RW2, PEF, 3FR, IIQ, etc.)
+    extracted = False
+    try:
+        with tifffile.TiffFile(io.BytesIO(raw_bytes)) as tf:
+            p0 = tf.pages[0]
+            flat_tags: dict[str, Any] = {}
+            for tag in p0.tags.values():
+                if tag.name in ("Make", "Model", "DateTime", "Software"):
+                    flat_tags[tag.name] = tag.value
+                elif tag.name == "ExifTag" and isinstance(tag.value, dict):
+                    flat_tags.update(tag.value)
+            if flat_tags:
+                _apply_exif_fields(meta, flat_tags)
+                extracted = "MAKE" in meta or "MODEL" in meta or "EXPTIME" in meta
+    except Exception:
+        pass
+
+    # Fallback EXIF: embedded JPEG thumbnail EXIF (e.g. ISOBMFF .CR3, .RAF)
+    if not extracted:
+        try:
+            thumb = raw_obj.extract_thumb()
+            if HAS_RAWPY and rawpy is not None and thumb.format == rawpy.ThumbFormat.JPEG:
+                from PIL.ExifTags import IFD, TAGS
+
+                with Image.open(io.BytesIO(thumb.data)) as tim:
+                    exif = tim.getexif()
+                    if exif:
+                        flat_tags = {}
+                        for k, v in exif.items():
+                            flat_tags[TAGS.get(k, str(k))] = v
+                        try:
+                            exif_ifd = exif.get_ifd(IFD.Exif)
+                            for k, v in exif_ifd.items():
+                                flat_tags[TAGS.get(k, str(k))] = v
+                        except Exception:
+                            pass
+                        _apply_exif_fields(meta, flat_tags)
+        except Exception:
+            pass
+
+    return meta
+
+
+def load_image_bytes(
+    filename: str,
+    raw_bytes: bytes,
+    raw_cfa: bool = False,
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Decode FITS, XISF, TIFF, PNG/JPG, or RAW bytes into (float32 array, header dict)."""
     ext = os.path.splitext(filename)[1].lower()
     if ext in FITS_EXTS:
@@ -173,13 +357,20 @@ def load_image_bytes(filename: str, raw_bytes: bytes) -> tuple[np.ndarray, dict[
         if not HAS_RAWPY:
             raise ValueError("rawpy 未安装，无法直接解码相机 RAW，请先安装 rawpy 或转为 FITS/TIFF")
         with rawpy.imread(io.BytesIO(raw_bytes)) as raw:
+            meta = _extract_raw_metadata(raw_bytes, raw, ext)
+            if raw_cfa and getattr(raw, "raw_type", None) == rawpy.RawType.Flat:
+                wl = max(float(getattr(raw, "white_level", 0) or 65535.0), 1.0)
+                cfa = np.clip(raw.raw_image_visible.astype(np.float32) / wl, 0.0, 1.0)
+                meta["RAW_MODE"] = "CFA"
+                return np.ascontiguousarray(cfa), meta
             rgb = raw.postprocess(
                 output_bps=16,
                 no_auto_bright=True,
                 gamma=(1, 1),
                 use_camera_wb=False,
             )
-        return _normalize_array_to_float32(rgb), {"FORMAT": f"RAW ({ext})"}
+            meta["RAW_MODE"] = "LINEAR_RGB"
+        return _normalize_array_to_float32(rgb), meta
 
     # Fallback: Pillow (PNG, JPEG, BMP, WebP)
     with Image.open(io.BytesIO(raw_bytes)) as img:

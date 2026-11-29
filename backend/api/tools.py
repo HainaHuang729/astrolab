@@ -53,7 +53,7 @@ from backend.engine.diagnostics import (
     render_timelapse_gif,
     smart_advisor_diagnose,
 )
-from backend.engine.io_handler import load_image_bytes
+from backend.engine.io_handler import SUPPORTED_IMAGE_EXTS, load_image_bytes
 from backend.engine.macos_native import build_macos_app, pick_local_path_macos
 from backend.engine.mgc import (
     SURVEY_PRESETS,
@@ -678,10 +678,9 @@ def inspect_blink_local(req: LocalBlinkRequest) -> dict[str, Any]:
     d = Path(req.directory).expanduser().resolve()
     if not d.is_dir():
         raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
-    exts = {".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng"}
     frames_out: list[dict[str, Any]] = []
     for f in sorted(d.iterdir()):
-        if not (f.is_file() and f.suffix.lower() in exts):
+        if not (f.is_file() and f.suffix.lower() in SUPPORTED_IMAGE_EXTS):
             continue
         arr, _ = load_image_bytes(f.name, f.read_bytes())
         q = measure_subframe_quality(arr)
@@ -815,9 +814,8 @@ def export_blink_timelapse_api(req: BlinkTimelapseRequest) -> Response:
         d = Path(req.directory).expanduser().resolve()
         if not d.is_dir():
             raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
-        exts = {".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng"}
         for f in sorted(d.iterdir()):
-            if f.is_file() and f.suffix.lower() in exts:
+            if f.is_file() and f.suffix.lower() in SUPPORTED_IMAGE_EXTS:
                 arr, _ = load_image_bytes(f.name, f.read_bytes())
                 frames_arr.append(arr)
     elif req.doc_ids:

@@ -21,7 +21,7 @@ from backend.engine.bxt_lite import bxt_lite_deconvolution
 from backend.engine.catalog_db import get_catalog_db_stats, import_custom_csv, query_stars_cone
 from backend.engine.color import blend_images, continuum_subtract_blend, spfc_calibrate
 from backend.engine.diagnostics import aberration_inspector, render_tilt_heatmap_png, smart_advisor_diagnose
-from backend.engine.io_handler import export_image_bytes, load_image_bytes
+from backend.engine.io_handler import SUPPORTED_IMAGE_EXTS, export_image_bytes, load_image_bytes
 from backend.engine.macos_native import build_macos_app
 from backend.engine.mgc import (
     SURVEY_PRESETS,
@@ -40,10 +40,7 @@ from backend.engine.preprocess import (
 from backend.engine.stf import compute_auto_stf
 from backend.registry import PROCESS_SPECS, get_process
 
-SUPPORTED_EXTS = {
-    ".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff",
-    ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng", ".orf", ".raf",
-}
+SUPPORTED_EXTS = SUPPORTED_IMAGE_EXTS
 
 
 def _expand_inputs(items: list[str]) -> list[Path]:

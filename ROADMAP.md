@@ -95,3 +95,18 @@
 - **全管线 Apple Silicon 硬件加速与科研级校准基准**：
   - 核心堆栈结合 Numba `@njit` 与 CoreML EP 硬件调度
   - 科学真值校准基准扩展至 **22 项**（新增 `AberrationInspector` 象限倾斜反演、`ONNX/CoreML` 分块零接缝推理精度等验证）
+
+---
+
+## v6.5 — 工业级实战打磨与零拷贝本地大画幅工作流（已完成）
+- **独立跨通道配准与测光梯度对齐**：
+  - **`StarAlignment`** 独立工具：将任意单通道或跨夜拍摄目标帧按星点三角不变量精配准至参考图像（支持 2D TPS 非刚性纠偏）
+  - **`NormalizedScaleGradient (NSG)`**：通过未过曝参考星孔径测光比率还原薄云透射衰减，并拟合平滑背景渐变曲面拉齐多帧基准
+- **真水滴收缩 Drizzle 与 1:1 局部预览快测框**：
+  - **Fruchterman-Hook `Drop-Shrink Drizzle`**（`drop_size=0.4–1.0` 亚像素盒子重叠积分超采样）
+  - **1:1 局部快测框（Preview ROI）**：画布框选局部星云/星点区，实时预览直接以 **1:1 原生分辨率**配合边缘上下文演算反馈
+- **专业暗房基础套件、广色域 ICC 与零拷贝本地直读**：
+  - **CIE `L*a*b*` / `HSV` 色彩空间通道拆分与重组**，补齐 `Invert`、`Rescale`、`Convolution`（可旋转广义高斯）、`Binarize` 四大高频工具
+  - **macOS ColorSync ICC 广色域管理**：PNG / JPEG / 16·32-bit TIFF 支持嵌入 **`Display P3`、`AdobeRGB 1998`、`sRGB`** 色彩配置
+  - **可写 `FITSHeader` 编辑器**、**R / G / B 分通道独立手动 STF 微调**、浏览器 `localStorage` **工艺图标库（Process Icons）**，以及**本地路径/文件夹零上传直读 WBPP 与 Blink**
+  - 科学真值校准基准扩展至 **26 项**

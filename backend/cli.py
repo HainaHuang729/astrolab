@@ -20,7 +20,13 @@ from backend.engine.diagnostics import aberration_inspector, render_tilt_heatmap
 from backend.engine.io_handler import export_image_bytes, load_image_bytes
 from backend.engine.mosaic import stitch_mosaic
 from backend.engine.pipeline import AUTO_PRESETS, execute_recipe
-from backend.engine.preprocess import measure_subframe_quality, run_wbpp_pipeline
+from backend.engine.preprocess import (
+    drizzle_integrate_drop_shrink,
+    measure_subframe_quality,
+    normalized_scale_gradient,
+    run_wbpp_pipeline,
+    star_align_standalone,
+)
 from backend.engine.stf import compute_auto_stf
 from backend.registry import PROCESS_SPECS, get_process
 
@@ -64,6 +70,7 @@ def _save_file(
     fmt: str | None = None,
     apply_stf: bool = False,
     linked_stf: bool = True,
+    icc_profile: str = "srgb",
 ) -> Path:
     target_fmt = fmt or out_path.suffix.lstrip(".").lower() or "fits"
     if target_fmt == "tif":
@@ -75,6 +82,7 @@ def _save_file(
         fmt=target_fmt,
         stf_enabled=apply_stf,
         stf_params=stf_params,
+        icc_profile=icc_profile,
     )
     if out_path.suffix == "":
         out_path = out_path.with_suffix(f".{ext}")
@@ -251,6 +259,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
             fmt=args.to,
             apply_stf=args.stf,
             linked_stf=not args.unlink,
+            icc_profile=getattr(args, "icc", "srgb"),
         )
         print(f"[CONVERT] {f.name} -> {saved}")
     return 0
@@ -457,6 +466,42 @@ def cmd_ai_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_align(args: argparse.Namespace) -> int:
+    tgt, _ = _load_file(Path(args.target))
+    ref, ref_hdr = _load_file(Path(args.ref))
+    aligned, info = star_align_standalone(tgt, ref, distortion_correction=args.tps)
+    saved = _save_file(aligned, ref_hdr, Path(args.output), fmt=args.format)
+    print(
+        f"StarAlignment 完成 (匹配={info['matched_stars']} 星 · dx={info['dx']:.2f}, dy={info['dy']:.2f}, "
+        f"θ={info['angle_deg']:.2f}°, TPS={info['tps_applied']}) -> {saved}"
+    )
+    return 0
+
+
+def cmd_nsg(args: argparse.Namespace) -> int:
+    tgt, tgt_hdr = _load_file(Path(args.target))
+    ref, _ = _load_file(Path(args.ref))
+    out, info = normalized_scale_gradient(tgt, ref, grid_n=args.grid)
+    saved = _save_file(out, tgt_hdr, Path(args.output), fmt=args.format)
+    print(f"NSG 测光对齐完成 (scales={info['scales']}, matched={info['matched_stars']}) -> {saved}")
+    return 0
+
+
+def cmd_drizzle(args: argparse.Namespace) -> int:
+    paths = _expand_inputs(args.files)
+    if len(paths) < 2:
+        print("错误: Drop-Shrink Drizzle 至少需要 2 帧图像。", file=sys.stderr)
+        return 1
+    frames = [_load_file(p)[0] for p in paths]
+    _, hdr0 = _load_file(paths[0])
+    out, info = drizzle_integrate_drop_shrink(frames, scale=args.scale, drop_size=args.drop)
+    saved = _save_file(out, hdr0, Path(args.output), fmt=args.format)
+    print(
+        f"Drop-Shrink Drizzle ({info['scale']}x, drop={info['drop_size']}, cov={info['coverage_pct']}%) -> {saved}"
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="astrolab",
@@ -521,6 +566,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_conv.add_argument("-o", "--output", required=True, help="输出目录")
     p_conv.add_argument("--stf", action="store_true", help="转换为 PNG/JPG 时应用 Auto-STF")
     p_conv.add_argument("--unlink", action="store_true", help="使用非联动通道 STF")
+    p_conv.add_argument("--icc", default="srgb", choices=["srgb", "display_p3", "adobergb", "none"], help="嵌入 ICC 色彩配置文件")
     p_conv.set_defaults(func=cmd_convert)
 
     p_srv = sub.add_parser("serve", help="启动 AstroLab 本地 Web 工作台")
@@ -539,7 +585,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_run.set_defaults(func=cmd_run_op)
 
-    p_bm = sub.add_parser("benchmark", help="运行 22 项科学真值验证基准")
+    p_bm = sub.add_parser("benchmark", help="运行 26 项科学真值验证基准")
     p_bm.add_argument("-o", "--out", help="输出 JSON 报告路径")
     p_bm.set_defaults(func=cmd_benchmark)
 
@@ -612,6 +658,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_ai.add_argument("-o", "--output", required=True)
     p_ai.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_ai.set_defaults(func=cmd_ai_run)
+
+    p_al = sub.add_parser("align", help="独立 StarAlignment 跨通道对齐配准")
+    p_al.add_argument("target")
+    p_al.add_argument("--ref", required=True, help="参考对齐基准图像")
+    p_al.add_argument("--tps", action="store_true", help="启用 2D TPS 非刚性纠偏")
+    p_al.add_argument("-o", "--output", required=True)
+    p_al.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_al.set_defaults(func=cmd_align)
+
+    p_nsg = sub.add_parser("nsg", help="NormalizedScaleGradient 恒星测光梯度对齐")
+    p_nsg.add_argument("target")
+    p_nsg.add_argument("--ref", required=True, help="测光对齐参考基准图像")
+    p_nsg.add_argument("--grid", type=int, default=3)
+    p_nsg.add_argument("-o", "--output", required=True)
+    p_nsg.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_nsg.set_defaults(func=cmd_nsg)
+
+    p_dr = sub.add_parser("drizzle", help="真水滴收缩 Drop-Shrink Sub-pixel Drizzle 超采样叠加")
+    p_dr.add_argument("files", nargs="+")
+    p_dr.add_argument("--scale", type=int, default=2, choices=[2, 3])
+    p_dr.add_argument("--drop", type=float, default=0.7)
+    p_dr.add_argument("-o", "--output", default="Drizzle_Master.fits")
+    p_dr.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_dr.set_defaults(func=cmd_drizzle)
 
     return parser
 

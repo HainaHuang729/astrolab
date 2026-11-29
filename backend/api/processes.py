@@ -14,6 +14,7 @@ from backend.engine.color import (
     background_neutralization,
     color_calibration,
     combine_channels,
+    combine_color_space,
     extract_channels,
     narrowband_normalization,
     scnr,
@@ -164,6 +165,7 @@ class ChannelCombineRequest(BaseModel):
     b_doc_id: str
     l_doc_id: str | None = None
     l_weight: float = Field(default=0.7, ge=0.0, le=1.0)
+    space: str = "RGB"
     name: str = "LRGB_Combined"
 
 
@@ -477,13 +479,16 @@ def run_channel_combine(req: ChannelCombineRequest) -> dict[str, Any]:
     b_doc = _doc(req.b_doc_id)
     l_doc = _doc(req.l_doc_id) if req.l_doc_id else None
     try:
-        rgb = combine_channels(
-            r_doc.data,
-            g_doc.data,
-            b_doc.data,
-            l_doc.data if l_doc else None,
-            req.l_weight,
-        )
+        if req.space.upper() in ("LAB", "HSV"):
+            rgb = combine_color_space(r_doc.data, g_doc.data, b_doc.data, space=req.space)
+        else:
+            rgb = combine_channels(
+                r_doc.data,
+                g_doc.data,
+                b_doc.data,
+                l_doc.data if l_doc else None,
+                req.l_weight,
+            )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     new_doc = workspace.create_document(req.name, rgb, stf_enabled=r_doc.stf_enabled)
@@ -777,6 +782,7 @@ class LivePreviewRequest(BaseModel):
     op: str
     params: dict[str, Any] = Field(default_factory=dict)
     max_dim: int = Field(default=960, ge=128, le=2048)
+    preview_roi: dict[str, int] | None = None
 
 
 @router.get("/catalog")
@@ -804,7 +810,7 @@ def run_generic_process(req: GenericProcessRequest) -> dict[str, Any]:
 
 @router.post("/preview")
 def preview_generic_process(req: LivePreviewRequest) -> Response:
-    """Non-destructive real-time preview of any registered process without mutating history."""
+    """Non-destructive real-time preview (full downsampled or 1:1 native pixel ROI)."""
     import cv2
 
     doc = _doc(req.doc_id)
@@ -812,7 +818,27 @@ def preview_generic_process(req: LivePreviewRequest) -> Response:
     h, w = arr.shape[:2]
     mask = workspace.resolve_mask(doc)
 
-    if max(h, w) > req.max_dim:
+    pad_top = pad_left = 0
+    roi_w = roi_h = 0
+    using_roi = False
+    if req.preview_roi and all(k in req.preview_roi for k in ("x", "y", "w", "h")):
+        rx = max(0, min(w - 16, int(req.preview_roi["x"])))
+        ry = max(0, min(h - 16, int(req.preview_roi["y"])))
+        rw = max(16, min(w - rx, int(req.preview_roi["w"])))
+        rh = max(16, min(h - ry, int(req.preview_roi["h"])))
+        margin = 16
+        x0 = max(0, rx - margin)
+        y0 = max(0, ry - margin)
+        x1 = min(w, rx + rw + margin)
+        y1 = min(h, ry + rh + margin)
+        arr = arr[y0:y1, x0:x1]
+        if mask is not None:
+            mask = mask[y0:y1, x0:x1]
+        pad_left = rx - x0
+        pad_top = ry - y0
+        roi_w, roi_h = rw, rh
+        using_roi = True
+    elif max(h, w) > req.max_dim:
         sc = req.max_dim / float(max(h, w))
         nw, nh = max(16, int(round(w * sc))), max(16, int(round(h * sc)))
         arr = cv2.resize(arr, (nw, nh), interpolation=cv2.INTER_AREA)
@@ -830,15 +856,21 @@ def preview_generic_process(req: LivePreviewRequest) -> Response:
         if out.shape == arr.shape:
             out = arr * (1.0 - m) + out * m
 
+    if using_roi and out.shape[:2] == arr.shape[:2]:
+        out = out[pad_top : pad_top + roi_h, pad_left : pad_left + roi_w]
+        if mask is not None:
+            mask = mask[pad_top : pad_top + roi_h, pad_left : pad_left + roi_w]
+
     use_stf = False if spec.disables_stf else doc.stf_enabled
-    stf_params = compute_auto_stf(out, linked=doc.stf_linked) if use_stf else None
+    # Reuse doc.stf_params on 1:1 ROI so preview brightness/contrast matches surrounding canvas!
+    stf_params = (doc.stf_params if using_roi else compute_auto_stf(out, linked=doc.stf_linked)) if use_stf else None
     png = render_preview_png(
         out,
         stf_enabled=use_stf,
         stf_params=stf_params,
-        mask_data=mask if out.shape[:2] == arr.shape[:2] else None,
-        show_mask_overlay=doc.mask_show_overlay if out.shape[:2] == arr.shape[:2] else False,
-        max_dim=req.max_dim,
+        mask_data=mask if out.shape[:2] == (roi_h, roi_w) or not using_roi else None,
+        show_mask_overlay=doc.mask_show_overlay if (not using_roi or out.shape[:2] == (roi_h, roi_w)) else False,
+        max_dim=max(roi_w, roi_h, req.max_dim),
     )
     return Response(content=png, media_type="image/png")
 

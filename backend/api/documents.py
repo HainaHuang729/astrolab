@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.engine.io_handler import (
     export_image_bytes,
@@ -316,6 +317,7 @@ def export_document(
     doc_id: str,
     fmt: str = Query(default="fits"),
     apply_stf: bool = Query(default=False),
+    icc_profile: str = Query(default="srgb"),
 ) -> Response:
     doc = _get_doc_or_404(doc_id)
     try:
@@ -325,6 +327,7 @@ def export_document(
             fmt=fmt,
             stf_enabled=apply_stf and doc.stf_enabled,
             stf_params=doc.stf_params,
+            icc_profile=icc_profile,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"导出失败: {exc}") from exc
@@ -332,6 +335,66 @@ def export_document(
     base = doc.name.rsplit(".", 1)[0]
     headers = {"Content-Disposition": f'attachment; filename="{base}_astrolab.{ext}"'}
     return Response(content=raw, media_type=media_type, headers=headers)
+
+
+class HeaderEditRequest(BaseModel):
+    set_keys: dict[str, str] = Field(default_factory=dict)
+    delete_keys: list[str] = Field(default_factory=list)
+
+
+@router.get("/{doc_id}/header")
+def get_document_header(doc_id: str) -> dict[str, Any]:
+    doc = _get_doc_or_404(doc_id)
+    return {"doc_id": doc.id, "header": dict(doc.header)}
+
+
+@router.post("/{doc_id}/header")
+def update_document_header(doc_id: str, req: HeaderEditRequest) -> dict[str, Any]:
+    doc = _get_doc_or_404(doc_id)
+    for k in req.delete_keys:
+        doc.header.pop(str(k).strip().upper(), None)
+    for k, v in req.set_keys.items():
+        key = str(k).strip().upper()[:8]
+        if key:
+            doc.header[key] = str(v)[:68]
+    return {"document": doc.summary(), "header": dict(doc.header)}
+
+
+class LocalPathRequest(BaseModel):
+    path: str
+
+
+@router.post("/open-local")
+def open_local_document(req: LocalPathRequest) -> dict[str, Any]:
+    """Open an image file directly from macOS local disk without browser upload copy."""
+    p = Path(req.path).expanduser().resolve()
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail=f"本地文件不存在: {p}")
+    try:
+        data, header = load_image_bytes(p.name, p.read_bytes())
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"本地图像解析失败: {exc}") from exc
+    doc = workspace.create_document(name=p.name, data=data, header=header, stf_enabled=True)
+    return {"document": doc.summary(), "local_path": str(p)}
+
+
+class ScanDirRequest(BaseModel):
+    directory: str
+
+
+@router.post("/scan-local-dir")
+def scan_local_directory(req: ScanDirRequest) -> dict[str, Any]:
+    """List supported astrophotography files inside a local macOS directory."""
+    d = Path(req.directory).expanduser().resolve()
+    if not d.is_dir():
+        raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
+    exts = {".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng"}
+    files = [
+        {"name": f.name, "path": str(f), "size_mb": round(f.stat().st_size / (1024 * 1024), 2)}
+        for f in sorted(d.iterdir())
+        if f.is_file() and f.suffix.lower() in exts
+    ]
+    return {"directory": str(d), "count": len(files), "files": files}
 
 
 @router.get("/{doc_id}/export-annotated")

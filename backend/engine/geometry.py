@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import cv2
 import numpy as np
 
@@ -73,3 +75,54 @@ def geometry_transform(
                 work = trimmed.reshape(bh, b, bw, b, trimmed.shape[2]).mean(axis=(1, 3))
 
     return np.clip(np.ascontiguousarray(work), 0.0, 1.0).astype(np.float32)
+
+
+def invert_image(data: np.ndarray) -> np.ndarray:
+    """Invert 32-bit float image (1.0 - x), helpful for inspecting faint IFN & dust lanes."""
+    return (1.0 - np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)).astype(np.float32)
+
+
+def rescale_image(
+    data: np.ndarray,
+    low_pct: float = 0.0,
+    high_pct: float = 100.0,
+) -> np.ndarray:
+    """Rescale image intensities from [low_pct, high_pct] linearly into [0.0, 1.0]."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    lp = float(np.clip(low_pct, 0.0, 49.0))
+    hp = float(np.clip(high_pct, lp + 1.0, 100.0))
+    lo = float(np.min(work)) if lp <= 0.0 else float(np.percentile(work, lp))
+    hi = float(np.max(work)) if hp >= 100.0 else float(np.percentile(work, hp))
+    span = max(hi - lo, 1e-6)
+    return np.clip((work - lo) / span, 0.0, 1.0).astype(np.float32)
+
+
+def convolution_blur(
+    data: np.ndarray,
+    sigma_x: float = 2.0,
+    sigma_y: float = 2.0,
+    angle_deg: float = 0.0,
+    shape: float = 2.0,
+) -> np.ndarray:
+    """PixInsight Convolution: apply rotated generalized Gaussian kernel (ideal for mask smoothing)."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    sx = max(0.3, min(25.0, float(sigma_x)))
+    sy = max(0.3, min(25.0, float(sigma_y)))
+    p = max(0.5, min(6.0, float(shape)))
+    r = max(2, min(40, int(math.ceil(3.0 * max(sx, sy)))))
+    yy, xx = np.mgrid[-r : r + 1, -r : r + 1].astype(np.float64)
+    th = math.radians(float(angle_deg))
+    ct, st = math.cos(th), math.sin(th)
+    xr = xx * ct + yy * st
+    yr = -xx * st + yy * ct
+    d2 = (xr / sx) ** 2 + (yr / sy) ** 2
+    kern = np.exp(-0.5 * np.power(d2, p * 0.5)).astype(np.float32)
+    kern /= max(float(np.sum(kern)), 1e-8)
+    out = cv2.filter2D(work, -1, kern, borderType=cv2.BORDER_REFLECT)
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+def binarize_image(data: np.ndarray, threshold: float = 0.5) -> np.ndarray:
+    """PixInsight Binarize: threshold float32 image into strict 0.0 / 1.0 mask."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    return (work >= float(np.clip(threshold, 0.0, 1.0))).astype(np.float32)

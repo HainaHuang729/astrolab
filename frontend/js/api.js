@@ -80,8 +80,8 @@ export const api = {
   previewUrl: (docId, version = "current", nonce = Date.now()) =>
     `/api/documents/${docId}/preview?version=${version}&t=${nonce}`,
 
-  exportUrl: (docId, fmt, applyStf) =>
-    `/api/documents/${docId}/export?fmt=${encodeURIComponent(fmt)}&apply_stf=${applyStf ? "true" : "false"}`,
+  exportUrl: (docId, fmt, applyStf, iccProfile = "srgb") =>
+    `/api/documents/${docId}/export?fmt=${encodeURIComponent(fmt)}&apply_stf=${applyStf ? "true" : "false"}&icc_profile=${encodeURIComponent(iccProfile)}`,
 
   runProcess: (endpoint, payload) =>
     requestJSON(`/api/processes/${endpoint}`, {
@@ -99,11 +99,13 @@ export const api = {
       body: JSON.stringify({ doc_id: docId, op, params }),
     }),
 
-  previewGenericProcess: async (docId, op, params, maxDim = 900) => {
+  previewGenericProcess: async (docId, op, params, maxDim = 900, previewRoi = null) => {
+    const body = { doc_id: docId, op, params, max_dim: maxDim };
+    if (previewRoi) body.preview_roi = previewRoi;
     const res = await fetch("/api/processes/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ doc_id: docId, op, params, max_dim: maxDim }),
+      body: JSON.stringify(body),
     });
     if (!res.ok) throw new Error(`实时预览失败 (${res.status})`);
     return res.blob();
@@ -216,6 +218,48 @@ export const api = {
 
   aiRun: (payload) =>
     requestJSON("/api/ai/run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  starAlign: (payload) =>
+    requestJSON("/api/align/star", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  nsgNormalize: (payload) =>
+    requestJSON("/api/align/nsg", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  updateHeader: (docId, payload) =>
+    requestJSON(`/api/documents/${docId}/header`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  openLocalFile: (path) =>
+    requestJSON("/api/documents/open-local", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    }),
+
+  scanLocalDir: (directory) =>
+    requestJSON("/api/documents/scan-local-dir", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ directory }),
+    }),
+
+  runLocalWbpp: (payload) =>
+    requestJSON("/api/stacking/wbpp-local", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),

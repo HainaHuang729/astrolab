@@ -38,6 +38,7 @@ const PROCESS_CATEGORIES = [
       { id: "ghs", name: "广义双曲拉伸 (GHS)", tag: "非线性" },
       { id: "exp_transform", name: "ExponentialTransform 暗晕", tag: "5.5新" },
       { id: "hdrmt", name: "HDR 多尺度压缩", tag: "防过曝" },
+      { id: "rescale", name: "Rescale 动态范围归一化", tag: "6.5新" },
       { id: "dark_structure_enhance", name: "暗尘埃结构增强", tag: "DSE" },
       { id: "lhe", name: "局部对比度增强", tag: "LHE" },
     ],
@@ -58,6 +59,7 @@ const PROCESS_CATEGORIES = [
       { id: "deconv", name: "Richardson-Lucy 反卷积", tag: "锐化" },
       { id: "unsharp_mask", name: "UnsharpMask 非锐化掩膜", tag: "USM" },
       { id: "star_reduce", name: "星点缩星", tag: "缩星" },
+      { id: "convolution", name: "Convolution 椭圆高斯卷积", tag: "6.5新" },
       { id: "morphological_transform", name: "形态学核变换", tag: "Morph" },
     ],
   },
@@ -67,17 +69,22 @@ const PROCESS_CATEGORIES = [
       { id: "astrometry", name: "WCS 天体测量与星图标注", tag: "4.0新" },
       { id: "debayer", name: "Bayer 拜耳解马赛克", tag: "CFA" },
       { id: "geometry", name: "几何裁剪 / 旋转 / Binning", tag: "Crop" },
+      { id: "invert", name: "Invert 图像反相", tag: "6.5新" },
+      { id: "binarize", name: "Binarize 二值化阈值", tag: "6.5新" },
       { id: "pixelmath", name: "PixelMath 公式编辑器", tag: "AST" },
       { id: "mask", name: "蒙版生成与绑定", tag: "Mask" },
       { id: "clone_stamp", name: "CloneStamp 32-bit 修补", tag: "4.0新" },
     ],
   },
   {
-    title: "高阶多帧与专项 (5.5)",
+    title: "高阶多帧与跨夜配准 (6.5)",
     items: [
+      { id: "star_align", name: "StarAlignment 跨通道对齐", tag: "6.5新" },
+      { id: "nsg", name: "NSG 测光梯度对齐", tag: "6.5新" },
       { id: "hdr_comp", name: "HDRComposition 多曝光融合", tag: "5.5新" },
       { id: "comet_align", name: "CometAlignment 彗星分离", tag: "5.5新" },
       { id: "dynamic_align", name: "DynamicAlignment 控制点配准", tag: "5.5新" },
+      { id: "local_open", name: "本地直读 / 工艺图标库", tag: "6.5新" },
     ],
   },
   {
@@ -181,9 +188,10 @@ function syncManualStfControls() {
   const resetBtn = document.getElementById("btn-stf-auto-reset");
   if (resetBtn) resetBtn.disabled = disabled;
   if (!doc || !doc.stf_params) return;
-  const sh = Number(doc.stf_params.shadows?.[0] ?? 0);
-  const mt = Number(doc.stf_params.midtones?.[0] ?? 0.5);
-  const hi = Number(doc.stf_params.highlights?.[0] ?? 1);
+  const chIdx = store.stfChannel === "ALL" ? 0 : Math.min(2, parseInt(store.stfChannel, 10) || 0);
+  const sh = Number(doc.stf_params.shadows?.[chIdx] ?? doc.stf_params.shadows?.[0] ?? 0);
+  const mt = Number(doc.stf_params.midtones?.[chIdx] ?? doc.stf_params.midtones?.[0] ?? 0.5);
+  const hi = Number(doc.stf_params.highlights?.[chIdx] ?? doc.stf_params.highlights?.[0] ?? 1);
   shEl.value = String(Math.max(0, Math.min(0.5, sh)));
   mtEl.value = String(Math.max(0.002, Math.min(0.998, mt)));
   hiEl.value = String(Math.max(0.5, Math.min(1.0, hi)));
@@ -253,6 +261,15 @@ function updateTopbarControls() {
   if (gameBanner) {
     gameBanner.classList.toggle("hidden", !(doc && store.activeProcessId === "mask" && store.gameMode));
   }
+  const prBtn = document.getElementById("btn-preview-roi");
+  if (prBtn) {
+    prBtn.classList.toggle("active", Boolean(doc && (store.previewRoiMode || store.previewRoi)));
+    prBtn.disabled = !doc;
+  }
+  const prBanner = document.getElementById("preview-roi-banner");
+  if (prBanner) {
+    prBanner.classList.toggle("hidden", !(doc && store.previewRoiMode));
+  }
 
   document.querySelectorAll(".wf-pill").forEach((pill) => {
     pill.classList.toggle("active", pill.dataset.wf === store.activeProcessId);
@@ -283,15 +300,34 @@ async function openQualityModal(docId) {
         <div class="quality-stat"><div class="q-label">Moffat β / 边角像场斜率</div><div class="q-val mono">β=${q.moffat_beta ?? "—"} · ${q.corner_tilt_pct ?? 0}%</div></div>
       </div>
       <div class="section-header" style="border:1px solid var(--border-hair);border-radius:4px 4px 0 0;">
-        <span>FITS / 元数据头</span>
+        <span>FITS / 元数据头编辑器 (6.5可写)</span>
         <span class="mono muted">${res.width}×${res.height} · ${res.channels === 1 ? "Mono" : "RGB"}</span>
       </div>
-      <div class="table-wrap" style="max-height:220px;border:1px solid var(--border-hair);border-top:none;">
+      <div class="table-wrap" style="max-height:175px;border:1px solid var(--border-hair);border-top:none;">
         <table class="diag-table">
-          <tbody>${hdrRows || '<tr><td colspan="2" class="muted">无额外 FITS 头信息</td></tr>'}</tbody>
+          <tbody id="fits-hdr-tbody">${hdrRows || '<tr><td colspan="2" class="muted">无额外 FITS 头信息</td></tr>'}</tbody>
         </table>
       </div>
+      <div style="display:flex;gap:6px;margin-top:8px;align-items:center;">
+        <input id="hdr-edit-key" type="text" placeholder="关键字 (如 FILTER)" style="width:120px;font-size:11.5px;" />
+        <input id="hdr-edit-val" type="text" placeholder="数值 (如 Ha)" style="flex:1;font-size:11.5px;" />
+        <button id="btn-hdr-save" class="btn btn-amber" style="padding:4px 10px;">写入 FITS 头</button>
+      </div>
     `;
+    document.getElementById("btn-hdr-save")?.addEventListener("click", async () => {
+      const k = document.getElementById("hdr-edit-key").value.trim().toUpperCase();
+      const v = document.getElementById("hdr-edit-val").value.trim();
+      if (!k) return showToast("请输入 FITS 关键字名称", "warn");
+      try {
+        const up = await api.updateHeader(docId, { set_keys: { [k]: v }, delete_keys: [] });
+        store.upsertDocument(up.document);
+        renderDocuments();
+        showToast(`已写入 FITS 头 ${k}=${v}`);
+        await openQualityModal(docId);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
   } catch (err) {
     bodyEl.innerHTML = `<div style="color:var(--accent-red)">读取失败: ${err.message}</div>`;
   }
@@ -1007,29 +1043,48 @@ function renderInspector() {
 
   if (pid === "channels") {
     body.innerHTML = `
-      ${tipBox("通道合成", "拆分 R/G/B/L 单色图，或将 SII/Ha/OIII/L 合成 LRGB 与窄带伪彩色图。")}
+      ${tipBox("通道合成", "支持 R/G/B/L、CIE L*a*b* 与 HSV 拆分，以及 RGB / CIE Lab / HSV / LRGB 重组。")}
       <div class="param-row">
         <label>通道拆分（将当前图拆分为独立单色通道文档）</label>
         <div class="action-bar">
-          <button id="btn-split-rgb" class="btn btn-cyan">拆分为 R / G / B</button>
-          <button id="btn-split-l" class="btn btn-subtle">提取亮度 L</button>
+          <button id="btn-split-rgb" class="btn btn-cyan">拆分 RGB</button>
+          <button id="btn-split-lab" class="btn btn-cyan">拆分 CIE Lab</button>
+          <button id="btn-split-hsv" class="btn btn-subtle">拆分 HSV</button>
+          <button id="btn-split-l" class="btn btn-subtle">亮度 L</button>
         </div>
       </div>
       <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
-      <div class="param-row"><label>LRGB / 窄带 (SHO・HOO) 通道合成</label></div>
-      <div class="param-row"><label>Red / SII / Ha</label><select id="comb-r">${docSelectOptions()}</select></div>
-      <div class="param-row"><label>Green / Ha / OIII</label><select id="comb-g">${docSelectOptions()}</select></div>
-      <div class="param-row"><label>Blue / OIII</label><select id="comb-b">${docSelectOptions()}</select></div>
-      <div class="param-row"><label>Luminance (L, 可选)</label><select id="comb-l">${docSelectOptions(true)}</select></div>
+      <div class="param-row">
+        <label>合成色彩空间</label>
+        <select id="comb-space">
+          <option value="RGB" selected>RGB / LRGB / 窄带 (SHO·HOO)</option>
+          <option value="LAB">CIE L*a*b* 重组 (CIE_L + a + b)</option>
+          <option value="HSV">HSV 重组 (H + S + V)</option>
+        </select>
+      </div>
+      <div class="param-row"><label>C1 (Red / CIE_L / H)</label><select id="comb-r">${docSelectOptions()}</select></div>
+      <div class="param-row"><label>C2 (Green / CIE_a / S)</label><select id="comb-g">${docSelectOptions()}</select></div>
+      <div class="param-row"><label>C3 (Blue / CIE_b / V)</label><select id="comb-b">${docSelectOptions()}</select></div>
+      <div class="param-row"><label>Luminance (L, 仅 RGB/LRGB)</label><select id="comb-l">${docSelectOptions(true)}</select></div>
       ${sliderField("comb-lw", "Luminance 融合权重", 0.1, 1.0, 0.05, 0.7, (v) => v.toFixed(2))}
-      <div class="param-row"><label>输出名称</label><input id="comb-name" type="text" value="SHO_LRGB_Combined" /></div>
+      <div class="param-row"><label>输出名称</label><input id="comb-name" type="text" value="Channels_Combined" /></div>
       <div class="action-bar">
         <button id="btn-run-combine" class="btn btn-amber">合成新图像</button>
       </div>`;
     bindSliderReadout("comb-lw", (v) => v.toFixed(2));
     document.getElementById("btn-split-rgb").addEventListener("click", (e) => {
       execProcess(e.target, "channel-extract", { doc_id: doc?.id, mode: "RGB" }, (res) => {
-        showToast(`已拆分为 ${res.created_documents.length} 个通道文档`);
+        showToast(`已拆分为 ${res.created_documents.length} 个 RGB 通道文档`);
+      });
+    });
+    document.getElementById("btn-split-lab").addEventListener("click", (e) => {
+      execProcess(e.target, "channel-extract", { doc_id: doc?.id, mode: "LAB" }, (res) => {
+        showToast(`已拆分为 ${res.created_documents.length} 个 CIE L*a*b* 通道文档`);
+      });
+    });
+    document.getElementById("btn-split-hsv").addEventListener("click", (e) => {
+      execProcess(e.target, "channel-extract", { doc_id: doc?.id, mode: "HSV" }, (res) => {
+        showToast(`已拆分为 ${res.created_documents.length} 个 HSV 通道文档`);
       });
     });
     document.getElementById("btn-split-l").addEventListener("click", (e) => {
@@ -1041,13 +1096,14 @@ function renderInspector() {
       const rId = document.getElementById("comb-r").value;
       const gId = document.getElementById("comb-g").value;
       const bId = document.getElementById("comb-b").value;
-      if (!rId || !gId || !bId) return showToast("请选择 R/G/B 三个通道文档", "warn");
+      if (!rId || !gId || !bId) return showToast("请选择 3 个源通道文档", "warn");
       execProcess(e.target, "channel-combine", {
         r_doc_id: rId,
         g_doc_id: gId,
         b_doc_id: bId,
         l_doc_id: document.getElementById("comb-l").value || null,
         l_weight: parseFloat(document.getElementById("comb-lw").value),
+        space: document.getElementById("comb-space").value,
         name: document.getElementById("comb-name").value,
       });
     });
@@ -1905,6 +1961,164 @@ function renderInspector() {
     return;
   }
 
+  if (pid === "star_align") {
+    body.innerHTML = `
+      ${tipBox("独立 StarAlignment 6.5", "将当前目标图像（如 Ha/OIII 通道或另一夜底图）按星点三角不变量精配准到参考基准图像，输出 *StarAligned.fits。")}
+      <div class="param-row">
+        <label>对齐目标参考图像 (Reference)</label>
+        <select id="sa-ref-doc">${docSelectOptions(false)}</select>
+      </div>
+      <div class="checkbox-row"><label><input id="sa-tps" type="checkbox" /> 启用 2D TPS 非刚性边角畸变纠偏</label></div>
+      <div class="action-bar">
+        <button id="btn-run-staralign" class="btn btn-amber">执行跨通道配准</button>
+      </div>`;
+    document.getElementById("btn-run-staralign").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先选择待对齐目标文档", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.starAlign({
+          target_doc_id: doc.id,
+          reference_doc_id: document.getElementById("sa-ref-doc").value,
+          distortion_correction: document.getElementById("sa-tps").checked,
+        });
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        const inf = res.align_info;
+        showToast(`StarAlignment 完成 · 匹配 ${inf.matched_stars} 星 (dx=${inf.dx.toFixed(2)}, dy=${inf.dy.toFixed(2)})`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "nsg") {
+    body.innerHTML = `
+      ${tipBox("NSG 测光梯度对齐 6.5", "NormalizedScaleGradient：匹配未过曝参考星的孔径通量比率修正薄云透射率衰减，并拟合平滑背景渐变面拉齐帧间基准。")}
+      <div class="param-row">
+        <label>测光与梯度参考图像 (Reference)</label>
+        <select id="nsg-ref-doc">${docSelectOptions(false)}</select>
+      </div>
+      ${sliderField("nsg-grid", "平滑梯度采样网格", 2, 6, 1, 3)}
+      <div class="action-bar">
+        <button id="btn-run-nsg" class="btn btn-amber">执行 NSG 测光对齐</button>
+      </div>`;
+    bindSliderReadout("nsg-grid");
+    document.getElementById("btn-run-nsg").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先选择待对齐文档", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.nsgNormalize({
+          target_doc_id: doc.id,
+          reference_doc_id: document.getElementById("nsg-ref-doc").value,
+          grid_n: parseInt(document.getElementById("nsg-grid").value, 10),
+        });
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`NSG 对齐完成 · 匹配星点 ${res.nsg_info.matched_stars} · Scales=[${res.nsg_info.scales.join(",")}]`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "local_open") {
+    const iconHtml = store.processIcons.length
+      ? store.processIcons
+          .map(
+            (ic, idx) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 6px;border:1px solid var(--border-hair);border-radius:4px;margin-top:4px;background:var(--bg-well);">
+            <span class="mono" style="font-size:11px;">${ic.name} (${ic.steps.length}步)</span>
+            <div style="display:flex;gap:4px;">
+              <button class="mini-btn ic-apply" data-ic="${idx}">应用到当前图</button>
+              <button class="mini-btn ic-del" data-ic="${idx}">×</button>
+            </div>
+          </div>`
+          )
+          .join("")
+      : `<div class="empty-hint">暂无已存工艺图标，可一键将当前文档操作链存为桌面快捷工艺图标</div>`;
+    body.innerHTML = `
+      ${tipBox("本地零上传直读 & 工艺图标 6.5", "直接读取 macOS 本地磁盘 FITS/XISF/RAW 路径（免浏览器拷贝），或将常用处理链路存为 Process Icon 跨会话一键复用。")}
+      <div class="param-row">
+        <label>本地图像绝对路径（FITS / XISF / TIFF / RAW）</label>
+        <input id="local-file-path" type="text" placeholder="/Users/.../M42_Master.fits" />
+      </div>
+      <div class="action-bar">
+        <button id="btn-open-local-file" class="btn btn-cyan">直接从本地磁盘打开</button>
+      </div>
+      <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
+      <div class="param-row">
+        <label>保存当前文档历史链为桌面工艺图标 (Process Icon)</label>
+        <div style="display:flex;gap:6px;">
+          <input id="pi-icon-name" type="text" placeholder="工艺名称（如：双窄带星云标准）" style="flex:1;" />
+          <button id="btn-save-icon" class="btn btn-amber">保存图标</button>
+        </div>
+      </div>
+      <div id="pi-icon-list">${iconHtml}</div>`;
+    document.getElementById("btn-open-local-file").addEventListener("click", async (e) => {
+      const p = document.getElementById("local-file-path").value.trim();
+      if (!p) return showToast("请输入本地文件路径", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.openLocalFile(p);
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`已从本地零上传打开: ${res.document.name}`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    document.getElementById("btn-save-icon").addEventListener("click", () => {
+      if (!doc || doc.history_index <= 0) return showToast("当前图像尚无已执行步骤可保存", "warn");
+      const name = document.getElementById("pi-icon-name").value.trim() || `${doc.name.split(".")[0]}_Icon`;
+      const steps = doc.history
+        .slice(1, doc.history_index + 1)
+        .filter((h) => h.op && h.enabled)
+        .map((h) => ({ op: h.op, label: h.label, params: h.params }));
+      if (!steps.length) return showToast("未检测到可复用的标准化步骤", "warn");
+      store.processIcons.push({ name, steps });
+      localStorage.setItem("astrolab_process_icons_v65", JSON.stringify(store.processIcons));
+      renderInspector();
+      showToast(`已保存工艺图标「${name}」`);
+    });
+    body.querySelectorAll(".ic-apply").forEach((b) => {
+      b.addEventListener("click", async () => {
+        if (!doc) return showToast("请先选择目标图像", "warn");
+        const ic = store.processIcons[parseInt(b.dataset.ic, 10)];
+        if (!ic) return;
+        b.disabled = true;
+        try {
+          const res = await api.runBatchApply([doc.id], ic.steps);
+          for (const d of res.documents || []) store.upsertDocument(d);
+          await refreshWorkspace(false);
+          showToast(`已应用工艺图标「${ic.name}」`);
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          b.disabled = false;
+        }
+      });
+    });
+    body.querySelectorAll(".ic-del").forEach((b) => {
+      b.addEventListener("click", () => {
+        store.processIcons.splice(parseInt(b.dataset.ic, 10), 1);
+        localStorage.setItem("astrolab_process_icons_v65", JSON.stringify(store.processIcons));
+        renderInspector();
+      });
+    });
+    return;
+  }
+
   if (pid === "aberration") {
     const hmSrc = doc ? api.tiltHeatmapUrl(doc.id, Date.now()) : "";
     body.innerHTML = `
@@ -2160,7 +2374,7 @@ function renderSchemaInspector(spec, titleEl, body, doc) {
     clearTimeout(livePreviewTimer);
     livePreviewTimer = setTimeout(async () => {
       try {
-        const blob = await api.previewGenericProcess(doc.id, spec.id, readParams());
+        const blob = await api.previewGenericProcess(doc.id, spec.id, readParams(), 900, store.previewRoi);
         await viewport.setLivePreviewBlob(blob);
       } catch (err) {
         showToast(err.message, "error");
@@ -2689,6 +2903,11 @@ function initTopbarAndShortcuts() {
     });
   });
 
+  document.getElementById("stf-channel-sel")?.addEventListener("change", (e) => {
+    store.stfChannel = e.target.value;
+    syncManualStfControls();
+  });
+
   let stfSliderTimer = null;
   const pushManualStf = () => {
     const doc = store.getActiveDoc();
@@ -2702,12 +2921,30 @@ function initTopbarAndShortcuts() {
     clearTimeout(stfSliderTimer);
     stfSliderTimer = setTimeout(async () => {
       try {
+        const curSh = [...(doc.stf_params?.shadows || [0, 0, 0])];
+        const curMt = [...(doc.stf_params?.midtones || [0.5, 0.5, 0.5])];
+        const curHi = [...(doc.stf_params?.highlights || [1, 1, 1])];
+        const isLinked = store.stfChannel === "ALL";
+        if (isLinked) {
+          for (let i = 0; i < 3; i++) {
+            curSh[i] = sh;
+            curMt[i] = mt;
+            curHi[i] = hi;
+          }
+        } else {
+          const ci = parseInt(store.stfChannel, 10) || 0;
+          curSh[ci] = sh;
+          curMt[ci] = mt;
+          curHi[ci] = hi;
+        }
         const res = await api.updateSTF(doc.id, {
           enabled: true,
+          linked: isLinked,
           auto: false,
-          stf_params: { shadows: [sh, sh, sh], midtones: [mt, mt, mt], highlights: [hi, hi, hi] },
+          stf_params: { shadows: curSh, midtones: curMt, highlights: curHi },
         });
         store.upsertDocument(res.document);
+        updateTopbarControls();
         await viewport.loadPreview(false);
       } catch (_) {}
     }, 90);
@@ -2723,6 +2960,21 @@ function initTopbarAndShortcuts() {
     syncManualStfControls();
     await viewport.loadPreview(false);
     showToast("已重置为 Auto-STF");
+  });
+
+  document.getElementById("btn-preview-roi")?.addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    if (store.previewRoi && !store.previewRoiMode) {
+      store.previewRoi = null;
+      store.previewRoiMode = false;
+      viewport.clearLivePreview();
+      showToast("已清除 1:1 局部快测框");
+    } else {
+      store.previewRoiMode = !store.previewRoiMode;
+    }
+    updateTopbarControls();
+    viewport.draw();
   });
 
   document.getElementById("btn-ruler-mode")?.addEventListener("click", () => {
@@ -2745,7 +2997,8 @@ function initTopbarAndShortcuts() {
     if (!doc) return;
     const fmt = document.getElementById("export-fmt").value;
     const applyStf = document.getElementById("export-apply-stf").checked;
-    window.location.href = api.exportUrl(doc.id, fmt, applyStf);
+    const icc = document.getElementById("export-icc")?.value || "srgb";
+    window.location.href = api.exportUrl(doc.id, fmt, applyStf, icc);
     expModal.classList.add("hidden");
   });
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import math
 from typing import Any
 
 import cv2
@@ -1003,3 +1004,221 @@ def run_wbpp_grouped_pipeline(
         results[filt] = (master, diag)
 
     return results
+
+
+def star_align_standalone(
+    target: np.ndarray,
+    reference: np.ndarray,
+    distortion_correction: bool = False,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Standalone PixInsight StarAlignment: register target frame onto reference frame."""
+    ref = np.clip(reference.astype(np.float32, copy=False), 0.0, 1.0)
+    tgt = np.clip(target.astype(np.float32, copy=False), 0.0, 1.0)
+    ref_stars = detect_stars(ref, threshold_sigma=4.5, max_stars=90)
+    tgt_stars = detect_stars(tgt, threshold_sigma=4.5, max_stars=90)
+    h, w = ref.shape[:2]
+    if distortion_correction:
+        aligned, info = align_frame_tps(tgt, ref_stars, tgt_stars, (h, w))
+    else:
+        aligned, info = align_frame(tgt, ref_stars, tgt_stars, (h, w))
+    return aligned, {
+        "dx": float(info.get("dx", 0.0)),
+        "dy": float(info.get("dy", 0.0)),
+        "angle_deg": float(info.get("angle_deg", 0.0)),
+        "matched_stars": int(info.get("inliers", info.get("matched_stars", 0))),
+        "tps_applied": bool(info.get("tps_applied", False)),
+        "tps_controls": int(info.get("tps_controls", 0)),
+        "rms_px": float(info.get("rms_px", 0.0)),
+    }
+
+
+def normalized_scale_gradient(
+    target: np.ndarray,
+    reference: np.ndarray,
+    grid_n: int = 3,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """NSG (NormalizedScaleGradient): match photometric stellar flux scale and smooth sky gradient."""
+    from scipy.spatial import cKDTree
+
+    ref = np.clip(reference.astype(np.float32, copy=False), 0.0, 1.0)
+    tgt = np.clip(target.astype(np.float32, copy=False), 0.0, 1.0)
+    if ref.shape != tgt.shape:
+        raise ValueError("NSG 要求目标图像与参考图像尺寸与通道数一致")
+
+    h, w = ref.shape[:2]
+    is_rgb = ref.ndim == 3
+    ref_stars = detect_stars(ref, threshold_sigma=5.0, max_stars=80)
+    tgt_stars = detect_stars(tgt, threshold_sigma=5.0, max_stars=80)
+
+    scales = np.ones(3 if is_rgb else 1, dtype=np.float64)
+    matched_count = 0
+
+    if len(ref_stars) >= 3 and len(tgt_stars) >= 3:
+        r_xy = np.array([[s["x"], s["y"]] for s in ref_stars], dtype=np.float64)
+        t_xy = np.array([[s["x"], s["y"]] for s in tgt_stars], dtype=np.float64)
+        dists, idxs = cKDTree(r_xy).query(t_xy, distance_upper_bound=4.0)
+
+        yy, xx = np.mgrid[0:15, 0:15]
+        dist2 = (xx - 7.0) ** 2 + (yy - 7.0) ** 2
+        ap = dist2 <= 3.6 ** 2
+        ann = (dist2 >= 4.8 ** 2) & (dist2 <= 7.2 ** 2)
+
+        ratios: list[list[float]] = [[] for _ in range(len(scales))]
+        for ti, (d, ri) in enumerate(zip(dists, idxs)):
+            if not np.isfinite(d) or ri >= len(ref_stars):
+                continue
+            cx = int(round(0.5 * (r_xy[ri, 0] + t_xy[ti, 0])))
+            cy = int(round(0.5 * (r_xy[ri, 1] + t_xy[ti, 1])))
+            if cx < 8 or cy < 8 or cx >= w - 8 or cy >= h - 8:
+                continue
+            pr = ref[cy - 7 : cy + 8, cx - 7 : cx + 8]
+            pt = tgt[cy - 7 : cy + 8, cx - 7 : cx + 8]
+            if float(np.max(pr)) >= 0.92 or float(np.max(pt)) >= 0.92:
+                continue
+            matched_count += 1
+            for c in range(len(scales)):
+                rc = pr[..., c] if is_rgb else pr
+                tc = pt[..., c] if is_rgb else pt
+                fr = float(np.sum(rc[ap] - float(np.median(rc[ann]))))
+                ft = float(np.sum(tc[ap] - float(np.median(tc[ann]))))
+                if fr > 0.02 and ft > 0.02:
+                    ratios[c].append(fr / ft)
+
+        for c in range(len(scales)):
+            if ratios[c]:
+                scales[c] = float(np.clip(np.median(ratios[c]), 0.25, 4.0))
+
+    if matched_count == 0:
+        for c in range(len(scales)):
+            rc = ref[..., c] if is_rgb else ref
+            tc = tgt[..., c] if is_rgb else tgt
+            p_r = float(np.percentile(rc, 90.0) - np.median(rc))
+            p_t = float(np.percentile(tc, 90.0) - np.median(tc))
+            if p_t > 1e-4 and p_r > 1e-4:
+                scales[c] = float(np.clip(p_r / p_t, 0.25, 4.0))
+
+    tgt_scaled = tgt.astype(np.float64) * (scales[np.newaxis, np.newaxis, :] if is_rgb else scales[0])
+
+    # Smooth spatial sky-difference surface on grid_n x grid_n background cells
+    gn = max(2, min(8, int(grid_n)))
+    lum_ref = (0.2126 * ref[..., 0] + 0.7152 * ref[..., 1] + 0.0722 * ref[..., 2]) if is_rgb else ref
+    r_med = float(np.median(lum_ref))
+    r_mad = max(1.4826 * float(np.median(np.abs(lum_ref - r_med))), 1e-4)
+    sky_mask = lum_ref <= (r_med + 2.5 * r_mad)
+
+    diff = tgt_scaled - ref.astype(np.float64)
+    grid_vals = np.zeros((gn, gn, len(scales)), dtype=np.float32)
+    for gy in range(gn):
+        y0, y1 = int(round(gy * h / gn)), int(round((gy + 1) * h / gn))
+        for gx in range(gn):
+            x0, x1 = int(round(gx * w / gn)), int(round((gx + 1) * w / gn))
+            cell_mask = sky_mask[y0:y1, x0:x1]
+            for c in range(len(scales)):
+                d_cell = diff[y0:y1, x0:x1, c] if is_rgb else diff[y0:y1, x0:x1]
+                px = d_cell[cell_mask] if np.sum(cell_mask) >= 16 else d_cell.ravel()
+                grid_vals[gy, gx, c] = float(np.median(px))
+
+    if is_rgb:
+        grad_surf = cv2.resize(grid_vals, (w, h), interpolation=cv2.INTER_CUBIC)
+    else:
+        grad_surf = cv2.resize(grid_vals[..., 0], (w, h), interpolation=cv2.INTER_CUBIC)
+    sig_g = max(8.0, min(w, h) / (gn * 2.0))
+    grad_surf = cv2.GaussianBlur(grad_surf, (0, 0), sigmaX=sig_g, sigmaY=sig_g)
+
+    out = np.clip(tgt_scaled - grad_surf.astype(np.float64), 0.0, 1.0).astype(np.float32)
+    return out, {
+        "scales": [round(float(s), 4) for s in scales],
+        "matched_stars": matched_count,
+        "gradient_rms": round(float(np.sqrt(np.mean(grad_surf * grad_surf))), 6),
+    }
+
+
+def drizzle_integrate_drop_shrink(
+    frames: list[np.ndarray],
+    shifts: list[tuple[float, float]] | None = None,
+    scale: int = 2,
+    drop_size: float = 0.7,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """True Fruchterman-Hook sub-pixel Drizzle integration with configurable drop shrink."""
+    if len(frames) < 2:
+        raise ValueError("Drop-Shrink Drizzle 至少需要 2 帧")
+
+    sc = max(2, min(3, int(scale)))
+    drop = float(np.clip(drop_size, 0.35, 1.0))
+    h, w = frames[0].shape[:2]
+    is_rgb = frames[0].ndim == 3
+    out_h, out_w = h * sc, w * sc
+
+    if shifts is None:
+        ref_stars = detect_stars(frames[0], threshold_sigma=4.5, max_stars=60)
+        est_shifts: list[tuple[float, float]] = [(0.0, 0.0)]
+        for arr in frames[1:]:
+            tgt_stars = detect_stars(arr, threshold_sigma=4.5, max_stars=60)
+            if len(ref_stars) >= 4 and len(tgt_stars) >= 4:
+                _, info = align_frame(arr, ref_stars, tgt_stars, (h, w))
+                est_shifts.append((float(info.get("dx", 0.0)), float(info.get("dy", 0.0))))
+            else:
+                est_shifts.append((0.0, 0.0))
+        shifts_list = est_shifts
+    else:
+        shifts_list = [(float(dx), float(dy)) for dx, dy in shifts]
+
+    out_acc = np.zeros((out_h, out_w, frames[0].shape[2]) if is_rgb else (out_h, out_w), dtype=np.float64)
+    w_acc = np.zeros((out_h, out_w), dtype=np.float64)
+
+    drop_w = drop * sc
+    half_d = 0.5 * drop_w
+
+    for arr, (dx, dy) in zip(frames, shifts_list):
+        f_arr = np.clip(arr.astype(np.float64, copy=False), 0.0, 1.0)
+        # Drop interval center for input pixel idx=0 is (0.5 + dx)*sc; shift relative to grid scale*x
+        cx0 = (0.5 + dx) * sc
+        cy0 = (0.5 + dy) * sc
+        ox_min_rel = int(math.floor(cx0 - half_d))
+        ox_max_rel = int(math.floor(cx0 + half_d))
+        oy_min_rel = int(math.floor(cy0 - half_d))
+        oy_max_rel = int(math.floor(cy0 + half_d))
+
+        for k_y in range(oy_min_rel, oy_max_rel + 1):
+            ov_y = min(float(k_y + 1), cy0 + half_d) - max(float(k_y), cy0 - half_d)
+            if ov_y <= 1e-6:
+                continue
+            iy_s = max(0, int(math.ceil(-k_y / sc)))
+            iy_e = min(h, int(math.floor((out_h - 1 - k_y) / sc)) + 1)
+            if iy_s >= iy_e:
+                continue
+            oys = np.arange(iy_s, iy_e) * sc + k_y
+
+            for k_x in range(ox_min_rel, ox_max_rel + 1):
+                ov_x = min(float(k_x + 1), cx0 + half_d) - max(float(k_x), cx0 - half_d)
+                if ov_x <= 1e-6:
+                    continue
+                area_w = ov_x * ov_y
+                ix_s = max(0, int(math.ceil(-k_x / sc)))
+                ix_e = min(w, int(math.floor((out_w - 1 - k_x) / sc)) + 1)
+                if ix_s >= ix_e:
+                    continue
+                oxs = np.arange(ix_s, ix_e) * sc + k_x
+
+                patch = f_arr[iy_s:iy_e, ix_s:ix_e]
+                w_acc[oys[:, None], oxs[None, :]] += area_w
+                if is_rgb:
+                    out_acc[oys[:, None], oxs[None, :], :] += patch * area_w
+                else:
+                    out_acc[oys[:, None], oxs[None, :]] += patch * area_w
+
+    cov_pct = float(np.mean(w_acc > 1e-6) * 100.0)
+    # Fallback fill any uncovered subpixel gaps using smooth bicubic reference of frame 0
+    if is_rgb:
+        fb = cv2.resize(frames[0].astype(np.float32), (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+        out = np.where(w_acc[..., None] > 1e-6, out_acc / np.maximum(w_acc[..., None], 1e-8), fb)
+    else:
+        fb = cv2.resize(frames[0].astype(np.float32), (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+        out = np.where(w_acc > 1e-6, out_acc / np.maximum(w_acc, 1e-8), fb)
+
+    return np.clip(out, 0.0, 1.0).astype(np.float32), {
+        "scale": sc,
+        "drop_size": drop,
+        "n_frames": len(frames),
+        "coverage_pct": round(cov_pct, 2),
+    }

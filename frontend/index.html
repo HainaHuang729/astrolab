@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AstroLab 6.0 — macOS 天文摄影后期工作台</title>
+  <title>AstroLab 6.5 — macOS 天文摄影后期工作台</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -25,7 +25,7 @@
         <button id="btn-open-stacking" class="btn btn-cyan" title="打开 WBPP 3.0 校准、配准与叠加工作台">WBPP 叠加</button>
         <button id="btn-open-mosaic" class="btn btn-subtle" title="多面板星野重叠配准与无缝马赛克拼接">马赛克</button>
         <button id="btn-open-blink" class="btn btn-subtle" title="多帧快速闪烁挑片与 FWHM/拉线质量检查">Blink 挑片</button>
-        <button id="btn-open-benchmark" class="btn btn-subtle" title="运行 22 项物理真值反演测试，验证所有核心算法精确性">算法校准</button>
+        <button id="btn-open-benchmark" class="btn btn-subtle" title="运行 26 项物理真值反演测试，验证所有核心算法精确性">算法校准</button>
       </div>
 
       <div class="topbar-group">
@@ -126,7 +126,7 @@
 
           <div id="viewport-empty" class="viewport-empty">
             <div class="empty-card">
-              <h2>精密暗房已就绪 (v6.0)</h2>
+              <h2>精密暗房已就绪 (v6.5)</h2>
               <p>拖入 FITS / XISF / 16-bit TIFF / 相机 RAW 文件，或生成一帧 32-bit 线性测试星云。可跟随上方「①→⑦」引导栏分步精修，或点击「一键智能后期」。</p>
               <div class="empty-actions">
                 <button id="btn-empty-demo" class="btn btn-amber">生成示例星云</button>
@@ -141,6 +141,7 @@
             <button id="btn-zoom-100" class="hud-btn" title="1:1 像素视图">1:1</button>
             <button id="btn-sync-view" class="hud-btn" title="切换多文档时保持相同缩放比例与平移视角对比">同步视图</button>
             <button id="btn-ruler-mode" class="hud-btn" title="拖拽画布测量像素距离与 WCS 天球角距 (′/″)">测距</button>
+            <button id="btn-preview-roi" class="hud-btn" title="拖拽框选 1:1 局部快测区（大画幅免降采样秒算预览）">1:1快测框</button>
             <span id="zoom-readout" class="hud-readout mono">100%</span>
           </div>
 
@@ -161,6 +162,9 @@
           </div>
           <div id="game-hint-banner" class="dbe-banner hidden">
             <span>GAME 椭圆蒙版模式：在画布上拖拽绘制保护或渐变椭圆选区</span>
+          </div>
+          <div id="preview-roi-banner" class="dbe-banner hidden">
+            <span>1:1 快测框模式：在画布拖拽选择局部星云/星点区域，实时预览将直接按 1:1 原像素演算</span>
           </div>
           <div id="blink-badge" class="blink-badge hidden">对比视图：上一步</div>
         </div>
@@ -204,7 +208,15 @@
           <div id="stf-manual-box" class="stf-manual-box">
             <div class="stf-manual-head">
               <span class="muted">手动 STF</span>
-              <button id="btn-stf-auto-reset" class="mini-btn" title="重置为 Auto-STF 参数">Auto</button>
+              <div style="display:flex;gap:4px;align-items:center;">
+                <select id="stf-channel-sel" style="font-size:10px;padding:1px 4px;background:var(--bg-well);color:var(--ink-primary);border:1px solid var(--border-hair);border-radius:3px;">
+                  <option value="ALL">RGB 联动</option>
+                  <option value="0">R 通道</option>
+                  <option value="1">G 通道</option>
+                  <option value="2">B 通道</option>
+                </select>
+                <button id="btn-stf-auto-reset" class="mini-btn" title="重置为 Auto-STF 参数">Auto</button>
+              </div>
             </div>
             <div class="stf-mini-row">
               <label for="stf-sl-shadows" title="黑场Shadows">黑点</label>
@@ -285,11 +297,14 @@
               </select>
             </div>
             <div class="param-row">
-              <label>Drizzle 过采样</label>
-              <select id="stack-drizzle">
-                <option value="1" selected>1x (标准分辨率)</option>
-                <option value="2">2x Fast Drizzle (细节超采样)</option>
-              </select>
+              <label>Drizzle 过采样与水滴大小</label>
+              <div style="display:flex;gap:4px;">
+                <select id="stack-drizzle">
+                  <option value="1" selected>1x (标准)</option>
+                  <option value="2">2x Drizzle</option>
+                </select>
+                <input id="stack-drop-size" type="number" step="0.1" min="0.4" max="1.0" value="0.7" title="Drop Shrink 水滴系数 (0.5–1.0)" style="width:70px;" />
+              </div>
             </div>
           </div>
 
@@ -342,6 +357,10 @@
           <div class="stacking-actions">
             <button id="btn-run-stacking" class="btn btn-amber">开始校准并叠加</button>
             <button id="btn-demo-stacking" class="btn btn-cyan">运行合成测试集 (含卫星拖尾剔除)</button>
+          </div>
+          <div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border-hair);display:flex;gap:6px;align-items:center;">
+            <input id="stack-local-lights-dir" type="text" placeholder="本地亮场目录 (零上传直读，如 ~/Astro/Lights)" style="flex:1;font-size:11px;" />
+            <button id="btn-run-local-wbpp" class="mini-btn" style="white-space:nowrap;">本地直读叠加</button>
           </div>
         </div>
 
@@ -451,7 +470,7 @@
       </div>
       <div class="modal-body">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <button id="btn-run-benchmark" class="btn btn-amber">运行 22 项科学验证基准</button>
+          <button id="btn-run-benchmark" class="btn btn-amber">运行 26 项科学验证基准</button>
           <span id="benchmark-summary" class="mono muted">点击左侧按钮开始验证</span>
         </div>
         <div class="table-wrap" style="border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">
@@ -547,6 +566,15 @@
             <option value="tiff32">TIFF (32-bit Float)</option>
             <option value="png">PNG (8-bit)</option>
             <option value="jpeg">JPEG (8-bit 95%)</option>
+          </select>
+        </div>
+        <div class="param-row">
+          <label>ICC 广色域色彩配置 (ColorManagement)</label>
+          <select id="export-icc">
+            <option value="srgb" selected>sRGB (标准网络/通用)</option>
+            <option value="display_p3">Display P3 (macOS Retina 广色域)</option>
+            <option value="adobergb">AdobeRGB 1998 (印刷级宽色域)</option>
+            <option value="none">不嵌入 ICC Profile</option>
           </select>
         </div>
         <div class="checkbox-row">

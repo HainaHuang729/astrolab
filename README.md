@@ -1,15 +1,16 @@
 # AstroLab — 32-bit Linear Astrophotography Studio for macOS
 
 > **全流程 32-bit 浮点线性天文摄影后期与科学校准工作台（Web Studio + Batch CLI）**  
-> 对齐 PixInsight 1.8 / 1.9.x 主力工具矩阵，内置 22 项已知物理真值反演定量校准基准，支持 Apple Silicon CoreML / ONNX Runtime 本地分块推理与 Numba `@njit` 并行加速。
+> 对齐 PixInsight 1.8 / 1.9.x 主力工具矩阵，内置 26 项已知物理真值反演定量校准基准，支持 Apple Silicon CoreML / ONNX Runtime 本地分块推理与 Numba `@njit` 并行加速。
 
 ---
 
-## 核心特性总览 (v1.0 → v6.0)
+## 核心特性总览 (v1.0 → v6.5)
 
-### 1. 科学 I/O 与大画幅磁盘缓存
-- 支持读写 **FITS (16/32-bit)、XISF 1.0 (含 zlib 压缩)、TIFF (16/32-bit)、相机 RAW (`rawpy`)、PNG/JPEG**。
-- **Disk-Backed `mmap` 历史缓存**：非活动历史快照自动零拷贝落盘至 `np.memmap`，关闭或覆盖时自动释放；完整非破坏式工程归档 **`.astrolab`** 支持绑定蒙版快照回放、历史步骤开关/参数重编辑与下游自动重算。
+### 1. 科学 I/O、广色域管理与大画幅磁盘缓存
+- 支持读写 **FITS (16/32-bit，含可写 `FITSHeader` 编辑器)、XISF 1.0 (含 zlib 压缩)、TIFF (16/32-bit)、相机 RAW (`rawpy`)、PNG/JPEG**。
+- **macOS ColorSync ICC 广色域**：导出 PNG / JPEG / TIFF 支持嵌入 **Display P3 / AdobeRGB 1998 / sRGB** ICC Profile。
+- **Disk-Backed `mmap` 历史缓存 + 零上传直读**：非活动历史快照自动零拷贝落盘至 `np.memmap`；支持直接输入 macOS 本地文件/文件夹路径原地做 WBPP 与 Blink，以及保存跨会话复用**桌面工艺图标（Process Icons）**。
 
 ### 2. WBPP 3.0 校准、配准与高精度叠加
 - **物理校准**：Bias / Master Dark（含 **Dark Optimization** 自动热缩放求解）/ Flat / FlatDark / Output Pedestal 防黑场截断 / 坏像素热噪修复 / `LinearDefectDetection` 坏列坏行定位修复。
@@ -43,11 +44,17 @@ cd astrolab
 ## CLI 批处理工具 (`./astrolab`)
 
 ```bash
-# 运行 22 项物理真值反演与科学校准验证基准
+# 运行 26 项物理真值反演与科学校准验证基准
 ./astrolab benchmark
 
-# 查看所有标准化处理操作与参数默认值
+# 查看所有 44 个标准化处理操作与参数默认值
 ./astrolab list-ops
+
+# 独立跨通道配准 / NSG 测光对齐 / 真水滴收缩 Drizzle / 嵌入 P3 ICC 导出
+./astrolab align Ha.fits --ref L.fits --tps -o Ha_aligned.fits
+./astrolab nsg night2.fits --ref night1.fits -o night2_nsg.fits
+./astrolab drizzle sub_*.fits --scale 2 --drop 0.65 -o drizzle2x.fits
+./astrolab convert master.fits --to png --stf --icc display_p3 -o ./out/
 
 # WBPP 批量校准与 ESD / TPS 畸变配准叠加
 ./astrolab stack --lights ./lights/*.fits --darks ./darks/*.fits --method esd --tps-distort -o master.fits

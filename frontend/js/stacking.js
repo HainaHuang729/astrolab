@@ -233,6 +233,35 @@ export function initStackingModal(onDocumentsUpdated) {
     }
   });
 
+  document.getElementById("btn-run-local-wbpp")?.addEventListener("click", async () => {
+    const dir = document.getElementById("stack-local-lights-dir")?.value?.trim();
+    if (!dir) return showToast("请输入本地亮场文件夹路径", "warn");
+    statusEl.textContent = "正在从本地磁盘直读校准并叠加...";
+    try {
+      const res = await api.runLocalWbpp({
+        lights_dir: dir,
+        integration_method: document.getElementById("stack-method").value,
+        sigma_low: parseFloat(document.getElementById("stack-sigma-low").value),
+        sigma_high: parseFloat(document.getElementById("stack-sigma-high").value),
+        drizzle_scale: parseInt(document.getElementById("stack-drizzle").value, 10),
+        drop_size: parseFloat(document.getElementById("stack-drop-size")?.value || "0.7"),
+        distortion_correction: document.getElementById("stack-tps-distort")?.checked || false,
+        dark_optimization: document.getElementById("stack-dark-opt").checked,
+        do_local_norm: document.getElementById("stack-local-norm").checked,
+        use_quality_weights: document.getElementById("stack-weights").checked,
+      });
+      renderDiagnostics(res.diagnostics);
+      store.upsertDocument(res.document);
+      store.activeDocId = res.document.id;
+      statusEl.textContent = `本地直读完成 (${res.diagnostics.length} 帧)`;
+      showToast(`零上传直读叠加完成：${res.document.name}`);
+      await onDocumentsUpdated(true);
+    } catch (err) {
+      statusEl.textContent = "本地直读失败";
+      showToast(err.message, "error");
+    }
+  });
+
   demoBtn?.addEventListener("click", async () => {
     const params = {
       method: document.getElementById("stack-method").value,

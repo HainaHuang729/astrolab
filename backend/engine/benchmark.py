@@ -665,6 +665,129 @@ def run_calibration_benchmark() -> dict[str, Any]:
         )
     )
 
+    # 23. Standalone StarAlignment & NSG Photometric Normalization
+    t0 = time.perf_counter()
+    from backend.engine.preprocess import (
+        drizzle_integrate_drop_shrink,
+        normalized_scale_gradient,
+        star_align_standalone,
+    )
+
+    sa_out, sa_info = star_align_standalone(shifted, neb_ref, distortion_correction=False)
+    sa_err = float(np.mean(np.abs(sa_out[16:-16, 16:-16] - neb_ref[16:-16, 16:-16])))
+    yy_n, xx_n = np.mgrid[0:240, 0:320].astype(np.float32)
+    cloud_grad = (0.04 * (xx_n / 320.0) + 0.03 * (yy_n / 240.0))[..., np.newaxis]
+    nsg_tgt = np.clip(neb_ref * 0.68 + cloud_grad, 0.0, 1.0).astype(np.float32)
+    nsg_out, nsg_info = normalized_scale_gradient(nsg_tgt, neb_ref, grid_n=3)
+    nsg_mae = float(np.mean(np.abs(nsg_out[12:-12, 12:-12] - neb_ref[12:-12, 12:-12])))
+    scale_expected = 1.0 / 0.68
+    checks.append(
+        _check_entry(
+            "star_alignment_standalone_and_nsg",
+            "独立 StarAlignment 与 NSG 恒星测光梯度对齐",
+            sa_info["matched_stars"] >= 6
+            and sa_err < 0.015
+            and abs(float(nsg_info["scales"][0]) - scale_expected) < 0.08
+            and nsg_mae < 0.015,
+            f"SA误差={sa_err:.5f}, NSG增益={nsg_info['scales'][0]:.3f} (真值{scale_expected:.3f}), 残差={nsg_mae:.4f}",
+            "SA误差 < 0.015, NSG透射定标偏差 < 0.08 且残差 < 0.015",
+            "检验跨通道星点独立对齐及 0.68× 薄云透射衰减 + 斜坡光害帧的孔径测光还原度",
+            t0,
+        )
+    )
+
+    # 24. True Drop-Shrink Sub-Pixel Drizzle Super-Resolution
+    t0 = time.perf_counter()
+    dh, dw = 64, 64
+    dy_g, dx_g = np.mgrid[0:dh, 0:dw].astype(np.float64)
+    dither_shifts = [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5), (-0.25, 0.25), (0.25, -0.25)]
+    d_frames = []
+    for sx_d, sy_d in dither_shifts:
+        cx_s = 32.0 - sx_d
+        cy_s = 32.0 - sy_d
+        star_f = (0.03 + 0.80 * np.exp(-((dx_g - cx_s) ** 2 + (dy_g - cy_s) ** 2) / (2.0 * 0.95 * 0.95))).astype(np.float32)
+        d_frames.append(star_f)
+    driz_img, driz_info = drizzle_integrate_drop_shrink(d_frames, shifts=dither_shifts, scale=2, drop_size=0.65)
+    bilin_up = cv2.resize(d_frames[0], (dw * 2, dh * 2), interpolation=cv2.INTER_LINEAR)
+
+    def _half_width_px(im2d: np.ndarray) -> float:
+        pk = float(np.max(im2d))
+        bg = float(np.median(im2d))
+        half = bg + 0.5 * (pk - bg)
+        return float(np.sqrt(float(np.sum(im2d >= half)) * 4.0 / np.pi))
+
+    fwhm_driz = _half_width_px(driz_img)
+    fwhm_bilin = _half_width_px(bilin_up)
+    checks.append(
+        _check_entry(
+            "true_drop_shrink_drizzle",
+            "水滴收缩 Sub-Pixel Drizzle 超采样",
+            driz_img.shape == (dh * 2, dw * 2)
+            and driz_info["coverage_pct"] > 95.0
+            and fwhm_driz <= fwhm_bilin + 0.05,
+            f"覆盖率={driz_info['coverage_pct']:.1f}%, FWHM {fwhm_bilin:.2f}→{fwhm_driz:.2f}px (2x网格)",
+            "覆盖率 > 95% 且水滴收缩峰锐度优于/不劣于线性插值",
+            "6 帧亚像素抖动对尖锐星点执行 drop=0.65 2× Drizzle 投影累加验证",
+            t0,
+        )
+    )
+
+    # 25. CIE Lab / HSV Roundtrip & Basic PixInsight Operators
+    t0 = time.perf_counter()
+    from backend.engine.color import combine_color_space, extract_channels
+    from backend.engine.geometry import binarize_image, convolution_blur, invert_image, rescale_image
+
+    lab_ch = extract_channels(neb_ref, mode="LAB")
+    lab_rec = combine_color_space(lab_ch["CIE_L"], lab_ch["CIE_a"], lab_ch["CIE_b"], space="LAB")
+    lab_err = float(np.mean(np.abs(lab_rec - neb_ref)))
+    hsv_ch = extract_channels(neb_ref, mode="HSV")
+    hsv_rec = combine_color_space(hsv_ch["HSV_H"], hsv_ch["HSV_S"], hsv_ch["HSV_V"], space="HSV")
+    hsv_err = float(np.mean(np.abs(hsv_rec - neb_ref)))
+    inv_err = float(np.max(np.abs(invert_image(invert_image(neb_ref)) - neb_ref)))
+    resc = rescale_image(np.clip(neb_ref * 0.5 + 0.1, 0.0, 1.0))
+    conv_out = convolution_blur(neb_ref, sigma_x=2.0, sigma_y=2.0)
+    bin_out = binarize_image(neb_ref, threshold=0.2)
+    checks.append(
+        _check_entry(
+            "cie_lab_roundtrip_and_basic_ops",
+            "CIE Lab/HSV 空间往返与基础算子群",
+            lab_err < 0.006
+            and hsv_err < 0.005
+            and inv_err < 1e-6
+            and abs(float(np.min(resc))) < 1e-4
+            and abs(float(np.max(resc)) - 1.0) < 1e-4
+            and float(np.std(conv_out)) < float(np.std(neb_ref))
+            and set(np.unique(bin_out).tolist()).issubset({0.0, 1.0}),
+            f"Lab误差={lab_err:.4f}, HSV误差={hsv_err:.4f}, Invert误差={inv_err:.1e}",
+            "Lab < 0.006, HSV < 0.005, Invert/Rescale/Convolution/Binarize 精确无误",
+            "验证 CIE L*a*b* 与 HSV 拆分重组以及 Invert/Rescale/Convolution/Binarize 基础功能",
+            t0,
+        )
+    )
+
+    # 26. ColorSync ICC Profile Export & FITS Header Keyword Roundtrip
+    t0 = time.perf_counter()
+    import io
+    from PIL import Image as PILImage
+    from backend.engine.io_handler import export_image_bytes, load_image_bytes
+
+    p3_png, _, _ = export_image_bytes(neb_ref[:64, :64], {"OBJECT": "M42", "FILTER": "Ha"}, fmt="png", icc_profile="display_p3")
+    pil_im = PILImage.open(io.BytesIO(p3_png))
+    icc_len = len(pil_im.info.get("icc_profile", b""))
+    fits_b, _, _ = export_image_bytes(neb_ref[:64, :64], {"OBJECT": "M42_P3", "FILTER": "OIII"}, fmt="fits")
+    _, fits_hdr = load_image_bytes("hdr_rt.fits", fits_b)
+    checks.append(
+        _check_entry(
+            "icc_profile_and_fits_header_edit",
+            "ColorSync ICC 广色域嵌入与 FITS 头读写",
+            icc_len > 200 and fits_hdr.get("FILTER") == "OIII" and fits_hdr.get("OBJECT") == "M42_P3",
+            f"Display P3 ICC={icc_len}B, FILTER={fits_hdr.get('FILTER')}",
+            "ICC > 200B 且 FITS 关键字回环严格一致",
+            "PNG 嵌入 Display P3 ICC 配置验证 + FITS 自定义关键字导出回读校验",
+            t0,
+        )
+    )
+
     passed = sum(1 for c in checks if c["passed"])
     total = len(checks)
     return {

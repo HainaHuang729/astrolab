@@ -27,12 +27,14 @@ export class ViewportController {
     this.isPanning = false;
     this.isDraggingSplit = false;
     this.isDrawingRoi = false;
+    this.isDrawingPreviewRoi = false;
     this.isDrawingRuler = false;
     this.isDrawingGame = false;
     this.isCloning = false;
     this.cloneAnchor = null;
     this.lastClonePos = null;
     this.roiDragStart = null;
+    this.previewRoiDragStart = null;
     this.gameDragStart = null;
     this.panStart = { x: 0, y: 0 };
     this.pointerMoved = false;
@@ -173,7 +175,8 @@ export class ViewportController {
     const dh = doc.height * this.scale;
     ctx.imageSmoothingEnabled = this.scale < 2.0;
 
-    const activeRightImg = this.livePreviewImg || this.currentImg;
+    const useRoiLive = Boolean(this.livePreviewImg && store.previewRoi);
+    const activeRightImg = useRoiLive ? this.currentImg : (this.livePreviewImg || this.currentImg);
     const activeLeftImg = this.livePreviewImg ? this.currentImg : this.prevImg;
 
     if (store.blinkActive && activeLeftImg) {
@@ -213,6 +216,34 @@ export class ViewportController {
       ctx.restore();
     } else {
       ctx.drawImage(activeRightImg, this.offsetX, this.offsetY, dw, dh);
+    }
+
+    if (useRoiLive && store.previewRoi) {
+      const rx = this.offsetX + store.previewRoi.x * this.scale;
+      const ry = this.offsetY + store.previewRoi.y * this.scale;
+      const rw = store.previewRoi.w * this.scale;
+      const rh = store.previewRoi.h * this.scale;
+      ctx.drawImage(this.livePreviewImg, rx, ry, rw, rh);
+    }
+
+    if (store.previewRoi) {
+      const pr = store.previewRoi;
+      const rx = this.offsetX + pr.x * this.scale;
+      const ry = this.offsetY + pr.y * this.scale;
+      const rw = pr.w * this.scale;
+      const rh = pr.h * this.scale;
+      ctx.save();
+      ctx.setLineDash([6, 3]);
+      ctx.strokeStyle = "#58b882";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(18, 24, 28, 0.85)";
+      ctx.fillRect(rx, ry - 16, 78, 15);
+      ctx.fillStyle = "#58b882";
+      ctx.font = "10px ui-monospace, Menlo, monospace";
+      ctx.fillText("1:1 Preview", rx + 4, ry - 5);
+      ctx.restore();
     }
 
     // DBE interactive sample boxes
@@ -582,6 +613,15 @@ export class ViewportController {
         this.draw();
         return;
       }
+      if (store.previewRoiMode && doc) {
+        this.isDrawingPreviewRoi = true;
+        const cx = Math.max(0, Math.min(doc.width - 1, Math.round(ix)));
+        const cy = Math.max(0, Math.min(doc.height - 1, Math.round(iy)));
+        this.previewRoiDragStart = { x: cx, y: cy };
+        store.previewRoi = { x: cx, y: cy, w: 32, h: 32 };
+        this.draw();
+        return;
+      }
       if (store.rulerMode && doc) {
         this.isDrawingRuler = true;
         const cx = Math.max(0, Math.min(doc.width - 1, ix));
@@ -686,6 +726,21 @@ export class ViewportController {
         this.draw();
         return;
       }
+      if (this.isDrawingPreviewRoi && this.previewRoiDragStart) {
+        const doc = store.getActiveDoc();
+        if (!doc) return;
+        const { ix, iy } = this.screenToImage(e.clientX, e.clientY);
+        const cx = Math.max(0, Math.min(doc.width, Math.round(ix)));
+        const cy = Math.max(0, Math.min(doc.height, Math.round(iy)));
+        store.previewRoi = {
+          x: Math.min(this.previewRoiDragStart.x, cx),
+          y: Math.min(this.previewRoiDragStart.y, cy),
+          w: Math.max(32, Math.abs(cx - this.previewRoiDragStart.x)),
+          h: Math.max(32, Math.abs(cy - this.previewRoiDragStart.y)),
+        };
+        this.draw();
+        return;
+      }
       if (this.isDrawingRuler && store.rulerLine) {
         const doc = store.getActiveDoc();
         if (!doc) return;
@@ -734,6 +789,13 @@ export class ViewportController {
       if (this.isDrawingRoi) {
         this.isDrawingRoi = false;
         store.roiMode = false;
+        if (this.onRoiChanged) this.onRoiChanged();
+        this.draw();
+        return;
+      }
+      if (this.isDrawingPreviewRoi) {
+        this.isDrawingPreviewRoi = false;
+        store.previewRoiMode = false;
         if (this.onRoiChanged) this.onRoiChanged();
         this.draw();
         return;

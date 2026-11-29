@@ -14,6 +14,16 @@ export const store = {
   dbeRadius: 12,
   roiMode: false,
   roi: null,
+  previewRoiMode: false,
+  previewRoi: null,
+  stfChannel: "ALL",
+  processIcons: (() => {
+    try {
+      return JSON.parse(localStorage.getItem("astrolab_process_icons_v65") || "[]");
+    } catch (_) {
+      return [];
+    }
+  })(),
   rulerMode: false,
   rulerLine: null,
   rulerResult: null,

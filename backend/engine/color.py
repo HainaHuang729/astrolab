@@ -99,17 +99,66 @@ def scnr(
 
 
 def extract_channels(data: np.ndarray, mode: str = "RGB") -> dict[str, np.ndarray]:
-    """Extract R/G/B or Luminance mono planes from an image."""
+    """Extract R/G/B, Luminance, CIE L*a*b*, or HSV normalized [0, 1] mono planes."""
     if data.ndim == 2:
         return {"L": data.copy()}
-    if mode.upper() == "L":
+    m = mode.upper()
+    if m == "L":
         lum = 0.2126 * data[..., 0] + 0.7152 * data[..., 1] + 0.0722 * data[..., 2]
         return {"L": np.clip(lum.astype(np.float32), 0.0, 1.0)}
+    if m == "LAB":
+        lab = cv2.cvtColor(np.clip(data.astype(np.float32, copy=False), 0.0, 1.0), cv2.COLOR_RGB2Lab)
+        return {
+            "CIE_L": np.clip(lab[..., 0] / 100.0, 0.0, 1.0).astype(np.float32),
+            "CIE_a": np.clip((lab[..., 1] + 128.0) / 255.0, 0.0, 1.0).astype(np.float32),
+            "CIE_b": np.clip((lab[..., 2] + 128.0) / 255.0, 0.0, 1.0).astype(np.float32),
+        }
+    if m == "HSV":
+        hsv = cv2.cvtColor(np.clip(data.astype(np.float32, copy=False), 0.0, 1.0), cv2.COLOR_RGB2HSV)
+        return {
+            "HSV_H": np.clip(hsv[..., 0] / 360.0, 0.0, 1.0).astype(np.float32),
+            "HSV_S": np.clip(hsv[..., 1], 0.0, 1.0).astype(np.float32),
+            "HSV_V": np.clip(hsv[..., 2], 0.0, 1.0).astype(np.float32),
+        }
     return {
         "R": data[..., 0].copy(),
         "G": data[..., 1].copy(),
         "B": data[..., 2].copy(),
     }
+
+
+def combine_color_space(
+    c1: np.ndarray,
+    c2: np.ndarray,
+    c3: np.ndarray,
+    space: str = "RGB",
+) -> np.ndarray:
+    """Recombine 3 mono planes back to float32 RGB from RGB, CIE Lab, or HSV normalized planes."""
+    p1, p2, p3 = _to_mono(c1), _to_mono(c2), _to_mono(c3)
+    if not (p1.shape == p2.shape == p3.shape):
+        raise ValueError(f"通道尺寸不一致: {p1.shape}, {p2.shape}, {p3.shape}")
+    sp = space.upper()
+    if sp == "LAB":
+        lab = np.stack(
+            [
+                np.clip(p1, 0.0, 1.0) * 100.0,
+                np.clip(p2, 0.0, 1.0) * 255.0 - 128.0,
+                np.clip(p3, 0.0, 1.0) * 255.0 - 128.0,
+            ],
+            axis=-1,
+        ).astype(np.float32)
+        return np.clip(cv2.cvtColor(lab, cv2.COLOR_Lab2RGB), 0.0, 1.0).astype(np.float32)
+    if sp == "HSV":
+        hsv = np.stack(
+            [
+                np.clip(p1, 0.0, 1.0) * 360.0,
+                np.clip(p2, 0.0, 1.0),
+                np.clip(p3, 0.0, 1.0),
+            ],
+            axis=-1,
+        ).astype(np.float32)
+        return np.clip(cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB), 0.0, 1.0).astype(np.float32)
+    return np.clip(np.stack([p1, p2, p3], axis=-1), 0.0, 1.0).astype(np.float32)
 
 
 def _to_mono(img: np.ndarray) -> np.ndarray:

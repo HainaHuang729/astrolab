@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import math
+from pathlib import Path
 from typing import Any
 
 from astropy.coordinates import SkyCoord
@@ -36,7 +37,11 @@ from backend.engine.diagnostics import (
 )
 from backend.engine.io_handler import load_image_bytes
 from backend.engine.mosaic import generate_synthetic_mosaic_panels, stitch_mosaic
-from backend.engine.preprocess import measure_subframe_quality
+from backend.engine.preprocess import (
+    measure_subframe_quality,
+    normalized_scale_gradient,
+    star_align_standalone,
+)
 from backend.engine.stf import compute_auto_stf, render_preview_png
 from backend.state import workspace
 
@@ -565,3 +570,92 @@ def run_ai_api(req: AIRunRequest) -> dict[str, Any]:
     if doc.stf_enabled:
         doc.refresh_auto_stf()
     return {"document": doc.summary(), "ai_info": info, "created_new": False}
+
+
+class StarAlignRequest(BaseModel):
+    target_doc_id: str
+    reference_doc_id: str
+    distortion_correction: bool = False
+
+
+@router.post("/align/star")
+def run_star_align_api(req: StarAlignRequest) -> dict[str, Any]:
+    try:
+        tgt = workspace.get_doc(req.target_doc_id)
+        ref = workspace.get_doc(req.reference_doc_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    aligned, info = star_align_standalone(
+        tgt.data, ref.data, distortion_correction=req.distortion_correction
+    )
+    base = tgt.name.rsplit(".", 1)[0]
+    nd = workspace.create_document(
+        f"{base}_StarAligned.fits",
+        aligned,
+        header=dict(ref.header),
+        stf_enabled=tgt.stf_enabled,
+        stf_linked=tgt.stf_linked,
+    )
+    return {"document": nd.summary(), "align_info": info}
+
+
+class NSGRequest(BaseModel):
+    target_doc_id: str
+    reference_doc_id: str
+    grid_n: int = 3
+
+
+@router.post("/align/nsg")
+def run_nsg_api(req: NSGRequest) -> dict[str, Any]:
+    try:
+        tgt = workspace.get_doc(req.target_doc_id)
+        ref = workspace.get_doc(req.reference_doc_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    try:
+        out, info = normalized_scale_gradient(tgt.data, ref.data, grid_n=req.grid_n)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    base = tgt.name.rsplit(".", 1)[0]
+    nd = workspace.create_document(
+        f"{base}_NSG.fits",
+        out,
+        header=dict(tgt.header),
+        stf_enabled=tgt.stf_enabled,
+        stf_linked=tgt.stf_linked,
+    )
+    return {"document": nd.summary(), "nsg_info": info}
+
+
+class LocalBlinkRequest(BaseModel):
+    directory: str
+
+
+@router.post("/blink/inspect-local")
+def inspect_blink_local(req: LocalBlinkRequest) -> dict[str, Any]:
+    """Inspect all frames inside a local macOS directory for Blink without browser uploads."""
+    d = Path(req.directory).expanduser().resolve()
+    if not d.is_dir():
+        raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
+    exts = {".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng"}
+    frames_out: list[dict[str, Any]] = []
+    for f in sorted(d.iterdir()):
+        if not (f.is_file() and f.suffix.lower() in exts):
+            continue
+        arr, _ = load_image_bytes(f.name, f.read_bytes())
+        q = measure_subframe_quality(arr)
+        stf = compute_auto_stf(arr, linked=True)
+        png = render_preview_png(arr, stf_enabled=True, stf_params=stf, max_dim=900)
+        b64 = base64.b64encode(png).decode("ascii")
+        frames_out.append(
+            {
+                "filename": f.name,
+                "path": str(f),
+                "width": int(arr.shape[1]),
+                "height": int(arr.shape[0]),
+                "quality": q,
+                "keep": True,
+                "preview_data_url": f"data:image/png;base64,{b64}",
+            }
+        )
+    return {"frames": frames_out, "count": len(frames_out)}

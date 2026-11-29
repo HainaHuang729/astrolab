@@ -38,7 +38,13 @@ from backend.engine.denoise_sharpen import (
     tgv_denoise,
     unsharp_mask,
 )
-from backend.engine.geometry import geometry_transform
+from backend.engine.geometry import (
+    binarize_image,
+    convolution_blur,
+    geometry_transform,
+    invert_image,
+    rescale_image,
+)
 from backend.engine.painting import apply_clone_stamp
 from backend.engine.pixelmath import evaluate_pixelmath
 from backend.engine.preprocess import cosmetic_correction, debayer
@@ -880,6 +886,56 @@ PROCESS_SPECS: list[ProcessSpec] = [
             ParamSpec("lightness_mask", "亮度遮罩高光保护", "bool", True),
         ],
         fn=lambda d, p: (exponential_transformation(d, **p), {}),
+    ),
+    ProcessSpec(
+        id="invert",
+        name="Invert 图像反相",
+        category="几何与通道",
+        stage="utility",
+        tag="6.5新",
+        tip="32-bit 浮点反相 (1 - x)，常用于负片检视暗弱 IFN 分子云或星系外流。",
+        params=[],
+        fn=lambda d, p: (invert_image(d), {}),
+    ),
+    ProcessSpec(
+        id="rescale",
+        name="Rescale 动态范围归一化",
+        category="拉伸与动态范围",
+        stage="utility",
+        tag="6.5新",
+        tip="将像素区间线性拉伸映射至 [0.0, 1.0]，消除余量浪费或低对比度蒙版。",
+        params=[
+            ParamSpec("low_pct", "低端百分位 (%)", "float", 0.0, 0.0, 25.0, 0.5),
+            ParamSpec("high_pct", "高端百分位 (%)", "float", 100.0, 75.0, 100.0, 0.5),
+        ],
+        fn=lambda d, p: (rescale_image(d, **p), {}),
+    ),
+    ProcessSpec(
+        id="convolution",
+        name="Convolution 椭圆高斯卷积",
+        category="降噪、星云分离与锐化",
+        stage="utility",
+        tag="6.5新",
+        tip="支持倾角与形状因子的广义二维高斯平滑核，常用于蒙版羽化与底噪模糊。",
+        params=[
+            ParamSpec("sigma_x", "水平标准差 σx", "float", 2.0, 0.3, 15.0, 0.2),
+            ParamSpec("sigma_y", "垂直标准差 σy", "float", 2.0, 0.3, 15.0, 0.2),
+            ParamSpec("angle_deg", "核旋转角 (°)", "float", 0.0, -90.0, 90.0, 5.0),
+            ParamSpec("shape", "形状指数", "float", 2.0, 0.5, 6.0, 0.2),
+        ],
+        fn=lambda d, p: (convolution_blur(d, **p), {}),
+    ),
+    ProcessSpec(
+        id="binarize",
+        name="Binarize 二值化阈值",
+        category="几何与通道",
+        stage="utility",
+        tag="6.5新",
+        tip="按设定线性阈值将图像或蒙版硬切分为 0.0 / 1.0。",
+        params=[
+            ParamSpec("threshold", "二值化阈值", "float", 0.5, 0.01, 0.99, 0.02),
+        ],
+        fn=lambda d, p: (binarize_image(d, **p), {}),
     ),
     ProcessSpec(
         id="clone_stamp",

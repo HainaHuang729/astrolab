@@ -7,13 +7,14 @@ import os
 import struct
 import xml.etree.ElementTree as ET
 import zlib
+from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
 import tifffile
 from astropy.io import fits
-from PIL import Image
+from PIL import Image, ImageCms
 
 try:
     import rawpy  # type: ignore
@@ -238,16 +239,38 @@ def _xml_esc(s: str) -> str:
     )
 
 
+def get_icc_profile_bytes(profile_name: str = "srgb") -> bytes | None:
+    """Resolve macOS ColorSync or PIL ICC profile bytes ('srgb', 'display_p3', 'adobergb', 'none')."""
+    name = (profile_name or "srgb").lower().strip()
+    if name in ("none", "off", ""):
+        return None
+    colorsync_map = {
+        "srgb": Path("/System/Library/ColorSync/Profiles/sRGB Profile.icc"),
+        "display_p3": Path("/System/Library/ColorSync/Profiles/Display P3.icc"),
+        "p3": Path("/System/Library/ColorSync/Profiles/Display P3.icc"),
+        "adobergb": Path("/System/Library/ColorSync/Profiles/AdobeRGB1998.icc"),
+    }
+    p = colorsync_map.get(name)
+    if p is not None and p.exists():
+        return p.read_bytes()
+    srgb_p = colorsync_map["srgb"]
+    if srgb_p.exists():
+        return srgb_p.read_bytes()
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+
 def export_image_bytes(
     data: np.ndarray,
     header: dict[str, Any],
     fmt: str,
     stf_enabled: bool = False,
     stf_params: dict[str, list[float]] | None = None,
+    icc_profile: str = "srgb",
 ) -> tuple[bytes, str, str]:
-    """Export image to requested format, returning (bytes, media_type, extension)."""
+    """Export image to requested format with optional ICC color profile, returning (bytes, media_type, ext)."""
     fmt_l = fmt.lower()
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    icc_bytes = get_icc_profile_bytes(icc_profile)
 
     if fmt_l == "fits":
         fits_data = work if work.ndim == 2 else np.transpose(work, (2, 0, 1))
@@ -265,15 +288,31 @@ def export_image_bytes(
     if fmt_l == "xisf":
         return _build_xisf_bytes(work, header), "application/octet-stream", "xisf"
 
+    extratags = (
+        [(34675, "B", len(icc_bytes), icc_bytes, False)]
+        if icc_bytes is not None and work.ndim == 3
+        else None
+    )
+
     if fmt_l == "tiff32":
         buf = io.BytesIO()
-        tifffile.imwrite(buf, work.astype(np.float32), photometric="minisblack" if work.ndim == 2 else "rgb")
+        tifffile.imwrite(
+            buf,
+            work.astype(np.float32),
+            photometric="minisblack" if work.ndim == 2 else "rgb",
+            extratags=extratags,
+        )
         return buf.getvalue(), "image/tiff", "tiff"
 
     if fmt_l == "tiff16":
         buf = io.BytesIO()
         u16 = np.clip(work * 65535.0 + 0.5, 0, 65535).astype(np.uint16)
-        tifffile.imwrite(buf, u16, photometric="minisblack" if work.ndim == 2 else "rgb")
+        tifffile.imwrite(
+            buf,
+            u16,
+            photometric="minisblack" if work.ndim == 2 else "rgb",
+            extratags=extratags,
+        )
         return buf.getvalue(), "image/tiff", "tiff"
 
     if stf_enabled and stf_params is not None:
@@ -284,11 +323,15 @@ def export_image_bytes(
     u8 = np.clip(work * 255.0 + 0.5, 0, 255).astype(np.uint8)
     mode = "L" if u8.ndim == 2 else "RGB"
     buf = io.BytesIO()
+    pil_kwargs: dict[str, Any] = {}
+    if icc_bytes is not None and u8.ndim == 3:
+        pil_kwargs["icc_profile"] = icc_bytes
+
     if fmt_l in ("jpg", "jpeg"):
-        Image.fromarray(u8, mode=mode).convert("RGB").save(buf, format="JPEG", quality=95)
+        Image.fromarray(u8, mode=mode).convert("RGB").save(buf, format="JPEG", quality=95, **pil_kwargs)
         return buf.getvalue(), "image/jpeg", "jpg"
 
-    Image.fromarray(u8, mode=mode).save(buf, format="PNG")
+    Image.fromarray(u8, mode=mode).save(buf, format="PNG", **pil_kwargs)
     return buf.getvalue(), "image/png", "png"
 
 

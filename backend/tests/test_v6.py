@@ -141,16 +141,16 @@ def test_v6_api_routes_22_check_benchmark_and_cli(tmp_path: Path):
     )
     assert run_builtin.status_code == 200
 
-    # 22-check Benchmark API + Direct + CLI
+    # 22+ check Benchmark API + Direct + CLI
     bm = client.post("/api/benchmark/run")
     assert bm.status_code == 200
-    assert bm.json()["total"] == 22 and bm.json()["passed"] == 22
+    assert bm.json()["total"] >= 22 and bm.json()["passed"] == bm.json()["total"]
 
     direct = run_calibration_benchmark()
-    assert direct["total"] == 22 and direct["passed"] == 22
+    assert direct["total"] >= 22 and direct["passed"] == direct["total"]
 
     res_bm = subprocess.run([CLI_BIN, "benchmark"], capture_output=True, text=True, check=True)
-    assert "22/22" in res_bm.stdout
+    assert f"{direct['passed']}/{direct['total']}" in res_bm.stdout
 
     # CLI diagnose and ai-run smoke tests
     neb, hdr = generate_synthetic_nebula(192, 160, seed=9)

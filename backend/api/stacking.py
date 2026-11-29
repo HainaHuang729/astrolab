@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from pydantic import BaseModel
 
 from backend.engine.io_handler import generate_synthetic_stack_dataset, load_image_bytes
-from backend.engine.preprocess import run_wbpp_grouped_pipeline, run_wbpp_pipeline
+from backend.engine.preprocess import (
+    drizzle_integrate_drop_shrink,
+    run_wbpp_grouped_pipeline,
+    run_wbpp_pipeline,
+)
 from backend.state import workspace
 
 router = APIRouter(prefix="/api/stacking", tags=["stacking"])
@@ -151,6 +157,87 @@ async def run_stacking(
         stf_linked=True,
     )
     return {"document": doc.summary(), "diagnostics": diagnostics}
+
+
+class LocalWBPPRequest(BaseModel):
+    lights_dir: str
+    darks_dir: str | None = None
+    flats_dir: str | None = None
+    biases_dir: str | None = None
+    integration_method: str = "winsorized_sigma"
+    sigma_low: float = 2.8
+    sigma_high: float = 2.8
+    drizzle_scale: int = 1
+    drop_size: float = 1.0
+    distortion_correction: bool = False
+    dark_optimization: bool = False
+    do_local_norm: bool = False
+    use_quality_weights: bool = True
+    output_name: str = "Local_Master_Light.fits"
+
+
+def _load_dir_entries(directory: str | None) -> list[tuple[str, Any, dict[str, Any]]]:
+    if not directory:
+        return []
+    d = Path(directory).expanduser().resolve()
+    if not d.is_dir():
+        raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
+    exts = {".fit", ".fits", ".fts", ".xisf", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".cr2", ".cr3", ".nef", ".arw", ".dng"}
+    entries = []
+    for f in sorted(d.iterdir()):
+        if f.is_file() and f.suffix.lower() in exts:
+            arr, hdr = load_image_bytes(f.name, f.read_bytes())
+            entries.append((f.name, arr, hdr))
+    return entries
+
+
+@router.post("/wbpp-local")
+def run_wbpp_local(req: LocalWBPPRequest) -> dict[str, Any]:
+    """Run WBPP directly from local macOS disk directories without browser file uploads."""
+    light_entries = _load_dir_entries(req.lights_dir)
+    if not light_entries:
+        raise HTTPException(status_code=400, detail="亮场目录内未找到可用图像文件")
+    dark_entries = _load_dir_entries(req.darks_dir)
+    flat_entries = _load_dir_entries(req.flats_dir)
+    bias_entries = _load_dir_entries(req.biases_dir)
+
+    if req.drizzle_scale >= 2 and req.drop_size < 0.99 and not dark_entries and not flat_entries:
+        master, d_info = drizzle_integrate_drop_shrink(
+            [arr for _, arr, _ in light_entries],
+            scale=req.drizzle_scale,
+            drop_size=req.drop_size,
+        )
+        diag = [{"filename": fn, "status": "OK", **d_info} for fn, _, _ in light_entries]
+    else:
+        master, diag = run_wbpp_pipeline(
+            light_items=[(fn, arr) for fn, arr, _ in light_entries],
+            darks=[arr for _, arr, _ in dark_entries] or None,
+            flats=[arr for _, arr, _ in flat_entries] or None,
+            biases=[arr for _, arr, _ in bias_entries] or None,
+            distortion_correction=req.distortion_correction,
+            dark_optimization=req.dark_optimization,
+            do_local_norm=req.do_local_norm,
+            drizzle_scale=req.drizzle_scale,
+            use_quality_weights=req.use_quality_weights,
+            integration_method=req.integration_method,
+            sigma_low=req.sigma_low,
+            sigma_high=req.sigma_high,
+        )
+        if req.drizzle_scale >= 2 and req.drop_size < 0.99:
+            master, _ = drizzle_integrate_drop_shrink(
+                [arr for _, arr, _ in light_entries],
+                scale=req.drizzle_scale,
+                drop_size=req.drop_size,
+            )
+
+    doc = workspace.create_document(
+        name=req.output_name or "Local_Master_Light.fits",
+        data=master,
+        header={"OBJECT": "Local Zero-Copy Master", "NFRAMES": str(len(light_entries))},
+        stf_enabled=True,
+        stf_linked=True,
+    )
+    return {"document": doc.summary(), "diagnostics": diag, "local_dir": req.lights_dir}
 
 
 @router.post("/demo")

@@ -5,6 +5,9 @@ import { initBlinkModal } from "./blink.js";
 import { CurvesEditor } from "./curves.js";
 import { renderHistogram } from "./histogram.js";
 import {
+  DEVELOP_QUICK_TOOLS,
+  EDIT_QUICK_TOOLS,
+  PRESET_CARDS,
   PROCESS_CATEGORIES,
   PROCESS_TITLES,
   getProcessMeta,
@@ -58,6 +61,10 @@ async function refreshWorkspace(fitIfNewDoc = false) {
   const active = store.getActiveDoc();
   const emptyEl = document.getElementById("viewport-empty");
   if (emptyEl) emptyEl.classList.toggle("hidden", Boolean(active));
+  const metaEl = document.getElementById("canvas-doc-meta");
+  if (metaEl) {
+    metaEl.textContent = active ? `${active.name} · ${active.width}×${active.height}` : "未打开图像";
+  }
 
   renderDocuments();
   renderHistory();
@@ -203,40 +210,136 @@ function updateTopbarControls() {
   if (psfBanner) {
     psfBanner.classList.toggle("hidden", !(doc && store.psfProbeMode));
   }
+  if (linkBtn) {
+    linkBtn.textContent = doc && doc.stf_linked ? "✓ STF 三通道联动" : "STF 三通道联动";
+  }
+}
 
-  const activeWf = getProcessMeta(store.activeProcessId)?.wfGroup || store.activeProcessId;
-  document.querySelectorAll(".wf-pill").forEach((pill) => {
-    pill.classList.toggle("active", pill.dataset.wf === activeWf);
+function selectProcess(pid) {
+  store.activeProcessId = pid;
+  store.roiMode = false;
+  viewport?.clearLivePreview();
+  renderQuickToolGrids();
+  renderProcessExplorer();
+  renderInspector();
+  updateTopbarControls();
+  viewport?.draw();
+}
+
+function renderPresetCards() {
+  const grid = document.getElementById("preset-grid");
+  if (!grid) return;
+  grid.innerHTML = PRESET_CARDS.map(
+    (p) => `
+    <button type="button" class="preset-card" data-preset="${p.id}" title="${p.sub}">
+      <span class="preset-swatch" style="background:${p.gradient};"></span>
+      <span class="preset-meta">
+        <div class="preset-name">${p.name}</div>
+        <div class="preset-sub">${p.sub}</div>
+      </span>
+    </button>`
+  ).join("");
+
+  grid.querySelectorAll(".preset-card").forEach((card) => {
+    card.addEventListener("click", async () => {
+      const doc = store.getActiveDoc();
+      if (!doc) return showToast("请先打开或加载示例图像", "warn");
+      const preset = card.dataset.preset;
+      card.disabled = true;
+      const status = document.getElementById("status-message");
+      if (status) status.textContent = "正在执行暗房预设...";
+      try {
+        if (preset === "quick_clean") {
+          await api.runGenericProcess(doc.id, "auto_crop", { threshold: 0.0002, margin_px: 2 });
+          const res2 = await api.runProcess("gradient-correction", {
+            doc_id: doc.id,
+            scale: 4.0,
+            smoothness: 0.6,
+            structure_protection: 0.8,
+            correction: "subtract",
+          });
+          store.upsertDocument(res2.document);
+          await refreshWorkspace(true);
+          renderInspector();
+          showToast("已完成裁边与多尺度去光害");
+        } else {
+          const res = await api.runProcess("auto-pipeline", { doc_id: doc.id, preset });
+          store.upsertDocument(res.document);
+          await refreshWorkspace(false);
+          renderInspector();
+          showToast(`已完成预设「${PRESET_CARDS.find((x) => x.id === preset)?.name || res.preset}」`);
+        }
+        if (status) status.textContent = "空格对比";
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        card.disabled = false;
+      }
+    });
   });
 }
 
-function applyUiMode(mode, persist = true) {
-  const next = mode === "pro" ? "pro" : "basic";
-  store.uiMode = next;
+function renderQuickToolGrids() {
+  const devGrid = document.getElementById("develop-tool-grid");
+  if (devGrid) {
+    devGrid.innerHTML = DEVELOP_QUICK_TOOLS.map(
+      (t) => `<button type="button" class="quick-pill ${store.activeProcessId === t.id ? "active" : ""}" data-proc="${t.id}">${t.label}</button>`
+    ).join("");
+    devGrid.querySelectorAll(".quick-pill").forEach((btn) => {
+      btn.addEventListener("click", () => selectProcess(btn.dataset.proc));
+    });
+  }
+  const editGrid = document.getElementById("edit-tool-grid");
+  if (editGrid) {
+    editGrid.innerHTML = EDIT_QUICK_TOOLS.map(
+      (t) => `<button type="button" class="quick-pill ${store.activeProcessId === t.id ? "active" : ""}" data-proc="${t.id}">${t.label}</button>`
+    ).join("");
+    editGrid.querySelectorAll(".quick-pill").forEach((btn) => {
+      btn.addEventListener("click", () => selectProcess(btn.dataset.proc));
+    });
+  }
+}
+
+function applyWorkspaceTab(tab, persist = true) {
+  const next = tab === "edit" || tab === "pro" ? tab : "develop";
+  store.workspaceTab = next;
   if (persist) {
     try {
-      localStorage.setItem("astrolab_ui_mode", next);
+      localStorage.setItem("astrolab_workspace_tab", next);
     } catch (_) {}
   }
-  document.body.classList.toggle("mode-pro", next === "pro");
-  document.body.classList.toggle("mode-basic", next !== "pro");
-  document.getElementById("btn-mode-basic")?.classList.toggle("active", next === "basic");
-  document.getElementById("btn-mode-pro")?.classList.toggle("active", next === "pro");
+  document.body.classList.remove("tab-develop", "tab-edit", "tab-pro", "mode-pro");
+  document.body.classList.add(`tab-${next}`);
+  if (next === "pro") document.body.classList.add("mode-pro");
 
-  const counts = getTierCounts();
-  const pill = document.getElementById("process-tier-summary");
-  if (pill) {
-    pill.textContent = next === "pro" ? `专业 ${counts.total}` : `基础 ${counts.basic}`;
+  for (const key of ["develop", "edit", "pro"]) {
+    const btn = document.getElementById(`btn-tab-${key}`);
+    const panel = document.getElementById(`tab-${key}-panel`);
+    if (btn) {
+      btn.classList.toggle("active", key === next);
+      btn.setAttribute("aria-selected", key === next ? "true" : "false");
+    }
+    if (panel) panel.classList.toggle("hidden", key !== next);
   }
+
   const stfDetails = document.getElementById("stf-manual-details");
   if (stfDetails) stfDetails.open = next === "pro";
 
-  const activeMeta = getProcessMeta(store.activeProcessId);
-  if (next === "basic" && activeMeta && activeMeta.tier !== "basic") {
+  const pill = document.getElementById("process-tier-summary");
+  if (pill) pill.textContent = `专业 ${getTierCounts().total}`;
+
+  if (next === "develop" && !DEVELOP_QUICK_TOOLS.some((t) => t.id === store.activeProcessId)) {
     store.activeProcessId = "gc";
     store.roiMode = false;
     viewport?.clearLivePreview();
+  } else if (next === "edit" && !EDIT_QUICK_TOOLS.some((t) => t.id === store.activeProcessId)) {
+    store.activeProcessId = "mas";
+    store.roiMode = false;
+    viewport?.clearLivePreview();
   }
+
+  renderPresetCards();
+  renderQuickToolGrids();
   renderProcessExplorer();
   renderInspector();
   updateTopbarControls();
@@ -503,23 +606,19 @@ function renderProcessExplorer() {
   const container = document.getElementById("process-explorer");
   if (!container) return;
   const query = (store.processSearch || "").trim().toLowerCase();
-  const isPro = store.uiMode === "pro";
-  const counts = getTierCounts();
 
   const htmlParts = [];
   for (const cat of PROCESS_CATEGORIES) {
     const visibleItems = cat.items.filter((item) => {
-      if (query) {
-        const hay = `${item.id} ${item.name} ${item.tag} ${item.keywords || ""}`.toLowerCase();
-        return hay.includes(query);
-      }
-      return isPro || item.tier === "basic";
+      if (!query) return true;
+      const hay = `${item.id} ${item.name} ${item.tag} ${item.keywords || ""}`.toLowerCase();
+      return hay.includes(query);
     });
     if (!visibleItems.length) continue;
 
-    const collapsed = !query && isPro && Boolean(store.collapsedCats[cat.id]);
+    const collapsed = !query && Boolean(store.collapsedCats[cat.id]);
     const chevron = collapsed ? "▸" : "▾";
-    const headerHtml = isPro && !query
+    const headerHtml = !query
       ? `<button type="button" class="process-cat-header" data-cat-toggle="${cat.id}">
           <span>${chevron} ${cat.title}</span>
           <span class="mono">${visibleItems.length}</span>
@@ -530,9 +629,7 @@ function renderProcessExplorer() {
       ? ""
       : visibleItems
           .map((item) => {
-            const proChip = (!isPro || item.tier === "pro") && item.tier === "pro"
-              ? `<span class="tier-pro-badge mono">PRO</span>`
-              : "";
+            const proChip = item.tier === "pro" ? `<span class="tier-pro-badge mono">PRO</span>` : "";
             return `
               <button class="process-btn ${store.activeProcessId === item.id ? "active" : ""}" data-proc="${item.id}" data-tier="${item.tier}">
                 <span>${item.name}</span>
@@ -545,13 +642,7 @@ function renderProcessExplorer() {
   }
 
   if (!htmlParts.length) {
-    htmlParts.push(`<div class="empty-hint">未匹配到包含“${store.processSearch}”的处理模块</div>`);
-  } else if (!isPro && !query) {
-    htmlParts.push(`
-      <div class="unlock-pro-banner">
-        <p>当前展示 ${counts.basic} 项日常出片核心流程；另有 ${counts.pro} 项科研/测绘/AI 模块在专业模式可用。</p>
-        <button id="btn-unlock-pro" class="btn btn-amber" type="button">解锁全部 ${counts.total} 项专业模块</button>
-      </div>`);
+    htmlParts.push(`<div class="empty-hint">未匹配到包含“${store.processSearch}”的工具</div>`);
   }
 
   container.innerHTML = htmlParts.join("");
@@ -564,27 +655,8 @@ function renderProcessExplorer() {
     });
   });
 
-  document.getElementById("btn-unlock-pro")?.addEventListener("click", () => {
-    applyUiMode("pro");
-    showToast(`已切换至专业模式 (${counts.total} 项工具全部解锁)`);
-  });
-
   container.querySelectorAll(".process-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const pid = btn.dataset.proc;
-      const tier = btn.dataset.tier;
-      if (tier === "pro" && store.uiMode !== "pro") {
-        applyUiMode("pro");
-        showToast(`已自动切换至专业模式并打开 ${PROCESS_TITLES[pid] || pid}`);
-      }
-      store.activeProcessId = pid;
-      store.roiMode = false;
-      viewport.clearLivePreview();
-      renderProcessExplorer();
-      renderInspector();
-      updateTopbarControls();
-      viewport.draw();
-    });
+    btn.addEventListener("click", () => selectProcess(btn.dataset.proc));
   });
 }
 
@@ -2897,54 +2969,8 @@ async function handleFileUploads(files) {
 }
 
 function initWorkflowAndRecipes() {
-  // Guided Workflow Ribbon clicks
-  document.querySelectorAll(".wf-pill").forEach((pill) => {
-    pill.addEventListener("click", () => {
-      const target = pill.dataset.wf;
-      if (target === "stacking") {
-        document.getElementById("btn-open-stacking").click();
-        return;
-      }
-      if (target === "export") {
-        const doc = store.getActiveDoc();
-        if (!doc) return showToast("请先打开或生成图像", "warn");
-        document.getElementById("btn-export-modal").click();
-        return;
-      }
-      store.activeProcessId = target;
-      store.roiMode = false;
-      renderProcessExplorer();
-      renderInspector();
-      updateTopbarControls();
-      viewport.draw();
-    });
-  });
-
-  // 1-Click Auto Pipeline
-  document.getElementById("btn-auto-pipeline").addEventListener("click", async (e) => {
-    const doc = store.getActiveDoc();
-    if (!doc) return showToast("请先打开或生成一张线性图像", "warn");
-    const preset = document.getElementById("auto-preset-select").value;
-    const btn = e.target;
-    btn.disabled = true;
-    const status = document.getElementById("status-message");
-    if (status) status.textContent = "正在执行一键智能后期流程...";
-    try {
-      const res = await api.runProcess("auto-pipeline", { doc_id: doc.id, preset });
-      store.upsertDocument(res.document);
-      await refreshWorkspace(false);
-      renderInspector();
-      showToast(`已完成「${res.preset}」，可在左侧历史记录查看或撤销任意步骤`);
-      if (status) status.textContent = "一键智能后期完成 — 按住空格键对比原图/上一步";
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
   // Save Recipe JSON
-  document.getElementById("btn-save-recipe").addEventListener("click", async () => {
+  document.getElementById("btn-save-recipe")?.addEventListener("click", async () => {
     const doc = store.getActiveDoc();
     if (!doc) return;
     try {
@@ -3219,18 +3245,51 @@ function initWorkflowAndRecipes() {
 }
 
 function initTopbarAndShortcuts() {
-  document.getElementById("btn-mode-basic")?.addEventListener("click", () => {
-    applyUiMode("basic");
-    showToast("已切换至基础模式 (18 项日常核心工具)");
-  });
-  document.getElementById("btn-mode-pro")?.addEventListener("click", () => {
-    applyUiMode("pro");
-    showToast(`已切换至专业模式 (${getTierCounts().total} 项全功能解锁)`);
-  });
+  for (const key of ["develop", "edit", "pro"]) {
+    document.getElementById(`btn-tab-${key}`)?.addEventListener("click", () => applyWorkspaceTab(key));
+  }
   document.getElementById("btn-empty-mode-pro")?.addEventListener("click", () => {
-    applyUiMode("pro");
-    showToast(`已切换至专业模式 (${getTierCounts().total} 项全功能解锁)`);
+    applyWorkspaceTab("pro");
+    showToast(`已切换至专业暗房 (${getTierCounts().total} 项工具)`);
   });
+
+  const workbenchEl = document.getElementById("workbench");
+  document.getElementById("btn-toggle-left")?.addEventListener("click", (e) => {
+    store.leftPanelOpen = !store.leftPanelOpen;
+    e.currentTarget.classList.toggle("active", store.leftPanelOpen);
+    workbenchEl?.classList.toggle("left-collapsed", !store.leftPanelOpen);
+    requestAnimationFrame(() => viewport?.resizeCanvas());
+  });
+  document.getElementById("btn-toggle-right")?.addEventListener("click", (e) => {
+    store.rightDrawerOpen = !store.rightDrawerOpen;
+    e.currentTarget.classList.toggle("active", store.rightDrawerOpen);
+    workbenchEl?.classList.toggle("right-open", store.rightDrawerOpen);
+    requestAnimationFrame(() => viewport?.resizeCanvas());
+  });
+
+  const moreBtn = document.getElementById("btn-more-menu");
+  const morePopover = document.getElementById("more-menu-popover");
+  if (moreBtn && morePopover) {
+    moreBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = morePopover.classList.contains("hidden");
+      morePopover.classList.toggle("hidden", !willOpen);
+      moreBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+    });
+    morePopover.addEventListener("click", (e) => {
+      if (e.target.closest(".more-item")) {
+        morePopover.classList.add("hidden");
+        moreBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+    document.addEventListener("click", (e) => {
+      if (!morePopover.classList.contains("hidden") && !e.target.closest(".more-menu-wrap")) {
+        morePopover.classList.add("hidden");
+        moreBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
   document.getElementById("process-search")?.addEventListener("input", (e) => {
     store.processSearch = e.target.value;
     renderProcessExplorer();
@@ -3498,6 +3557,7 @@ function initTopbarAndShortcuts() {
       }
     } else if (e.key === "/") {
       e.preventDefault();
+      if (store.workspaceTab !== "pro") applyWorkspaceTab("pro");
       document.getElementById("process-search")?.focus();
     } else if (e.key === "a" || e.key === "A") {
       document.getElementById("btn-stf-toggle").click();
@@ -3618,7 +3678,7 @@ async function bootstrap() {
       }
     }
   );
-  applyUiMode(store.uiMode, false);
+  applyWorkspaceTab(store.workspaceTab, false);
   initTopbarAndShortcuts();
   initWorkflowAndRecipes();
   initBlinkModal();

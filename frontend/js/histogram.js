@@ -12,7 +12,7 @@ export function renderHistogram() {
   ctx.clearRect(0, 0, w, h);
 
   // Grid lines
-  ctx.strokeStyle = "#1c222b";
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.055)";
   ctx.lineWidth = 1;
   for (let i = 1; i < 4; i++) {
     const gx = (w * i) / 4;

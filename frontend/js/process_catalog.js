@@ -1,4 +1,54 @@
-/** Stage-ordered AstroLab process taxonomy distinguishing Basic (18) and Pro (45) darkroom workflows. */
+/** Stage-ordered AstroLab process taxonomy with SpektraLab-style Develop / Edit / Pro workspace curation. */
+
+export const DEVELOP_QUICK_TOOLS = [
+  { id: "auto_crop", label: "自动裁边" },
+  { id: "gc", label: "去光害" },
+  { id: "spcc", label: "光谱校色" },
+  { id: "scnr", label: "去绿噪" },
+  { id: "bxt_lite", label: "像差复原" },
+  { id: "mlt", label: "小波降噪" },
+  { id: "star_sep", label: "星云分离" },
+  { id: "star_reduce", label: "缩星" },
+];
+
+export const EDIT_QUICK_TOOLS = [
+  { id: "mas", label: "自动拉伸" },
+  { id: "ghs", label: "双曲拉伸" },
+  { id: "curves", label: "曲线" },
+  { id: "hdrmt", label: "HDR 压光" },
+  { id: "lhe", label: "局部对比" },
+  { id: "color_saturation", label: "饱和度" },
+  { id: "selective_color", label: "分色精调" },
+  { id: "continuum_blend", label: "Ha 注入" },
+  { id: "image_blend", label: "图层混合" },
+];
+
+export const PRESET_CARDS = [
+  {
+    id: "broadband_nebula",
+    name: "宽带星云",
+    sub: "去光害 · 校色 · 自适应拉伸",
+    gradient: "radial-gradient(circle at 35% 40%, #c86472 0%, #5b6a9a 52%, #191c26 100%)",
+  },
+  {
+    id: "narrowband_sho",
+    name: "窄带 SHO",
+    sub: "哈勃金青双色阶调",
+    gradient: "radial-gradient(circle at 60% 35%, #d69f4c 0%, #3d8ea6 54%, #171c22 100%)",
+  },
+  {
+    id: "galaxy_detail",
+    name: "星系细节",
+    sub: "亮核防过曝 · 旋臂锐化",
+    gradient: "radial-gradient(circle at 50% 50%, #e7cf9d 0%, #6482b4 48%, #161820 100%)",
+  },
+  {
+    id: "quick_clean",
+    name: "裁边去光害",
+    sub: "仅线性净化，留足调色空间",
+    gradient: "radial-gradient(circle at 40% 55%, #4b556b 0%, #242834 55%, #121318 100%)",
+  },
+];
 
 export const PROCESS_CATEGORIES = [
   {

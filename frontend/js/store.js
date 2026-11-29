@@ -4,13 +4,16 @@ export const store = {
   documents: [],
   activeDocId: null,
   activeProcessId: "gc",
-  uiMode: (() => {
+  workspaceTab: (() => {
     try {
-      return localStorage.getItem("astrolab_ui_mode") === "pro" ? "pro" : "basic";
+      const saved = localStorage.getItem("astrolab_workspace_tab");
+      return saved === "edit" || saved === "pro" ? saved : "develop";
     } catch (_) {
-      return "basic";
+      return "develop";
     }
   })(),
+  leftPanelOpen: true,
+  rightDrawerOpen: false,
   processSearch: "",
   collapsedCats: {},
   histogramData: null,

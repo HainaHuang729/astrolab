@@ -495,3 +495,117 @@ def render_timelapse_gif(
         loop=0,
     )
     return buf.getvalue()
+
+
+def probe_single_star_psf(
+    data: np.ndarray,
+    x: float,
+    y: float,
+    header: dict[str, Any] | None = None,
+    box_radius: int = 15,
+) -> dict[str, Any]:
+    """Interactive Single-Star Moffat PSF Inspector & Aperture Photometry Probe."""
+    import math
+
+    from backend.engine.denoise_sharpen import fit_moffat_2d
+
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    lum = _lum2d(work)
+    h, w = lum.shape
+    r = max(9, min(24, int(box_radius)))
+
+    ix0 = max(6, min(w - 7, int(round(float(x)))))
+    iy0 = max(6, min(h - 7, int(round(float(y)))))
+    snap_win = lum[max(0, iy0 - 6) : min(h, iy0 + 7), max(0, ix0 - 6) : min(w, ix0 + 7)]
+    py_l, px_l = np.unravel_index(int(np.argmax(snap_win)), snap_win.shape)
+    sx = max(0, ix0 - 6) + int(px_l)
+    sy = max(0, iy0 - 6) + int(py_l)
+
+    x0 = max(0, sx - r)
+    x1 = min(w, sx + r + 1)
+    y0 = max(0, sy - r)
+    y1 = min(h, sy + r + 1)
+    cut = lum[y0:y1, x0:x1].astype(np.float64)
+
+    yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float64)
+    border = np.concatenate([cut[0, :], cut[-1, :], cut[1:-1, 0], cut[1:-1, -1]])
+    sky_bg = float(np.median(border)) if border.size else float(np.percentile(cut, 15.0))
+    sky_mad = max(1.4826 * float(np.median(np.abs(border - sky_bg))) if border.size else 1e-4, 1e-5)
+
+    sig_cut = np.maximum(cut - sky_bg, 0.0)
+    tot_sig = float(np.sum(sig_cut))
+    if tot_sig > 1e-5:
+        cx_cen = float(np.sum(xx * sig_cut) / tot_sig)
+        cy_cen = float(np.sum(yy * sig_cut) / tot_sig)
+    else:
+        cx_cen, cy_cen = float(sx), float(sy)
+
+    moff = fit_moffat_2d(cut)
+    if moff is not None:
+        fwhm = float(moff["fwhm"])
+        ax = float(moff["ax"])
+        ay = float(moff["ay"])
+        beta = float(moff["beta"])
+        ecc = float(moff["eccentricity"])
+        theta_deg = float(moff["theta_deg"])
+        fwhm_scale = 2.0 * math.sqrt(max(2.0 ** (1.0 / beta) - 1.0, 1e-5))
+        fwhm_x = ax * fwhm_scale
+        fwhm_y = ay * fwhm_scale
+    else:
+        # Moment fallback
+        dx = xx - cx_cen
+        dy = yy - cy_cen
+        mxx = float(np.sum(sig_cut * dx * dx) / max(tot_sig, 1e-6))
+        myy = float(np.sum(sig_cut * dy * dy) / max(tot_sig, 1e-6))
+        fwhm_x = 2.355 * math.sqrt(max(mxx, 0.25))
+        fwhm_y = 2.355 * math.sqrt(max(myy, 0.25))
+        fwhm = math.sqrt(fwhm_x * fwhm_y)
+        beta = 3.0
+        ecc = math.sqrt(max(0.0, 1.0 - (min(fwhm_x, fwhm_y) / max(fwhm_x, fwhm_y, 1e-5)) ** 2))
+        theta_deg = 0.0
+
+    peak_val = float(np.max(cut))
+    saturated = peak_val >= 0.97
+    dist = np.hypot(xx - cx_cen, yy - cy_cen)
+    ap_mask = dist <= max(3.5, fwhm * 1.4)
+    ann_mask = (dist >= max(5.5, fwhm * 1.8)) & (dist <= float(r))
+    sky_ann = float(np.median(cut[ann_mask])) if int(np.sum(ann_mask)) >= 8 else sky_bg
+    net_flux = max(float(np.sum(cut[ap_mask] - sky_ann)), 1e-5)
+    n_ap = max(1, int(np.sum(ap_mask)))
+    snr = net_flux / (math.sqrt(n_ap) * sky_mad)
+
+    zp = 14.0
+    if header and "SPFC_ZP" in header:
+        try:
+            zp = float(header["SPFC_ZP"])
+        except Exception:
+            zp = 14.0
+    est_mag = zp - 2.5 * math.log10(net_flux)
+
+    # Radial observed & fitted Moffat 1D profile
+    alpha_r = fwhm / (2.0 * math.sqrt(max(2.0 ** (1.0 / beta) - 1.0, 1e-5)))
+    amp_obs = max(peak_val - sky_ann, 1e-5)
+    profile: list[dict[str, float]] = []
+    for rad_i in np.linspace(0.0, min(float(r), 10.0), 21):
+        shell = (dist >= max(0.0, rad_i - 0.5)) & (dist <= rad_i + 0.5)
+        obs_v = float(np.mean(cut[shell] - sky_ann) / amp_obs) if np.any(shell) else 0.0
+        fit_v = float((1.0 + (rad_i / max(alpha_r, 0.25)) ** 2) ** (-beta))
+        profile.append({"r": round(float(rad_i), 2), "obs": round(obs_v, 4), "fit": round(fit_v, 4)})
+
+    return {
+        "x": round(cx_cen, 2),
+        "y": round(cy_cen, 2),
+        "fwhm": round(fwhm, 3),
+        "fwhm_x": round(fwhm_x, 3),
+        "fwhm_y": round(fwhm_y, 3),
+        "beta": round(beta, 2),
+        "eccentricity": round(ecc, 3),
+        "theta_deg": round(theta_deg, 1),
+        "peak": round(peak_val, 4),
+        "saturated": bool(saturated),
+        "flux": round(net_flux, 4),
+        "sky_bg": round(sky_ann, 5),
+        "snr": round(float(snr), 1),
+        "est_mag": round(float(est_mag), 2),
+        "radial_profile": profile,
+    }

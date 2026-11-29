@@ -137,3 +137,16 @@
 - **`SelectiveColorCorrection`（分色 CMYL 精调）**：
   - 支持 `reds / yellows / greens / cyans / blues / magentas / highlights / midtones / shadows` 九大目标选区独立调控 **Cyan / Magenta / Yellow / Luminance / Saturation / Contrast**，带中性灰与暗空背景隔离保护及 1:1 实时预览
 - **34 项科学真值验证基准**：新增 `SelectiveColorCorrection`、`MultiscaleTGVDenoise`、`SPFC` 通量线性回归及 `MGC` 广域 IFN 保留 4 项定量反演校验（**34/34 全部 PASS**）
+
+---
+
+## v8.5 — BXT-Lite 物理像差反卷积与 5 大高频收尾工具（已完成）
+- **物理 `BXT-Lite` 空间变化非对称 PSF 像差复原（`backend/engine/bxt_lite.py`）**：
+  - 全自动从 `3×3` / `N×N` 视场子区提取经验非对称 2D 星点 PSF（含拖影方向与椭圆度），通过傅里叶维纳像差逆算将斜拉/彗差 PSF 复原至圆对称衍射核并做噪声门控正则化 RL 抛光；支持 **Correct Only** 纯纠偏与 **星点/星晕/非恒星细节三路解耦锐化**，无需商业闭源 AI 权重即可实现可复现的物理去拖影与防振铃锐化
+- **5 大高频暗房工具**：
+  - **Ha / 窄带连续谱扣除与净注入（`ContinuumSubtraction`）**：通过窄带-宽带散点 OLS 线性回归求取连续谱比例 $k$，自动扣除星点连续谱后净注入 RGB 红/氢贝塔通道并保护星核不过曝，支持同步输出 Clean Ha 文档
+  - **多图层混合器（`ImageBlend`）**：无需手工写 `PixelMath` 公式，直接支持 `Screen / Add / SoftLight / Overlay / Multiply / Lighten / Darken / Luminance / Color / Normal` 等 10 种混合模式与不透明度/反相/背景低通保护
+  - **全自动最大有效内接矩形裁剪（`AutoCrop`）**：基于 $O(HW)$ 单调栈直方图求解多夜旋转叠加/马赛克画幅的无黑边最大内接有效矩形，一键裁净斜边黑三角
+  - **交互式单星 PSF 测光探针 + 4×/8× 实时像素放大镜 + `/favicon.ico`**：视口 HUD 一键开关 4×/8× 像素放大镜，开启 PSF 探针点击任意星点即弹出浮窗显示局域 Moffat 2D 拟合质心、FWHM、偏心率、HFR、$\beta$、方位角、SNR 及 1D 径向亮度剖面曲线
+  - **开源 AI 模型仓库一键下载器（Open-Source Hub）**：在 ONNX/CoreML 宿主面板直接从开源目录或自定义 HTTPS `.onnx` 链接一键拉取权重到本地 `models/` 并即时加载推理
+- **38 项科学真值验证基准**：新增 BXT-Lite 拖影降圆与收缩、Ha 连续谱扣除及 Screen 解析混合、AutoCrop 最大内接有效矩形、单星 Moffat 探针与开源 AI Hub 4 项定量校验（**38/38 全部 PASS**）

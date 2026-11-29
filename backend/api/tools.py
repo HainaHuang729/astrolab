@@ -22,7 +22,9 @@ from backend.engine.advanced import (
     hdr_composition,
 )
 from backend.engine.ai_onnx import (
+    OPEN_SOURCE_MODEL_HUB,
     delete_onnx_model,
+    download_onnx_model,
     get_onnx_runtime_info,
     run_ai_task,
     save_onnx_model,
@@ -43,9 +45,10 @@ from backend.engine.catalog_db import (
     import_custom_csv,
     query_stars_cone,
 )
-from backend.engine.color import spfc_calibrate
+from backend.engine.color import blend_images, continuum_subtract_blend, spfc_calibrate
 from backend.engine.diagnostics import (
     aberration_inspector,
+    probe_single_star_psf,
     render_tilt_heatmap_png,
     render_timelapse_gif,
     smart_advisor_diagnose,
@@ -949,3 +952,141 @@ def run_mgc_api(req: MGCRequest) -> dict[str, Any]:
         grad_summary = g_doc.summary()
 
     return {"document": doc.summary(), "mgc_info": info, "gradient_doc": grad_summary}
+
+
+class ContinuumBlendRequest(BaseModel):
+    rgb_doc_id: str
+    ha_doc_id: str
+    k_scale: float = 0.0
+    ha_boost: float = 0.85
+    hb_ratio: float = 0.15
+    bg_threshold_sigma: float = 1.2
+    protect_stars: bool = True
+    create_ha_pure_doc: bool = False
+
+
+@router.post("/processes/continuum-blend")
+def run_continuum_blend_api(req: ContinuumBlendRequest) -> dict[str, Any]:
+    try:
+        rgb_doc = workspace.get_doc(req.rgb_doc_id)
+        ha_doc = workspace.get_doc(req.ha_doc_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    try:
+        out, ha_pure, info = continuum_subtract_blend(
+            rgb_doc.data,
+            ha_doc.data,
+            k_scale=req.k_scale,
+            ha_boost=req.ha_boost,
+            hb_ratio=req.hb_ratio,
+            bg_threshold_sigma=req.bg_threshold_sigma,
+            protect_stars=req.protect_stars,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    workspace.apply_with_mask(
+        rgb_doc,
+        f"Ha 连续谱扣除与注入 (k={info['k_used']})",
+        req.model_dump(exclude={"rgb_doc_id"}),
+        out,
+    )
+    if rgb_doc.stf_enabled:
+        rgb_doc.refresh_auto_stf()
+
+    pure_summary = None
+    if req.create_ha_pure_doc:
+        base = ha_doc.name.rsplit(".", 1)[0]
+        p_doc = workspace.create_document(
+            f"{base}_PureHa.fits",
+            ha_pure,
+            header=dict(ha_doc.header),
+            stf_enabled=True,
+            stf_linked=True,
+        )
+        pure_summary = p_doc.summary()
+
+    return {"document": rgb_doc.summary(), "ha_pure_doc": pure_summary, "info": info}
+
+
+class ImageBlendRequest(BaseModel):
+    base_doc_id: str
+    blend_doc_id: str
+    mode: str = "screen"
+    opacity: float = 0.75
+    invert_top: bool = False
+    protect_bg: bool = False
+    create_new: bool = False
+
+
+@router.post("/processes/image-blend")
+def run_image_blend_api(req: ImageBlendRequest) -> dict[str, Any]:
+    try:
+        base_doc = workspace.get_doc(req.base_doc_id)
+        top_doc = workspace.get_doc(req.blend_doc_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    out = blend_images(
+        base_doc.data,
+        top_doc.data,
+        mode=req.mode,
+        opacity=req.opacity,
+        invert_top=req.invert_top,
+        protect_bg=req.protect_bg,
+    )
+    if req.create_new:
+        bname = base_doc.name.rsplit(".", 1)[0]
+        nd = workspace.create_document(
+            f"{bname}_Blend_{req.mode}.fits",
+            out,
+            header=dict(base_doc.header),
+            stf_enabled=base_doc.stf_enabled,
+            stf_linked=base_doc.stf_linked,
+        )
+        return {"document": nd.summary(), "created_new": True}
+
+    workspace.apply_with_mask(
+        base_doc,
+        f"ImageBlend ({req.mode} · {int(req.opacity * 100)}%)",
+        req.model_dump(exclude={"base_doc_id"}),
+        out,
+    )
+    if base_doc.stf_enabled:
+        base_doc.refresh_auto_stf()
+    return {"document": base_doc.summary(), "created_new": False}
+
+
+class StarProbeRequest(BaseModel):
+    doc_id: str
+    x: float
+    y: float
+    box_radius: int = 15
+
+
+@router.post("/diagnostics/star-probe")
+def star_psf_probe_api(req: StarProbeRequest) -> dict[str, Any]:
+    try:
+        doc = workspace.get_doc(req.doc_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return probe_single_star_psf(doc.data, req.x, req.y, header=doc.header, box_radius=req.box_radius)
+
+
+@router.get("/ai/hub")
+def get_ai_model_hub_api() -> dict[str, Any]:
+    return {"hub": OPEN_SOURCE_MODEL_HUB, "status": get_onnx_runtime_info()}
+
+
+class DownloadModelRequest(BaseModel):
+    model_id: str | None = None
+    url: str | None = None
+    filename: str | None = None
+
+
+@router.post("/ai/models/download")
+def download_onnx_model_api(req: DownloadModelRequest) -> dict[str, Any]:
+    try:
+        res = download_onnx_model(model_id=req.model_id, url=req.url, filename=req.filename)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"开源模型下载/加载失败: {exc}") from exc
+    return {**res, "status": get_onnx_runtime_info()}

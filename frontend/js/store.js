@@ -50,6 +50,8 @@ export const store = {
   cloneSoftness: 0.65,
   cloneStrokes: [],
   syncView: false,
+  loupeZoom: 0,
+  psfProbeMode: false,
   previewNonce: 1,
 
   getActiveDoc() {

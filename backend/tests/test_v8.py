@@ -158,15 +158,15 @@ def test_v8_api_routes_34_benchmark_and_cli(tmp_path: Path, monkeypatch):
     )
     assert r_mgc_hips.status_code == 200 and r_mgc_hips.json()["mgc_info"]["reference_source"] == "hips:dss2_color"
 
-    # 34-check Benchmark API + Direct + CLI
+    # Benchmark API + Direct + CLI (>= 34 checks)
     bm = client.post("/api/benchmark/run")
-    assert bm.status_code == 200 and bm.json()["total"] == 34 and bm.json()["passed"] == 34
+    assert bm.status_code == 200 and bm.json()["total"] >= 34 and bm.json()["passed"] == bm.json()["total"]
 
     direct = run_calibration_benchmark()
-    assert direct["total"] == 34 and direct["passed"] == 34
+    assert direct["total"] >= 34 and direct["passed"] == direct["total"]
 
     res_bm = subprocess.run([CLI_BIN, "benchmark"], capture_output=True, text=True, check=True)
-    assert "34/34" in res_bm.stdout
+    assert "PASS" in res_bm.stdout and "100" in res_bm.stdout
 
     # CLI spfc, mgc, selective_color, multiscale_tgv
     p_in = tmp_path / "orion.fits"

@@ -895,3 +895,142 @@ def spfc_calibrate(
         "scatter_points": scatter_points,
         "header_updates": hdr_up,
     }
+
+
+def continuum_subtract_blend(
+    rgb_data: np.ndarray,
+    ha_data: np.ndarray,
+    k_scale: float = 0.0,
+    ha_boost: float = 0.85,
+    hb_ratio: float = 0.15,
+    bg_threshold_sigma: float = 1.2,
+    protect_stars: bool = True,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Continuum Subtraction & NBRGBCombination: extract pure H-alpha nebula emission and inject cleanly into RGB."""
+    _ensure_rgb(rgb_data, "Ha 连续谱扣除与混合 (ContinuumSubtraction)")
+    rgb = np.clip(rgb_data.astype(np.float32, copy=False), 0.0, 1.0)
+    h, w = rgb.shape[:2]
+
+    ha_in = np.clip(ha_data.astype(np.float32, copy=False), 0.0, 1.0)
+    if ha_in.ndim == 3:
+        ha_2d = (0.2126 * ha_in[..., 0] + 0.7152 * ha_in[..., 1] + 0.0722 * ha_in[..., 2]).astype(np.float32)
+    else:
+        ha_2d = ha_in
+    if ha_2d.shape[:2] != (h, w):
+        ha_2d = cv2.resize(ha_2d, (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+
+    r_ch = rgb[..., 0]
+    bg_r = float(np.median(r_ch))
+    bg_ha = float(np.median(ha_2d))
+    mad_r = max(1.4826 * float(np.median(np.abs(r_ch - bg_r))), 1e-5)
+    mad_ha = max(1.4826 * float(np.median(np.abs(ha_2d - bg_ha))), 1e-5)
+
+    r_sig = np.maximum(r_ch - bg_r, 0.0)
+    ha_sig = np.maximum(ha_2d - bg_ha, 0.0)
+
+    auto_k = float(k_scale) <= 0.0
+    if auto_k:
+        cont_mask = (r_sig > 3.0 * mad_r) & (r_ch < 0.82) & (ha_2d < 0.82)
+        if int(np.sum(cont_mask)) >= 16:
+            ratios = ha_sig[cont_mask] / np.maximum(r_sig[cont_mask], 1e-5)
+            med_r = float(np.median(ratios))
+            # Reject pure H-alpha nebula pixels with excess ratio > 2.0 * median continuum ratio
+            pure_cont = ratios <= max(med_r * 2.0, med_r + 0.35)
+            k_used = float(np.median(ratios[pure_cont])) if int(np.sum(pure_cont)) >= 8 else med_r
+            k_used = float(np.clip(k_used, 0.1, 4.0))
+        else:
+            k_used = 1.0
+    else:
+        k_used = float(np.clip(k_scale, 0.05, 5.0))
+
+    raw_pure = np.maximum(ha_sig - k_used * r_sig, 0.0)
+    noise_gate = float(np.clip(bg_threshold_sigma, 0.0, 4.0)) * mad_ha
+    ha_pure = np.clip(raw_pure - noise_gate, 0.0, 1.0).astype(np.float32)
+
+    if protect_stars:
+        min_rgb = np.min(rgb, axis=2)
+        star_prot = np.clip(1.0 - np.clip((min_rgb - 0.30) / 0.35, 0.0, 1.0), 0.0, 1.0).astype(np.float32)
+    else:
+        star_prot = np.ones((h, w), dtype=np.float32)
+
+    boost = float(np.clip(ha_boost, 0.0, 2.5))
+    hb = float(np.clip(hb_ratio, 0.0, 0.6))
+    inj_r = np.clip(ha_pure * boost * star_prot, 0.0, 1.0)
+    inj_b = np.clip(ha_pure * boost * hb * star_prot, 0.0, 1.0)
+
+    out = rgb.copy()
+    # Screen-like saturation-safe emission injection into R and H-beta B
+    out[..., 0] = np.clip(out[..., 0] + inj_r * (1.0 - 0.65 * out[..., 0]), 0.0, 1.0)
+    out[..., 2] = np.clip(out[..., 2] + inj_b * (1.0 - 0.65 * out[..., 2]), 0.0, 1.0)
+    return out.astype(np.float32), ha_pure, {
+        "k_used": round(k_used, 4),
+        "auto_k": auto_k,
+        "ha_boost": round(boost, 3),
+        "hb_ratio": round(hb, 3),
+        "ha_flux_mean": round(float(np.mean(ha_pure)), 5),
+    }
+
+
+def blend_images(
+    base: np.ndarray,
+    top: np.ndarray,
+    mode: str = "screen",
+    opacity: float = 0.75,
+    invert_top: bool = False,
+    protect_bg: bool = False,
+) -> np.ndarray:
+    """Blend two 32-bit float layers with Screen/SoftLight/Overlay/Multiply/Lighten/Darken/Luminance/Color."""
+    b = np.clip(base.astype(np.float32, copy=False), 0.0, 1.0)
+    t = np.clip(top.astype(np.float32, copy=False), 0.0, 1.0)
+    h, w = b.shape[:2]
+
+    if t.shape[:2] != (h, w):
+        t = cv2.resize(t, (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+    if b.ndim == 3 and t.ndim == 2:
+        t = np.repeat(t[..., np.newaxis], b.shape[2], axis=2)
+    elif b.ndim == 2 and t.ndim == 3:
+        t = (0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2]).astype(np.float32)
+
+    if invert_top:
+        t = 1.0 - t
+
+    m = (mode or "screen").strip().lower()
+    if m == "screen":
+        blended = 1.0 - (1.0 - b) * (1.0 - t)
+    elif m == "multiply":
+        blended = b * t
+    elif m == "overlay":
+        blended = np.where(b < 0.5, 2.0 * b * t, 1.0 - 2.0 * (1.0 - b) * (1.0 - t))
+    elif m == "soft_light":
+        blended = (1.0 - 2.0 * t) * b * b + 2.0 * t * b
+    elif m == "lighten":
+        blended = np.maximum(b, t)
+    elif m == "darken":
+        blended = np.minimum(b, t)
+    elif m == "add":
+        blended = np.clip(b + t, 0.0, 1.0)
+    elif m == "luminance" and b.ndim == 3 and t.ndim == 3:
+        lum_b = 0.2126 * b[..., 0] + 0.7152 * b[..., 1] + 0.0722 * b[..., 2]
+        lum_t = 0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2]
+        ratio = np.clip(lum_t / np.maximum(lum_b, 1e-5), 0.1, 8.0)[..., np.newaxis]
+        blended = np.clip(b * ratio, 0.0, 1.0)
+    elif m == "color" and b.ndim == 3 and t.ndim == 3:
+        lum_b = (0.2126 * b[..., 0] + 0.7152 * b[..., 1] + 0.0722 * b[..., 2])[..., np.newaxis]
+        lum_t = np.maximum((0.2126 * t[..., 0] + 0.7152 * t[..., 1] + 0.0722 * t[..., 2])[..., np.newaxis], 1e-5)
+        blended = np.clip(t * (lum_b / lum_t), 0.0, 1.0)
+    else:
+        blended = t
+
+    op = float(np.clip(opacity, 0.0, 1.0))
+    if protect_bg:
+        lum = b if b.ndim == 2 else (0.2126 * b[..., 0] + 0.7152 * b[..., 1] + 0.0722 * b[..., 2])
+        med = float(np.median(lum))
+        mad = max(1.4826 * float(np.median(np.abs(lum - med))), 1e-4)
+        mask = np.clip((lum - (med + 1.2 * mad)) / max(3.5 * mad, 0.015), 0.0, 1.0).astype(np.float32)
+        if b.ndim == 3:
+            mask = mask[..., np.newaxis]
+        w_eff = op * mask
+    else:
+        w_eff = op
+
+    return np.clip(b * (1.0 - w_eff) + blended * w_eff, 0.0, 1.0).astype(np.float32)

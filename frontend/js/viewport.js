@@ -4,7 +4,7 @@ import { api } from "./api.js";
 import { store } from "./store.js";
 
 export class ViewportController {
-  constructor(canvas, container, onDbeChanged, onRoiChanged, onCloneChanged, onRulerFinished = null, onGameChanged = null) {
+  constructor(canvas, container, onDbeChanged, onRoiChanged, onCloneChanged, onRulerFinished = null, onGameChanged = null, onStarProbe = null) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.container = container;
@@ -13,6 +13,7 @@ export class ViewportController {
     this.onCloneChanged = onCloneChanged;
     this.onRulerFinished = onRulerFinished;
     this.onGameChanged = onGameChanged;
+    this.onStarProbe = onStarProbe;
 
     this.currentImg = null;
     this.prevImg = null;
@@ -40,6 +41,7 @@ export class ViewportController {
     this.pointerMoved = false;
     this.lastProbeAt = 0;
     this.probeTimer = null;
+    this.loupeCursor = null;
 
     this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
     this.resizeObserver.observe(this.container);
@@ -403,6 +405,63 @@ export class ViewportController {
       ctx.fillText(label, mx + 6, my);
       ctx.restore();
     }
+
+    // 4x / 8x cursor loupe magnifier overlay
+    if (store.loupeZoom > 0 && this.loupeCursor && !store.blinkActive) {
+      const { sx, sy, ix, iy } = this.loupeCursor;
+      if (ix >= 0 && iy >= 0 && ix < doc.width && iy < doc.height) {
+        const radius = 64;
+        const margin = 16;
+        let lx = sx + radius + margin;
+        if (lx + radius > rect.width - 8) lx = sx - radius - margin;
+        let ly = sy - radius - margin;
+        if (ly - radius < 48) ly = sy + radius + margin;
+        ly = Math.max(radius + 8, Math.min(rect.height - radius - 8, ly));
+        const halfSrc = Math.max(8, (radius / Math.max(1, store.loupeZoom * this.scale)));
+        const srcImg = activeRightImg;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(lx, ly, radius, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.fillStyle = "#090b0f";
+        ctx.fillRect(lx - radius, ly - radius, radius * 2, radius * 2);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(
+          srcImg,
+          ix - halfSrc,
+          iy - halfSrc,
+          halfSrc * 2,
+          halfSrc * 2,
+          lx - radius,
+          ly - radius,
+          radius * 2,
+          radius * 2
+        );
+        ctx.strokeStyle = "rgba(94, 168, 196, 0.7)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(lx - 10, ly);
+        ctx.lineTo(lx + 10, ly);
+        ctx.moveTo(lx, ly - 10);
+        ctx.lineTo(lx, ly + 10);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.save();
+        ctx.strokeStyle = "#d49b4b";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(lx, ly, radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(18, 22, 28, 0.88)";
+        ctx.fillRect(lx - 26, ly + radius - 17, 52, 14);
+        ctx.fillStyle = "#f0c27b";
+        ctx.font = "10px ui-monospace, Menlo, monospace";
+        ctx.textAlign = "center";
+        ctx.fillText(`${store.loupeZoom}×`, lx, ly + radius - 7);
+        ctx.restore();
+      }
+    }
   }
 
   drawWcsOverlay(ctx, rect) {
@@ -632,6 +691,10 @@ export class ViewportController {
         this.draw();
         return;
       }
+      if (store.psfProbeMode && doc && ix >= 0 && iy >= 0 && ix < doc.width && iy < doc.height) {
+        if (this.onStarProbe) this.onStarProbe(Math.round(ix), Math.round(iy));
+        return;
+      }
       if (store.gameMode && doc) {
         this.isDrawingGame = true;
         const cx = Math.max(0, Math.min(doc.width - 1, ix));
@@ -774,6 +837,18 @@ export class ViewportController {
         return;
       }
       this.handleHoverProbe(e.clientX, e.clientY);
+      if (store.loupeZoom > 0) {
+        const pos = this.screenToImage(e.clientX, e.clientY);
+        this.loupeCursor = pos;
+        this.draw();
+      }
+    });
+
+    this.canvas.addEventListener("mouseleave", () => {
+      if (this.loupeCursor) {
+        this.loupeCursor = null;
+        this.draw();
+      }
     });
 
     window.addEventListener("mouseup", (e) => {

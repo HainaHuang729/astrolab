@@ -355,6 +355,36 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  runContinuumBlend: (payload) =>
+    requestJSON("/api/processes/continuum-blend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  runImageBlend: (payload) =>
+    requestJSON("/api/processes/image-blend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  starProbe: (docId, x, y, boxRadius = 15) =>
+    requestJSON("/api/diagnostics/star-probe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ doc_id: docId, x, y, box_radius: boxRadius }),
+    }),
+
+  aiHub: () => requestJSON("/api/ai/hub"),
+
+  aiDownloadModel: (payload) =>
+    requestJSON("/api/ai/models/download", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   runStackingForm: (formData) =>
     requestJSON("/api/stacking/run", { method: "POST", body: formData }),
 

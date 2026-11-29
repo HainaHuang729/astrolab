@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
@@ -444,3 +445,63 @@ def run_ai_task(
     if ps_params is not None:
         meta["pre_stretch_midtones"] = ps_params["midtones"]
     return blended, meta
+
+
+OPEN_SOURCE_MODEL_HUB: list[dict[str, str]] = [
+    {
+        "id": "graxpert_denoise_v3",
+        "name": "GraXpert AI Denoise v3.0.2 (.onnx)",
+        "profile": "graxpert_denoise",
+        "task": "denoise",
+        "filename": "graxpert_denoise_v3.0.2.onnx",
+        "url": "https://github.com/Steffenhir/GraXpert/releases/download/3.0.2/denoise_ai_v3.0.2.onnx",
+        "description": "开源深空卷积神经网络降噪权重（需配合 CoreML/ONNX 分块宿主与可逆 MTF 预拉伸）",
+    },
+    {
+        "id": "graxpert_bg_v1",
+        "name": "GraXpert AI Background Extraction v1.0.1 (.onnx)",
+        "profile": "graxpert_bg",
+        "task": "bg_extract",
+        "filename": "graxpert_bg_v1.0.1.onnx",
+        "url": "https://github.com/Steffenhir/GraXpert/releases/download/3.0.2/bge_ai_v1.0.1.onnx",
+        "description": "开源神经网络背景光害提取模型，免手选控制点剥离非均匀渐变",
+    },
+]
+
+
+def download_onnx_model(
+    model_id: str | None = None,
+    url: str | None = None,
+    filename: str | None = None,
+    timeout: float = 60.0,
+    fetcher: Callable[[str], bytes] | None = None,
+) -> dict[str, Any]:
+    """Download, validate via onnxruntime, and save an open-source ONNX model into models/."""
+    entry: dict[str, str] | None = None
+    if model_id:
+        for item in OPEN_SOURCE_MODEL_HUB:
+            if item["id"] == model_id:
+                entry = item
+                break
+        if entry is None:
+            raise ValueError(f"未知预置开源模型 ID: {model_id}")
+
+    src_url = (url or (entry["url"] if entry else "")).strip()
+    if not src_url.lower().startswith("https://"):
+        raise ValueError("出于安全要求，仅允许从 HTTPS 源下载 .onnx 模型")
+    fname = (filename or (entry["filename"] if entry else "") or Path(src_url.split("?")[0]).name or "downloaded.onnx").strip()
+
+    if fetcher is not None:
+        raw = fetcher(src_url)
+    else:
+        req = urllib.request.Request(src_url, headers={"User-Agent": "AstroLab/8.5"})
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            raw = resp.read()
+
+    meta = save_onnx_model(fname, raw)
+    return {
+        "model": meta,
+        "source_url": src_url,
+        "model_id": model_id,
+        "profile": entry["profile"] if entry else "custom",
+    }

@@ -17,8 +17,9 @@ from backend.engine.advanced import comet_alignment, debanding_reduction, hdr_co
 from backend.engine.ai_onnx import AI_MODEL_PROFILES, run_ai_task
 from backend.engine.astrometry import invalidate_quad_cache, solve_astrometry
 from backend.engine.benchmark import run_calibration_benchmark
+from backend.engine.bxt_lite import bxt_lite_deconvolution
 from backend.engine.catalog_db import get_catalog_db_stats, import_custom_csv, query_stars_cone
-from backend.engine.color import spfc_calibrate
+from backend.engine.color import blend_images, continuum_subtract_blend, spfc_calibrate
 from backend.engine.diagnostics import aberration_inspector, render_tilt_heatmap_png, smart_advisor_diagnose
 from backend.engine.io_handler import export_image_bytes, load_image_bytes
 from backend.engine.macos_native import build_macos_app
@@ -560,6 +561,50 @@ def cmd_mgc(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bxt_lite(args: argparse.Namespace) -> int:
+    data, hdr = _load_file(Path(args.file))
+    out, info = bxt_lite_deconvolution(
+        data,
+        correct_only=bool(args.correct_only),
+        sharpen_stars=args.sharpen_stars,
+        adjust_halos=args.adjust_halos,
+        sharpen_nonstellar=args.sharpen_nonstellar,
+        grid_n=args.grid,
+        iterations=args.iterations,
+        align_channels=not args.no_ca,
+    )
+    saved = _save_file(out, hdr, Path(args.output), fmt=args.format)
+    print(
+        f"BXT-Lite 完成 (ecc {info['ecc_before']}->{info['ecc_after']}, "
+        f"FWHM {info['fwhm_before']}->{info['fwhm_after']}) -> {saved}"
+    )
+    return 0
+
+
+def cmd_continuum(args: argparse.Namespace) -> int:
+    rgb, hdr = _load_file(Path(args.rgb_file))
+    ha, _ = _load_file(Path(args.ha_file))
+    out, _, info = continuum_subtract_blend(
+        rgb,
+        ha,
+        k_scale=args.k,
+        ha_boost=args.boost,
+        hb_ratio=args.hb,
+    )
+    saved = _save_file(out, hdr, Path(args.output), fmt=args.format)
+    print(f"ContinuumSubtraction 完成 (k={info['k_used']}, boost={info['ha_boost']}) -> {saved}")
+    return 0
+
+
+def cmd_blend(args: argparse.Namespace) -> int:
+    base, hdr = _load_file(Path(args.base_file))
+    top, _ = _load_file(Path(args.top_file))
+    out = blend_images(base, top, mode=args.mode, opacity=args.opacity, invert_top=bool(args.invert_top))
+    saved = _save_file(out, hdr, Path(args.output), fmt=args.format)
+    print(f"ImageBlend ({args.mode}, opacity={args.opacity}) -> {saved}")
+    return 0
+
+
 def cmd_align(args: argparse.Namespace) -> int:
     tgt, _ = _load_file(Path(args.target))
     ref, ref_hdr = _load_file(Path(args.ref))
@@ -679,7 +724,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_run.set_defaults(func=cmd_run_op)
 
-    p_bm = sub.add_parser("benchmark", help="运行 34 项科学真值验证基准")
+    p_bm = sub.add_parser("benchmark", help="运行 38 项科学真值验证基准")
     p_bm.add_argument("-o", "--out", help="输出 JSON 报告路径")
     p_bm.set_defaults(func=cmd_benchmark)
 
@@ -818,6 +863,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_mgc.add_argument("-o", "--output", required=True)
     p_mgc.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_mgc.set_defaults(func=cmd_mgc)
+
+    p_bxt = sub.add_parser("bxt-lite", help="BXT-Lite 经验 2D PSF 光学像差修复与星云解耦反卷积")
+    p_bxt.add_argument("file")
+    p_bxt.add_argument("--correct-only", action="store_true", dest="correct_only")
+    p_bxt.add_argument("--sharpen-stars", type=float, default=0.45, dest="sharpen_stars")
+    p_bxt.add_argument("--adjust-halos", type=float, default=0.25, dest="adjust_halos")
+    p_bxt.add_argument("--sharpen-nonstellar", type=float, default=0.40, dest="sharpen_nonstellar")
+    p_bxt.add_argument("--grid", type=int, default=3)
+    p_bxt.add_argument("--iterations", type=int, default=12)
+    p_bxt.add_argument("--no-ca", action="store_true", dest="no_ca")
+    p_bxt.add_argument("-o", "--output", required=True)
+    p_bxt.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_bxt.set_defaults(func=cmd_bxt_lite)
+
+    p_cont = sub.add_parser("continuum", help="Ha 连续谱扣除与星系/星云红区增强融合")
+    p_cont.add_argument("rgb_file")
+    p_cont.add_argument("--ha", required=True, dest="ha_file")
+    p_cont.add_argument("--k", type=float, default=0.0)
+    p_cont.add_argument("--boost", type=float, default=0.85)
+    p_cont.add_argument("--hb", type=float, default=0.15)
+    p_cont.add_argument("-o", "--output", required=True)
+    p_cont.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_cont.set_defaults(func=cmd_continuum)
+
+    p_bl = sub.add_parser("blend", help="ImageBlend 多混合模式 32-bit 图像融合")
+    p_bl.add_argument("base_file")
+    p_bl.add_argument("--top", required=True, dest="top_file")
+    p_bl.add_argument("--mode", default="screen", choices=["screen", "soft_light", "overlay", "multiply", "lighten", "darken", "add", "luminance", "color"])
+    p_bl.add_argument("--opacity", type=float, default=0.75)
+    p_bl.add_argument("--invert-top", action="store_true", dest="invert_top")
+    p_bl.add_argument("-o", "--output", required=True)
+    p_bl.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_bl.set_defaults(func=cmd_blend)
 
     return parser
 

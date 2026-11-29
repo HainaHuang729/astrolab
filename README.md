@@ -1,11 +1,11 @@
 # AstroLab — 32-bit Linear Astrophotography Studio for macOS
 
 > **全流程 32-bit 浮点线性天文摄影后期与科学校准工作台（Web Studio + macOS App + Batch CLI）**  
-> 全面对标 **PixInsight 1.9.6 (Lockhart)** 核心工具矩阵（含 **MGC 参考巡天去光害**、**SPFC/SPCC**、**MultiscaleTGVDenoise**、**SelectiveColorCorrection**），内置 **34 项**已知物理真值反演定量校准基准，支持离线 SQLite 空间星表、Apple Silicon CoreML / ONNX 可逆 MTF 预拉伸推理与全管线 Numba `@njit(parallel=True)` 多核加速。
+> 全面对标 **PixInsight 1.9.6 (Lockhart)** 核心工具矩阵（含 **BXT-Lite 物理空间 PSF 像差修复**、**MGC 参考巡天去光害**、**SPFC/SPCC**、**MultiscaleTGVDenoise**、**SelectiveColor**、**Ha 连续谱扣除与注入**、**ImageBlend**、**AutoCrop**），内置 **38 项**已知物理真值反演定量校准基准，支持离线 SQLite 空间星表、开源 `.onnx` 模型仓一键下载、Apple Silicon CoreML / ONNX 可逆 MTF 预拉伸推理与全管线 Numba `@njit(parallel=True)` 多核加速。
 
 ---
 
-## 核心特性总览 (v1.0 → v8.0)
+## 核心特性总览 (v1.0 → v8.5)
 
 ### 1. 科学 I/O、广色域管理与大画幅磁盘缓存
 - 支持读写 **FITS (16/32-bit，含可写 `FITSHeader` 编辑器)、XISF 1.0 (含 zlib 压缩)、TIFF (16/32-bit)、相机 RAW (`rawpy`)、PNG/JPEG**。
@@ -44,8 +44,13 @@ cd astrolab
 ## CLI 批处理工具 (`./astrolab`)
 
 ```bash
-# 运行 34 项物理真值反演与科学校准验证基准
+# 运行 38 项物理真值反演与科学校准验证基准
 ./astrolab benchmark
+
+# BXT-Lite 物理像差复原 / Ha 连续谱扣除净注入 / ImageBlend 图层混合
+./astrolab bxt-lite target.fits -o target_bxt.fits
+./astrolab continuum rgb.fits --ha ha.fits -o rgb_ha.fits
+./astrolab blend base.fits --top top.fits --mode screen --opacity 0.75 -o blended.fits
 
 # PI 1.9.6 MGC 参考巡天去光害 / SPFC 光谱通量定标
 ./astrolab mgc target.fits --survey dss2_color -o target_mgc.fits

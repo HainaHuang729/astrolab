@@ -126,3 +126,68 @@ def binarize_image(data: np.ndarray, threshold: float = 0.5) -> np.ndarray:
     """PixInsight Binarize: threshold float32 image into strict 0.0 / 1.0 mask."""
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
     return (work >= float(np.clip(threshold, 0.0, 1.0))).astype(np.float32)
+
+
+def auto_crop_valid_rect(
+    data: np.ndarray,
+    threshold: float = 1e-4,
+    margin_px: int = 2,
+) -> tuple[np.ndarray, dict[str, int | float | list[int]]]:
+    """Find largest axis-aligned inscribed rectangle containing only valid non-black pixels (post-stack/mosaic AutoCrop)."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    h, w = work.shape[:2]
+    thr = float(np.clip(threshold, 0.0, 0.2))
+    valid = (work > thr) if work.ndim == 2 else (np.max(work, axis=2) > thr)
+
+    heights = np.zeros(w, dtype=np.int32)
+    best_area = 0
+    best_rect = (0, 0, w, h)
+
+    for y in range(h):
+        row = valid[y]
+        heights = np.where(row, heights + 1, 0)
+        stack: list[tuple[int, int]] = []  # (start_col, height)
+        for x in range(w + 1):
+            cur_h = int(heights[x]) if x < w else 0
+            start = x
+            while stack and stack[-1][1] > cur_h:
+                st_x, prev_h = stack.pop()
+                area = prev_h * (x - st_x)
+                if area > best_area:
+                    best_area = area
+                    best_rect = (st_x, y - prev_h + 1, x, y + 1)
+                start = st_x
+            if not stack or stack[-1][1] < cur_h:
+                stack.append((start, cur_h))
+
+    if best_area < 64:
+        return work.copy(), {
+            "x0": 0,
+            "y0": 0,
+            "x1": w,
+            "y1": h,
+            "orig_shape": [w, h],
+            "crop_shape": [w, h],
+            "retained_pct": 100.0,
+        }
+
+    m = max(0, min(16, int(margin_px)))
+    x0, y0, x1, y1 = best_rect
+    if (x1 - x0) > 2 * m + 16:
+        x0 += m
+        x1 -= m
+    if (y1 - y0) > 2 * m + 16:
+        y0 += m
+        y1 -= m
+
+    cropped = np.ascontiguousarray(work[y0:y1, x0:x1], dtype=np.float32)
+    retained = round(100.0 * float((x1 - x0) * (y1 - y0)) / max(float(w * h), 1.0), 1)
+    return cropped, {
+        "x0": int(x0),
+        "y0": int(y0),
+        "x1": int(x1),
+        "y1": int(y1),
+        "orig_shape": [w, h],
+        "crop_shape": [int(x1 - x0), int(y1 - y0)],
+        "retained_pct": retained,
+    }

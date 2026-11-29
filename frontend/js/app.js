@@ -27,6 +27,8 @@ const PROCESS_CATEGORIES = [
       { id: "scnr", name: "SCNR 去绿噪", tag: "去绿" },
       { id: "color_saturation", name: "色彩饱和度 (ColorSat)", tag: "饱和" },
       { id: "selective_color", name: "SelectiveColor 分色精调", tag: "1.9.6" },
+      { id: "continuum_blend", name: "Ha 连续谱扣除与注入", tag: "8.5新" },
+      { id: "image_blend", name: "ImageBlend 多图层混合", tag: "8.5新" },
       { id: "channels", name: "通道拆分 / LRGB 合成", tag: "合成" },
     ],
   },
@@ -58,6 +60,7 @@ const PROCESS_CATEGORIES = [
       { id: "linear_defect", name: "LinearDefect 坏列修复", tag: "5.5新" },
       { id: "cosmetic_correction", name: "坏点 / 热噪修复", tag: "Cosm" },
       { id: "star_sep", name: "星点/星云分离与回填", tag: "32-bit" },
+      { id: "bxt_lite", name: "BXT-Lite 物理像差复原", tag: "8.5新" },
       { id: "dynamic_psf_deconv", name: "DynamicPSF 自动反卷积", tag: "自动PSF" },
       { id: "spatially_variant_deconv", name: "3×3 Moffat 空间反卷积", tag: "5.0新" },
       { id: "deconv", name: "Richardson-Lucy 反卷积", tag: "锐化" },
@@ -73,6 +76,7 @@ const PROCESS_CATEGORIES = [
       { id: "astrometry", name: "WCS 天体测量与星图标注", tag: "4.0新" },
       { id: "debayer", name: "Bayer 拜耳解马赛克", tag: "CFA" },
       { id: "geometry", name: "几何裁剪 / 旋转 / Binning", tag: "Crop" },
+      { id: "auto_crop", name: "AutoCrop 自动去黑边", tag: "8.5新" },
       { id: "invert", name: "Invert 图像反相", tag: "6.5新" },
       { id: "binarize", name: "Binarize 二值化阈值", tag: "6.5新" },
       { id: "pixelmath", name: "PixelMath 公式编辑器", tag: "AST" },
@@ -273,6 +277,21 @@ function updateTopbarControls() {
   const prBanner = document.getElementById("preview-roi-banner");
   if (prBanner) {
     prBanner.classList.toggle("hidden", !(doc && store.previewRoiMode));
+  }
+  const loupeBtn = document.getElementById("btn-loupe-toggle");
+  if (loupeBtn) {
+    loupeBtn.classList.toggle("active", Boolean(doc && store.loupeZoom > 0));
+    loupeBtn.disabled = !doc;
+    loupeBtn.textContent = store.loupeZoom > 0 ? `${store.loupeZoom}×镜` : "放大镜";
+  }
+  const psfBtn = document.getElementById("btn-psf-probe");
+  if (psfBtn) {
+    psfBtn.classList.toggle("active", Boolean(doc && store.psfProbeMode));
+    psfBtn.disabled = !doc;
+  }
+  const psfBanner = document.getElementById("psf-probe-banner");
+  if (psfBanner) {
+    psfBanner.classList.toggle("hidden", !(doc && store.psfProbeMode));
   }
 
   document.querySelectorAll(".wf-pill").forEach((pill) => {
@@ -645,7 +664,11 @@ function renderInspector() {
     spfc: "SPFC 光谱通量定标",
     spcc: "SPCC 光谱色彩校准",
     selective_color: "SelectiveColor 分色精调",
+    continuum_blend: "Ha / SII / OIII 连续谱扣除与注入",
+    image_blend: "ImageBlend 多图层混合器",
     multiscale_tgv: "MultiscaleTGV 多尺度保边降噪",
+    bxt_lite: "BXT-Lite 物理空间 PSF 像差复原",
+    auto_crop: "AutoCrop 叠片黑边自动最大内接裁剪",
     bg_neutral: "背景中和 (BackgroundNeutralization)",
     color_calib: "传统色彩校准 (ColorCalibration)",
     nbn: "NBN 窄带标准化 (SHO / HOO / Foraxx)",
@@ -2474,6 +2497,114 @@ function renderInspector() {
     return;
   }
 
+  if (pid === "continuum_blend") {
+    const docOpts = docSelectOptions(false);
+    body.innerHTML = `
+      ${tipBox("LRGB + Ha/窄带发射线增强", "从窄带帧自动回归并扣除宽带星点连续谱 (Ha − k·R)，再净注入底图红通道，星点不变红、发红云气更通透。")}
+      <div class="param-row">
+        <label>窄带源文档 (Ha / SII / OIII)</label>
+        <select id="cb-ha-doc">${docOpts}</select>
+      </div>
+      ${sliderField("cb-k-scale", "连续谱系数 k (0 = 自动OLS回归)", 0.0, 2.5, 0.05, 0.0, (v) => v <= 0 ? "自动" : v.toFixed(2))}
+      ${sliderField("cb-ha-boost", "净发红/发射线注入增益 (ha_boost)", 0.0, 2.0, 0.05, 0.85, (v) => v.toFixed(2))}
+      ${sliderField("cb-hb-ratio", "伴随 Hβ 蓝绿微弱补偿 (hb_ratio)", 0.0, 0.5, 0.02, 0.15, (v) => v.toFixed(2))}
+      ${sliderField("cb-bg-sigma", "背景噪声抑噪阈值 (σ)", 0.0, 4.0, 0.1, 1.2, (v) => v.toFixed(1))}
+      <div class="checkbox-row"><label><input id="cb-protect-stars" type="checkbox" checked /> 高亮星核防过曝保护</label></div>
+      <div class="checkbox-row"><label><input id="cb-create-clean" type="checkbox" /> 同时生成独立 Clean Ha-ContSub 文档</label></div>
+      <div class="action-bar">
+        <button id="btn-run-continuum" class="btn btn-amber">执行连续谱扣除与注入</button>
+      </div>`;
+    bindSliderReadout("cb-k-scale", (v) => v <= 0 ? "自动" : v.toFixed(2));
+    bindSliderReadout("cb-ha-boost", (v) => v.toFixed(2));
+    bindSliderReadout("cb-hb-ratio", (v) => v.toFixed(2));
+    bindSliderReadout("cb-bg-sigma", (v) => v.toFixed(1));
+    document.getElementById("btn-run-continuum").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开主 RGB 文档", "warn");
+      const haId = document.getElementById("cb-ha-doc").value;
+      if (!haId) return showToast("请选择窄带源文档", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.runContinuumBlend({
+          rgb_doc_id: doc.id,
+          ha_doc_id: haId,
+          k_scale: parseFloat(document.getElementById("cb-k-scale").value),
+          ha_boost: parseFloat(document.getElementById("cb-ha-boost").value),
+          hb_ratio: parseFloat(document.getElementById("cb-hb-ratio").value),
+          bg_threshold_sigma: parseFloat(document.getElementById("cb-bg-sigma").value),
+          protect_stars: document.getElementById("cb-protect-stars").checked,
+          create_ha_pure_doc: document.getElementById("cb-create-clean").checked,
+        });
+        store.upsertDocument(res.document);
+        if (res.ha_pure_doc) store.upsertDocument(res.ha_pure_doc);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(false);
+        showToast(`Ha 连续谱增强完成 (k=${res.info.k_used}, 纯Ha均值 ${res.info.ha_flux_mean})`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "image_blend") {
+    const docOpts = docSelectOptions(false);
+    body.innerHTML = `
+      ${tipBox("多图层数学混合 (ImageBlend)", "免写 PixelMath 公式，直接使用 Screen / SoftLight / Luminance / Color 等混合模式将星点层、Ha 细节或柔光层无损叠加到当前底图。")}
+      <div class="param-row">
+        <label>叠加顶层文档 (Top Layer)</label>
+        <select id="ib-top-doc">${docOpts}</select>
+      </div>
+      <div class="param-row">
+        <label>混合模式 (Blend Mode)</label>
+        <select id="ib-mode">
+          <option value="screen" selected>Screen (滤色 — 无损回填星点/云气)</option>
+          <option value="add">Add (线性相加)</option>
+          <option value="soft_light">Soft Light (柔光增加通透反差)</option>
+          <option value="overlay">Overlay (叠加对比)</option>
+          <option value="multiply">Multiply (正片叠底压暗)</option>
+          <option value="lighten">Lighten (变亮最大值)</option>
+          <option value="darken">Darken (变暗最小值)</option>
+          <option value="luminance">Luminance (仅替换 Rec.709 明度)</option>
+          <option value="color">Color (仅保留色相/饱和度)</option>
+          <option value="normal">Normal (线性透明度交叉混合)</option>
+        </select>
+      </div>
+      ${sliderField("ib-opacity", "不透明度 (Opacity)", 0.0, 1.0, 0.05, 0.75, (v) => v.toFixed(2))}
+      <div class="checkbox-row"><label><input id="ib-invert-top" type="checkbox" /> 混合前先反相顶层图像</label></div>
+      <div class="checkbox-row"><label><input id="ib-protect-bg" type="checkbox" /> 暗空背景低通抑制保护</label></div>
+      <div class="action-bar">
+        <button id="btn-run-image-blend" class="btn btn-amber">应用 ImageBlend 混合</button>
+      </div>`;
+    bindSliderReadout("ib-opacity", (v) => v.toFixed(2));
+    document.getElementById("btn-run-image-blend").addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开底层文档", "warn");
+      const topId = document.getElementById("ib-top-doc").value;
+      if (!topId) return showToast("请选择叠加顶层文档", "warn");
+      e.target.disabled = true;
+      try {
+        const res = await api.runImageBlend({
+          base_doc_id: doc.id,
+          blend_doc_id: topId,
+          mode: document.getElementById("ib-mode").value,
+          opacity: parseFloat(document.getElementById("ib-opacity").value),
+          invert_top: document.getElementById("ib-invert-top").checked,
+          protect_bg: document.getElementById("ib-protect-bg").checked,
+        });
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(false);
+        showToast("ImageBlend 图层混合完成");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
   if (pid === "ai_onnx") {
     body.innerHTML = `
       ${tipBox("本地 ONNX / CoreML 宿主 7.0", "支持 StarNet / GraXpert 等生态模型预置参数，在线性空间自动执行可逆 MTF 预拉伸 → 重叠 Hann 滑窗推理 → 无损逆拉伸还原。")}
@@ -2486,6 +2617,14 @@ function renderInspector() {
           <option value="graxpert_bg">GraXpert AI Background 去光害</option>
           <option value="custom" selected>自定义 ONNX 模型直通</option>
         </select>
+      </div>
+      <div class="param-row">
+        <label>开源 AI 模型仓库一键下载 (Open-Source Hub)</label>
+        <div style="display:flex;gap:4px;">
+          <select id="ai-hub-select" style="flex:1;"></select>
+          <button id="btn-ai-hub-download" class="mini-btn" title="下载选中或自定义 URL 的开源 .onnx 权重到本地 models/">下载</button>
+        </div>
+        <input id="ai-hub-url" type="text" placeholder="或输入直链 https://.../model.onnx" style="margin-top:4px;font-size:11px;" />
       </div>
       <div class="param-row">
         <label>上传自定义 .onnx 模型（本地保存至 models/）</label>
@@ -2531,13 +2670,20 @@ function renderInspector() {
 
     const refreshAiStatus = async () => {
       try {
-        const st = await api.aiStatus();
+        const [st, hub] = await Promise.all([api.aiStatus(), api.aiHub()]);
         aiProfiles = st.profiles || {};
         const stEl = document.getElementById("ai-rt-status");
         if (stEl) {
           stEl.textContent = st.available
             ? `ONNX Runtime ${st.version} · ${st.coreml_available ? "CoreML 就绪" : "CPU"}`
             : "ONNX Runtime 未安装";
+        }
+        const hubSel = document.getElementById("ai-hub-select");
+        if (hubSel && hub?.hub) {
+          const installedSet = new Set((st.models || []).map((im) => im.name));
+          hubSel.innerHTML = hub.hub
+            .map((m) => `<option value="${m.id}">${m.name}${installedSet.has(m.filename) ? " [已下载]" : ""}</option>`)
+            .join("");
         }
         const sel = document.getElementById("ai-model-select");
         if (sel) {
@@ -2549,6 +2695,23 @@ function renderInspector() {
       } catch (_) {}
     };
     refreshAiStatus();
+
+    document.getElementById("btn-ai-hub-download")?.addEventListener("click", async (e) => {
+      const customUrl = document.getElementById("ai-hub-url")?.value.trim();
+      const modelId = document.getElementById("ai-hub-select")?.value;
+      e.target.disabled = true;
+      try {
+        const res = await api.aiDownloadModel(customUrl ? { url: customUrl } : { model_id: modelId });
+        await refreshAiStatus();
+        const sel = document.getElementById("ai-model-select");
+        if (sel && res.model?.name) sel.value = res.model.name;
+        showToast(`模型 ${res.model.name} 下载完成 (${res.model.size_kb} KB)`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
 
     document.getElementById("btn-ai-del-model").addEventListener("click", async () => {
       const sel = document.getElementById("ai-model-select");
@@ -3287,6 +3450,27 @@ function initTopbarAndShortcuts() {
     viewport.draw();
   });
 
+  document.getElementById("btn-loupe-toggle")?.addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    store.loupeZoom = store.loupeZoom === 0 ? 4 : store.loupeZoom === 4 ? 8 : 0;
+    updateTopbarControls();
+    viewport.draw();
+    showToast(store.loupeZoom > 0 ? `已开启 ${store.loupeZoom}× 像素放大镜` : "已关闭像素放大镜");
+  });
+
+  document.getElementById("btn-psf-probe")?.addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    store.psfProbeMode = !store.psfProbeMode;
+    updateTopbarControls();
+    viewport.draw();
+  });
+
+  document.getElementById("btn-close-psf-probe")?.addEventListener("click", () => {
+    document.getElementById("psf-probe-card")?.classList.add("hidden");
+  });
+
   const expModal = document.getElementById("export-modal");
   document.getElementById("btn-export-modal").addEventListener("click", () => expModal.classList.remove("hidden"));
   document.getElementById("btn-close-export").addEventListener("click", () => expModal.classList.add("hidden"));
@@ -3384,6 +3568,58 @@ async function bootstrap() {
     () => {
       const cnt = document.getElementById("mk-game-count");
       if (cnt) cnt.textContent = String(store.gameEllipses.length);
+    },
+    async (ix, iy) => {
+      const doc = store.getActiveDoc();
+      if (!doc) return;
+      try {
+        const res = await api.starProbe(doc.id, ix, iy, 15);
+        const card = document.getElementById("psf-probe-card");
+        const metricsEl = document.getElementById("psf-probe-metrics");
+        const chart = document.getElementById("psf-probe-chart");
+        if (card) card.classList.remove("hidden");
+        if (metricsEl) {
+          const satTag = res.saturated ? ` · <span style="color:#e26d6d;">饱和过曝</span>` : "";
+          metricsEl.innerHTML = `质心 (${res.x}, ${res.y}) · FWHM <b>${res.fwhm}px</b> · 偏心率 <b>${res.eccentricity}</b><br/>Moffat β=${res.beta} · θ=${res.theta_deg}° · SNR ${res.snr} · ≈${res.est_mag}m${satTag}`;
+        }
+        if (chart && res.radial_profile?.length) {
+          const c2 = chart.getContext("2d");
+          const w = chart.width;
+          const h = chart.height;
+          c2.clearRect(0, 0, w, h);
+          c2.fillStyle = "#0d1015";
+          c2.fillRect(0, 0, w, h);
+          const pts = res.radial_profile;
+          const maxR = Math.max(1, pts[pts.length - 1].r);
+          // Fitted Moffat curve (amber dashed)
+          c2.save();
+          c2.strokeStyle = "#d49b4b";
+          c2.lineWidth = 1.2;
+          c2.setLineDash([3, 3]);
+          c2.beginPath();
+          pts.forEach((pt, idx) => {
+            const px = 8 + (pt.r / maxR) * (w - 16);
+            const py = h - 8 - Math.max(0, Math.min(1, pt.fit)) * (h - 16);
+            if (idx === 0) c2.moveTo(px, py);
+            else c2.lineTo(px, py);
+          });
+          c2.stroke();
+          c2.restore();
+          // Observed radial intensity curve (cyan solid)
+          c2.strokeStyle = "#4ec9d4";
+          c2.lineWidth = 1.6;
+          c2.beginPath();
+          pts.forEach((pt, idx) => {
+            const px = 8 + (pt.r / maxR) * (w - 16);
+            const py = h - 8 - Math.max(0, Math.min(1, pt.obs)) * (h - 16);
+            if (idx === 0) c2.moveTo(px, py);
+            else c2.lineTo(px, py);
+          });
+          c2.stroke();
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      }
     }
   );
   renderProcessExplorer();

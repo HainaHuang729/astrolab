@@ -14,6 +14,7 @@ import numpy as np
 
 from backend.engine.advanced import apply_defect_map, debanding_reduction, detect_linear_defects
 from backend.engine.background import abe, auto_background_samples, dbe, gradient_correction
+from backend.engine.bxt_lite import bxt_lite_deconvolution
 from backend.engine.color import (
     background_neutralization,
     channel_match,
@@ -42,6 +43,7 @@ from backend.engine.denoise_sharpen import (
     unsharp_mask,
 )
 from backend.engine.geometry import (
+    auto_crop_valid_rect,
     binarize_image,
     convolution_blur,
     geometry_transform,
@@ -140,6 +142,14 @@ def _wrap_simple(func: Callable[..., np.ndarray]) -> Callable[[np.ndarray, dict[
 def _run_abe(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
     out, _ = abe(data, **p)
     return out, {}
+
+
+def _run_bxt_lite(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
+    return bxt_lite_deconvolution(data, **p)
+
+
+def _run_auto_crop(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
+    return auto_crop_valid_rect(data, **p)
 
 
 def _run_dbe(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
@@ -979,6 +989,37 @@ PROCESS_SPECS: list[ProcessSpec] = [
         tip="32-bit 浮点反相 (1 - x)，常用于负片检视暗弱 IFN 分子云或星系外流。",
         params=[],
         fn=lambda d, p: (invert_image(d), {}),
+    ),
+    ProcessSpec(
+        id="bxt_lite",
+        name="BXT-Lite 物理像差修复反卷积",
+        category="降噪、星云分离与锐化",
+        stage="linear",
+        tag="8.5新",
+        tip="基于视场分区真实 2D 经验非对称 PSF 自动修复边角彗差/像散/导星拉线，并解耦独立锐化星点(压晕)与星云细丝(防黑环)。",
+        params=[
+            ParamSpec("correct_only", "仅修复像差与拉线 (Correct Only)", "bool", False),
+            ParamSpec("sharpen_stars", "星点收紧锐化", "float", 0.45, 0.0, 1.0, 0.05),
+            ParamSpec("adjust_halos", "星芒光晕抑制", "float", 0.25, -0.5, 1.0, 0.05),
+            ParamSpec("sharpen_nonstellar", "星云/星系非恒星细节锐化", "float", 0.40, 0.0, 1.0, 0.05),
+            ParamSpec("grid_n", "视场经验 PSF 分区网格", "int", 3, 1, 4, 1),
+            ParamSpec("iterations", "正则化 RL 迭代", "int", 12, 4, 24, 2),
+            ParamSpec("align_channels", "先对齐 RGB 大气/边缘色散", "bool", True),
+        ],
+        fn=_run_bxt_lite,
+    ),
+    ProcessSpec(
+        id="auto_crop",
+        name="AutoCrop 自动有效区裁边",
+        category="几何与通道",
+        stage="utility",
+        tag="8.5新",
+        tip="自动求解多夜旋转叠加/马赛克后的最大无黑边内接有效矩形，一键裁净斜边黑三角。",
+        params=[
+            ParamSpec("threshold", "有效像素检测阈值", "float", 0.0002, 0.0, 0.05, 0.0005),
+            ParamSpec("margin_px", "内缩安全边距 (px)", "int", 2, 0, 16, 1),
+        ],
+        fn=_run_auto_crop,
     ),
     ProcessSpec(
         id="rescale",

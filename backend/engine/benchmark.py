@@ -1069,6 +1069,130 @@ def run_calibration_benchmark() -> dict[str, Any]:
         )
     )
 
+    # 35. BXT-Lite Physical Empirical Non-Symmetric PSF Aberration Correction
+    t0 = time.perf_counter()
+    from backend.engine.bxt_lite import bxt_lite_deconvolution
+
+    rng_bxt = np.random.default_rng(8501)
+    by_g, bx_g = np.mgrid[0:128, 0:128].astype(np.float32)
+    bxt_img = np.full((128, 128, 3), 0.04, dtype=np.float32)
+    theta_rad = np.deg2rad(25.0)
+    c_th, s_th = np.cos(theta_rad), np.sin(theta_rad)
+    for sx, sy, amp in [
+        (24.0, 26.0, 0.72), (62.0, 24.0, 0.68), (102.0, 28.0, 0.70),
+        (26.0, 68.0, 0.74), (66.0, 64.0, 0.80), (104.0, 66.0, 0.65),
+        (28.0, 104.0, 0.66), (68.0, 102.0, 0.71), (102.0, 100.0, 0.73),
+    ]:
+        dx_s = bx_g - sx
+        dy_s = by_g - sy
+        xr = c_th * dx_s + s_th * dy_s
+        yr = -s_th * dx_s + c_th * dy_s
+        star_p = amp * np.exp(-0.5 * ((xr / 2.6) ** 2 + (yr / 1.1) ** 2))
+        bxt_img[..., 0] += star_p * 1.0
+        bxt_img[..., 1] += star_p * 0.95
+        bxt_img[..., 2] += star_p * 0.88
+    # Faint diffuse nebula blob away from stars
+    bxt_img[..., 0] += 0.14 * np.exp(-((bx_g - 46.0) ** 2 + (by_g - 84.0) ** 2) / (2.0 * 11.0 ** 2))
+    bxt_img = np.clip(bxt_img + rng_bxt.normal(0.0, 0.0015, bxt_img.shape).astype(np.float32), 0.0, 1.0)
+    bxt_out, bxt_info = bxt_lite_deconvolution(
+        bxt_img, correct_only=False, sharpen_stars=0.45, adjust_halos=0.20, sharpen_nonstellar=0.35, grid_n=3, iterations=12
+    )
+    ecc_ratio = bxt_info["ecc_after"] / max(bxt_info["ecc_before"], 1e-5)
+    fwhm_ratio = bxt_info["fwhm_after"] / max(bxt_info["fwhm_before"], 1e-5)
+    checks.append(
+        _check_entry(
+            "bxt_lite_empirical_aberration_correction",
+            "BXT-Lite 物理非对称 PSF 像差复原与减拖影锐化",
+            ecc_ratio < 0.90 and fwhm_ratio < 0.85 and float(np.max(bxt_out)) > 0.3,
+            f"偏心率 {bxt_info['ecc_before']:.3f}->{bxt_info['ecc_after']:.3f}, FWHM {bxt_info['fwhm_before']:.2f}->{bxt_info['fwhm_after']:.2f}px",
+            "偏心率下降 >= 10% 且 FWHM 收缩 >= 15%",
+            "构造 25° 导星拖影椭圆星场与弥散星云，验证 BXT-Lite 自动提取局部 2D PSF 将拖影星复原为更圆锐利星点",
+            t0,
+        )
+    )
+
+    # 36. Ha Continuum Subtraction + ImageBlend Analytic Screen Fidelity
+    t0 = time.perf_counter()
+    from backend.engine.color import blend_images, continuum_subtract_blend
+
+    hy_g, hx_g = np.mgrid[0:64, 0:64].astype(np.float32)
+    cs_rgb = np.full((64, 64, 3), 0.04, dtype=np.float32)
+    # Broadband stars across RGB
+    for cx_s, cy_s in [(14, 16), (48, 18), (18, 48)]:
+        sp = 0.55 * np.exp(-((hx_g - cx_s) ** 2 + (hy_g - cy_s) ** 2) / (2.0 * 2.0 ** 2))
+        cs_rgb[..., 0] += sp
+        cs_rgb[..., 1] += sp * 0.92
+        cs_rgb[..., 2] += sp * 0.85
+    pure_ha = 0.28 * np.exp(-((hx_g - 34.0) ** 2 / (2.0 * 8.0 ** 2) + (hy_g - 34.0) ** 2 / (2.0 * 4.0 ** 2)))
+    ha_frame = np.clip(0.42 * cs_rgb[..., 0] + pure_ha, 0.0, 1.0).astype(np.float32)
+    cs_blended, clean_ha, cs_info = continuum_subtract_blend(
+        cs_rgb, ha_frame, k_scale=0.0, ha_boost=0.85, hb_ratio=0.15, bg_threshold_sigma=0.8, protect_stars=True
+    )
+    ha_fil_gain = float(np.mean(cs_blended[30:38, 30:38, 0])) - float(np.mean(cs_rgb[30:38, 30:38, 0]))
+    star_red_delta = abs(float(cs_blended[16, 14, 0]) - float(cs_rgb[16, 14, 0]))
+    screen_test = blend_images(cs_rgb, cs_rgb * 0.5, mode="screen", opacity=1.0)
+    screen_exact = 1.0 - (1.0 - cs_rgb) * (1.0 - cs_rgb * 0.5)
+    screen_err = float(np.max(np.abs(screen_test - screen_exact)))
+    checks.append(
+        _check_entry(
+            "continuum_subtraction_and_image_blend",
+            "Ha 连续谱回归扣除净注入与 ImageBlend 解析混合",
+            abs(cs_info["k_used"] - 0.42) < 0.14 and ha_fil_gain > 0.10 and star_red_delta < 0.04 and screen_err < 1e-4,
+            f"k={cs_info['k_used']:.3f}(真0.420), Ha纤维增亮=+{ha_fil_gain:.3f}, 星核漂移={star_red_delta:.4f}, Screen误差={screen_err:.1e}",
+            "|k - 0.42| < 0.14, 发射线增强 > 0.10, 星点漂移 < 0.04, Screen误差 < 1e-4",
+            "构造含 0.42×R 连续谱星点的窄带 Ha 帧与 Screen 混合基准，验证纯发射线剥离、星点零泛红与解析精度",
+            t0,
+        )
+    )
+
+    # 37. AutoCrop Maximal Inscribed Valid Rectangle
+    t0 = time.perf_counter()
+    from backend.engine.geometry import auto_crop_valid_rect
+
+    rag = np.full((80, 100, 3), 0.18, dtype=np.float32)
+    rag[:7, :, :] = 0.0
+    rag[-9:, :, :] = 0.0
+    rag[:, :11, :] = 0.0
+    rag[:, -8:, :] = 0.0
+    # Corner diagonal wedge zero
+    rag[:12, :15, :] = 0.0
+    cropped_img, crop_info = auto_crop_valid_rect(rag, threshold=1e-4, margin_px=1)
+    expected_inner_area = (80 - 16) * (100 - 19)
+    crop_area = cropped_img.shape[0] * cropped_img.shape[1]
+    area_keep_pct = 100.0 * crop_area / max(1, expected_inner_area)
+    checks.append(
+        _check_entry(
+            "auto_crop_maximal_valid_rect",
+            "AutoCrop 叠片黑边最大内接有效矩形裁剪",
+            crop_info["crop_shape"] != crop_info["orig_shape"] and float(np.min(cropped_img)) > 0.10 and area_keep_pct >= 88.0,
+            f"{crop_info['orig_shape']} -> {crop_info['crop_shape']}, 最低有效值={float(np.min(cropped_img)):.2f}, 有效保留={area_keep_pct:.1f}%",
+            "零黑边残留(min > 0.10) 且有效区保留率 >= 88%",
+            "构造带不规则四边黑边与缺角楔形暗区的叠片画幅，验证 O(HW) 单调栈最大内接矩形全自动干净裁切",
+            t0,
+        )
+    )
+
+    # 38. Single-Star Moffat PSF Probe & Open-Source AI Model Hub Registry
+    t0 = time.perf_counter()
+    from backend.engine.ai_onnx import OPEN_SOURCE_MODEL_HUB
+    from backend.engine.diagnostics import probe_single_star_psf
+
+    py_g, px_g = np.mgrid[0:64, 0:64].astype(np.float32)
+    probe_star = (0.03 + 0.78 * np.exp(-0.5 * (((px_g - 32.3) / 1.9) ** 2 + ((py_g - 30.7) / 1.5) ** 2))).astype(np.float32)
+    probe_res = probe_single_star_psf(probe_star, 32.0, 31.0, box_radius=15)
+    centroid_err = float(np.hypot(probe_res["x"] - 32.3, probe_res["y"] - 30.7))
+    checks.append(
+        _check_entry(
+            "single_star_psf_probe_and_ai_hub",
+            "交互式单星 Moffat PSF 测光探针与开源 AI 模型仓",
+            centroid_err < 0.6 and 2.5 <= probe_res["fwhm"] <= 6.0 and len(probe_res["radial_profile"]) >= 15 and len(OPEN_SOURCE_MODEL_HUB) >= 2,
+            f"质心误差={centroid_err:.2f}px, FWHM={probe_res['fwhm']}px, 偏心率={probe_res['eccentricity']}, AI仓={len(OPEN_SOURCE_MODEL_HUB)}模型",
+            "质心误差 < 0.6px, FWHM 2.5–6.0px, 径向剖面 >= 15点, Hub >= 2 模型",
+            "点击真值椭圆单星坐标，验证局域 Moffat 2D PSF 拟合法质心/FWHM/径向亮度剖面反演精度与开源 Hub 注册表",
+            t0,
+        )
+    )
+
     passed = sum(1 for c in checks if c["passed"])
     total = len(checks)
     return {

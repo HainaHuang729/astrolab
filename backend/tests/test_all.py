@@ -207,7 +207,7 @@ def test_fastapi_end_to_end():
     workspace.documents.clear()
     client = TestClient(app)
 
-    assert client.get("/api/health").json() == {"status": "ok"}
+    assert client.get("/api/health").json()["status"] == "ok"
 
     # Create demo document
     r_demo = client.post("/api/documents/demo")

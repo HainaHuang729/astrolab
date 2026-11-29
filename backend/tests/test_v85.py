@@ -101,6 +101,14 @@ def test_v85_api_routes_hub_benchmark_and_cli(tmp_path: Path, monkeypatch):
     health = client.get("/api/health")
     assert health.status_code == 200 and health.json()["version"] == "8.5.0"
 
+    cat_res = client.get("/api/processes/catalog")
+    assert cat_res.status_code == 200
+    procs = cat_res.json()["processes"]
+    assert all(p.get("tier") in ("basic", "pro") for p in procs)
+    assert sum(1 for p in procs if p["tier"] == "basic") >= 10
+    assert sum(1 for p in procs if p["tier"] == "pro") >= 10
+    assert not any(("新" in p.get("tag", "")) or ("1.9.6" in p.get("tag", "")) for p in procs)
+
     # Build doc + Ha doc
     yy, xx = np.mgrid[0:72, 0:72].astype(np.float32)
     rgb = np.full((72, 72, 3), 0.04, dtype=np.float32)

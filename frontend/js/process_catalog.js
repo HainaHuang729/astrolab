@@ -1,0 +1,127 @@
+/** Stage-ordered AstroLab process taxonomy distinguishing Basic (18) and Pro (45) darkroom workflows. */
+
+export const PROCESS_CATEGORIES = [
+  {
+    id: "preprocess",
+    title: "① 预处理与裁边",
+    items: [
+      { id: "auto_crop", name: "AutoCrop 自动裁边", tag: "裁边", tier: "basic", stage: "utility", wfGroup: "gc", keywords: "crop border stack black margin" },
+      { id: "geometry", name: "几何裁剪与旋转", tag: "裁剪", tier: "basic", stage: "utility", wfGroup: "gc", keywords: "rotate flip bin crop" },
+      { id: "debayer", name: "Bayer 拜耳解马赛克", tag: "CFA", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "rggb bayer osc raw" },
+      { id: "debanding", name: "CMOS 条纹去噪", tag: "条纹", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "canon banding horizontal vertical" },
+      { id: "linear_defect", name: "LinearDefect 坏列修复", tag: "坏列", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "defect column row hot" },
+      { id: "cosmetic_correction", name: "坏点与热噪修复", tag: "热噪", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "cosmetic hot cold pixel" },
+    ],
+  },
+  {
+    id: "bg_color_linear",
+    title: "② 背景与色彩校准",
+    items: [
+      { id: "gc", name: "GC 多尺度去光害", tag: "去光害", tier: "basic", stage: "linear", wfGroup: "gc", keywords: "gradient background light pollution" },
+      { id: "spcc", name: "SPCC 光谱色彩校准", tag: "校色", tier: "basic", stage: "linear", wfGroup: "spcc", keywords: "color calibration white balance g2v" },
+      { id: "scnr", name: "SCNR 去绿噪", tag: "去绿", tier: "basic", stage: "nonlinear", wfGroup: "spcc", keywords: "green cast removal" },
+      { id: "mgc", name: "MGC 参考巡天去光害", tag: "巡天", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "hips dss2 panstarrs ifn gradient" },
+      { id: "abe", name: "ABE 自动背景提取", tag: "多项式", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "polynomial background" },
+      { id: "dbe", name: "DBE 交互背景提取", tag: "TPS", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "samples manual tps background" },
+      { id: "spfc", name: "SPFC 光谱通量定标", tag: "通量", tier: "pro", stage: "linear", wfGroup: "spcc", keywords: "flux gaia photometry zp" },
+      { id: "linear_fit", name: "LinearFit 通道拟合", tag: "拟合", tier: "pro", stage: "linear", wfGroup: "spcc", keywords: "channel match linear fit" },
+      { id: "bg_neutral", name: "背景中和 (BN)", tag: "中和", tier: "pro", stage: "linear", wfGroup: "spcc", keywords: "background neutralization" },
+      { id: "color_calib", name: "传统色彩校准 (CC)", tag: "CC", tier: "pro", stage: "linear", wfGroup: "spcc", keywords: "color calibration white reference" },
+      { id: "channel_match", name: "ChannelMatch 色散对齐", tag: "对齐", tier: "pro", stage: "linear", wfGroup: "spcc", keywords: "dispersion rgb shift align" },
+    ],
+  },
+  {
+    id: "restore_denoise",
+    title: "③ 像差复原、降噪与分离",
+    items: [
+      { id: "bxt_lite", name: "BXT-Lite 像差复原锐化", tag: "像差", tier: "basic", stage: "linear", wfGroup: "bxt_lite", keywords: "blurxterminator psf coma trailing sharpen" },
+      { id: "mlt", name: "MLT 多尺度小波降噪", tag: "小波", tier: "basic", stage: "linear", wfGroup: "bxt_lite", keywords: "wavelet denoise smooth" },
+      { id: "star_sep", name: "星点/星云分离与回填", tag: "星云", tier: "basic", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "starless stars separate screen" },
+      { id: "star_reduce", name: "星点缩星 (StarReduce)", tag: "缩星", tier: "basic", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "shrink star reduction" },
+      { id: "multiscale_tgv", name: "MultiscaleTGV 保边降噪", tag: "保边", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "tgv edge denoise multiscale" },
+      { id: "mmt", name: "MMT 多尺度中值降噪", tag: "中值", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "median wavelet denoise" },
+      { id: "tgv_denoise", name: "TGV 总变分降噪", tag: "TV", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "total variation denoise" },
+      { id: "acdnr", name: "ACDNR 自适应降噪", tag: "自适应", tier: "pro", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "chrominance luminance denoise" },
+      { id: "dynamic_psf_deconv", name: "DynamicPSF 自动反卷积", tag: "自动PSF", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "psf deconvolution rl" },
+      { id: "spatially_variant_deconv", name: "3×3 Moffat 空间反卷积", tag: "网格", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "moffat grid spatial deconv" },
+      { id: "deconv", name: "Richardson-Lucy 反卷积", tag: "RL", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "deconvolution sharpen" },
+      { id: "unsharp_mask", name: "UnsharpMask 锐化", tag: "USM", tier: "pro", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "unsharp sharpen detail" },
+      { id: "convolution", name: "Convolution 椭圆高斯卷积", tag: "卷积", tier: "pro", stage: "utility", wfGroup: "bxt_lite", keywords: "blur gaussian mask soften" },
+      { id: "morphological_transform", name: "形态学核变换", tag: "形态学", tier: "pro", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "erode dilate median morph" },
+    ],
+  },
+  {
+    id: "stretch_hdr",
+    title: "④ 拉伸与动态范围",
+    items: [
+      { id: "mas", name: "MAS 自适应一键拉伸", tag: "自适应", tier: "basic", stage: "nonlinear", wfGroup: "mas", keywords: "stretch nonlinear auto" },
+      { id: "ghs", name: "GHS 广义双曲拉伸", tag: "双曲", tier: "basic", stage: "nonlinear", wfGroup: "mas", keywords: "generalized hyperbolic stretch" },
+      { id: "curves", name: "Curves 样条曲线", tag: "曲线", tier: "basic", stage: "nonlinear", wfGroup: "curves", keywords: "spline contrast saturation curve" },
+      { id: "hdrmt", name: "HDRMT 多尺度防过曝", tag: "HDR", tier: "basic", stage: "nonlinear", wfGroup: "mas", keywords: "core compress galaxy hdr" },
+      { id: "lhe", name: "LHE 局部对比度增强", tag: "LHE", tier: "basic", stage: "nonlinear", wfGroup: "mas", keywords: "local histogram contrast detail" },
+      { id: "histogram", name: "Histogram 经典 MTF", tag: "HT", tier: "pro", stage: "nonlinear", wfGroup: "mas", keywords: "mtf shadows midtones" },
+      { id: "masked_stretch", name: "MaskedStretch 保护拉伸", tag: "防膨胀", tier: "pro", stage: "nonlinear", wfGroup: "mas", keywords: "masked iterative stretch" },
+      { id: "arcsinh", name: "Arcsinh 保色拉伸", tag: "星色", tier: "pro", stage: "nonlinear", wfGroup: "mas", keywords: "asinh color preserve stretch" },
+      { id: "exp_transform", name: "Exponential 暗晕提亮", tag: "暗晕", tier: "pro", stage: "nonlinear", wfGroup: "mas", keywords: "smi pip faint dust" },
+      { id: "rescale", name: "Rescale 动态范围归一化", tag: "归一化", tier: "pro", stage: "utility", wfGroup: "mas", keywords: "normalize clip rescale" },
+      { id: "dark_structure_enhance", name: "暗尘埃结构增强 (DSE)", tag: "DSE", tier: "pro", stage: "nonlinear", wfGroup: "mas", keywords: "dark dust nebula lane" },
+    ],
+  },
+  {
+    id: "color_blend",
+    title: "⑤ 色彩精修与图层融合",
+    items: [
+      { id: "color_saturation", name: "ColorSaturation 饱和度", tag: "饱和", tier: "basic", stage: "nonlinear", wfGroup: "curves", keywords: "saturation hue vibrance" },
+      { id: "selective_color", name: "SelectiveColor 分色精调", tag: "分色", tier: "basic", stage: "nonlinear", wfGroup: "curves", keywords: "cmy hsl reds cyans selective" },
+      { id: "continuum_blend", name: "Ha 连续谱扣除与注入", tag: "Ha", tier: "basic", stage: "linear", wfGroup: "curves", keywords: "continuum subtraction halpha hb blend" },
+      { id: "image_blend", name: "ImageBlend 多图层混合", tag: "混合", tier: "basic", stage: "utility", wfGroup: "curves", keywords: "screen soft light overlay blend layers" },
+      { id: "nbn", name: "NBN 窄带调色板", tag: "SHO", tier: "pro", stage: "nonlinear", wfGroup: "curves", keywords: "hoo sho hso foraxx palette" },
+      { id: "correct_magenta_stars", name: "品红星点校正", tag: "去品红", tier: "pro", stage: "nonlinear", wfGroup: "curves", keywords: "magenta stars narrowband" },
+      { id: "channels", name: "通道拆分 / LRGB 合成", tag: "通道", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "rgb lab hsv split combine lrgb" },
+    ],
+  },
+  {
+    id: "pro_lab",
+    title: "⑥ 蒙版、测绘、多帧与 AI",
+    items: [
+      { id: "mask", name: "蒙版与 GAME 椭圆选区", tag: "蒙版", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "starmask range colormask game mask" },
+      { id: "pixelmath", name: "PixelMath 像素公式", tag: "公式", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "expression ast math" },
+      { id: "clone_stamp", name: "CloneStamp 32-bit 修补", tag: "修补", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "clone stamp paint dust satellite" },
+      { id: "astrometry", name: "WCS 盲解与星图标注", tag: "测绘", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "plate solve wcs sip gaia catalog" },
+      { id: "aberration", name: "像场九宫格与智能顾问", tag: "诊断", tier: "pro", stage: "utility", wfGroup: "bxt_lite", keywords: "tilt fwhm aberration 3x3 inspector" },
+      { id: "ai_onnx", name: "本地 ONNX / CoreML 模型", tag: "AI", tier: "pro", stage: "utility", wfGroup: "bxt_lite", keywords: "onnx coreml starnet graxpert hub download" },
+      { id: "star_align", name: "StarAlignment 跨夜配准", tag: "配准", tier: "pro", stage: "linear", wfGroup: "stacking", keywords: "register align tps multi-night" },
+      { id: "nsg", name: "NSG 测光梯度对齐", tag: "NSG", tier: "pro", stage: "linear", wfGroup: "stacking", keywords: "normalized scale gradient photometry" },
+      { id: "hdr_comp", name: "HDRComposition 多曝光融合", tag: "多曝光", tier: "pro", stage: "linear", wfGroup: "stacking", keywords: "hdr core multi exposure" },
+      { id: "comet_align", name: "CometAlignment 彗星分离", tag: "彗星", tier: "pro", stage: "linear", wfGroup: "stacking", keywords: "comet stars separate" },
+      { id: "dynamic_align", name: "DynamicAlignment 控制点配准", tag: "控点", tier: "pro", stage: "utility", wfGroup: "stacking", keywords: "control points homography" },
+      { id: "invert", name: "Invert 图像反相", tag: "反相", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "invert negative ifn" },
+      { id: "binarize", name: "Binarize 二值化阈值", tag: "二值", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "binary threshold mask" },
+      { id: "local_open", name: "本地直读与工艺图标库", tag: "本地", tier: "pro", stage: "utility", wfGroup: "export", keywords: "finder local process icon macos app" },
+    ],
+  },
+];
+
+export const PROCESS_TITLES = Object.fromEntries(
+  PROCESS_CATEGORIES.flatMap((cat) => cat.items.map((item) => [item.id, item.name]))
+);
+
+const _META_MAP = Object.fromEntries(
+  PROCESS_CATEGORIES.flatMap((cat) => cat.items.map((item) => [item.id, { ...item, categoryTitle: cat.title }]))
+);
+
+export function getProcessMeta(id) {
+  return _META_MAP[id] || null;
+}
+
+export function getTierCounts() {
+  let basic = 0;
+  let pro = 0;
+  for (const cat of PROCESS_CATEGORIES) {
+    for (const item of cat.items) {
+      if (item.tier === "basic") basic += 1;
+      else pro += 1;
+    }
+  }
+  return { basic, pro, total: basic + pro };
+}

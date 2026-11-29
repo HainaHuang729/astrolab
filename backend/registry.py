@@ -114,6 +114,7 @@ class ProcessSpec:
     tip: str
     params: list[ParamSpec]
     fn: Callable[[np.ndarray, dict[str, Any]], tuple[np.ndarray, dict[str, Any]]]
+    tier: str = "pro"  # basic | pro
     custom_ui: bool = False
     disables_stf: bool = False
     aliases: list[str] = field(default_factory=list)
@@ -124,6 +125,7 @@ class ProcessSpec:
             "name": self.name,
             "category": self.category,
             "stage": self.stage,
+            "tier": self.tier,
             "tag": self.tag,
             "tip": self.tip,
             "custom_ui": self.custom_ui,
@@ -248,7 +250,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="几何裁剪 / 旋转 / Binning",
         category="几何与通道",
         stage="utility",
-        tag="Crop",
+        tier="basic",
+        tag="裁剪",
         tip="归一化裁剪黑边、旋转构图或整数倍 Binning 合并像素提升信噪比。",
         params=[
             ParamSpec("crop_x", "左边界 (X 比例)", "float", 0.0, 0.0, 0.9, 0.01),
@@ -315,7 +318,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="GC 多尺度去光害",
         category="背景与色彩 (线性)",
         stage="linear",
-        tag="1.9新",
+        tier="basic",
+        tag="去光害",
         tip="无需手动选点，自动识别星点与星云结构并剥离城市光害梯度。",
         aliases=["gc"],
         custom_ui=True,
@@ -373,7 +377,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="SPCC 光谱色彩校准",
         category="背景与色彩 (线性)",
         stage="linear",
-        tag="1.9新",
+        tier="basic",
+        tag="色彩校准",
         tip="检测视场未饱和恒星孔径光度并中和天光，还原真实的星色与星云色彩。",
         custom_ui=True,
         params=[
@@ -388,7 +393,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="SPFC 光谱通量定标",
         category="背景与色彩 (线性)",
         stage="linear",
-        tag="1.9新",
+        tag="通量定标",
         tip="基于 Gaia/SQLite 星表星等拟合各通道绝对光谱通量比例并写入 FITS SPFC 定标系数。",
         custom_ui=True,
         params=[
@@ -449,6 +454,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="SCNR 去绿噪",
         category="背景与色彩 (线性)",
         stage="nonlinear",
+        tier="basic",
         tag="去绿",
         tip="快速消除暗部或窄带合成中多余的绿色偏色噪点。",
         custom_ui=True,
@@ -464,6 +470,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="色彩饱和度 (ColorSaturation)",
         category="背景与色彩 (线性)",
         stage="nonlinear",
+        tier="basic",
         tag="饱和",
         tip="按色相区间精准提升红(Ha)/金(SII)/青(OIII)/蓝星点饱和度，并自动保护暗空不产生彩噪。",
         params=[
@@ -490,7 +497,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="SelectiveColor 分色精调",
         category="背景与色彩 (线性)",
         stage="nonlinear",
-        tag="1.9新",
+        tier="basic",
+        tag="分色",
         tip="PixInsight 1.9.x 同款按红/黄/绿/青/蓝/品红及亮暗调区单独调控 CMY 偏色、明度、饱和度与对比度。",
         params=[
             ParamSpec(
@@ -527,7 +535,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="MAS 多尺度自适应拉伸",
         category="拉伸与动态范围",
         stage="nonlinear",
-        tag="1.9新",
+        tier="basic",
+        tag="自适应",
         tip="一键式自适应多尺度拉伸，提亮暗弱星云同时保护高亮核心与星色。",
         custom_ui=True,
         disables_stf=True,
@@ -606,7 +615,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="广义双曲拉伸 (GHS)",
         category="拉伸与动态范围",
         stage="nonlinear",
-        tag="非线性",
+        tier="basic",
+        tag="双曲拉伸",
         tip="精细控制对称枢轴 SP 与暗部/高光保护区间。",
         custom_ui=True,
         disables_stf=True,
@@ -624,6 +634,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="HDR 多尺度压缩",
         category="拉伸与动态范围",
         stage="nonlinear",
+        tier="basic",
         tag="防过曝",
         tip="压缩星系/星云明亮核心动态范围，凸显隐藏暗尘埃带。",
         custom_ui=True,
@@ -640,6 +651,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="局部对比度增强",
         category="拉伸与动态范围",
         stage="nonlinear",
+        tier="basic",
         tag="LHE",
         tip="局部直方图均衡化，增强星云丝状纹理对比度。",
         custom_ui=True,
@@ -656,7 +668,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="MLT 多尺度小波降噪",
         category="降噪、星云分离与锐化",
         stage="linear",
-        tag="小波",
+        tier="basic",
+        tag="小波降噪",
         tip="在 À trous 小波空间按尺度抑制背景噪点，避免涂抹星点细节。",
         custom_ui=True,
         params=[],
@@ -695,8 +708,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="MultiscaleTGV 多尺度保边降噪",
         category="降噪、星云分离与锐化",
         stage="linear",
-        tag="1.9.6",
-        tip="PixInsight 1.9.6 同款分尺度小波域 TGV 正则化平滑 + Sobel 边缘锁定保护，大尺度平滑暗场且毫发毕现保留星核与细丝。",
+        tag="保边降噪",
+        tip="多尺度小波域 TGV 正则化平滑 + Sobel 边缘锁定保护，大尺度平滑暗场且毫发毕现保留星核与细丝。",
         params=[
             ParamSpec("n_scales", "小波分解层数", "int", 4, 2, 6, 1),
             ParamSpec("strength", "基础 TV 降噪强度", "float", 0.045, 0.005, 0.20, 0.005),
@@ -758,6 +771,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="星点缩星",
         category="降噪、星云分离与锐化",
         stage="nonlinear",
+        tier="basic",
         tag="缩星",
         tip="用形态学星点蒙版收敛过大的星点直径，让星云主体更突出。",
         custom_ui=True,
@@ -888,7 +902,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="3×3 Moffat 空间变化反卷积",
         category="降噪、星云分离与锐化",
         stage="linear",
-        tag="5.0新",
+        tag="空间反卷积",
         tip="基于 2D 椭圆 Moffat(β) 模型分 3×3 子域实测 PSF，针对视场中心与边角不同像差独立执行 RL 反卷积。",
         params=[
             ParamSpec("grid_n", "分块网格密度", "int", 3, 2, 4, 1),
@@ -904,7 +918,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="Canon/CMOS 条纹去噪",
         category="降噪、星云分离与锐化",
         stage="linear",
-        tag="5.5新",
+        tag="条纹去噪",
         tip="消除单反与 CMOS 传感器行/列方向固定条纹底噪 (Band Noise)，保留星云梯度与星点高光。",
         params=[
             ParamSpec("amount", "去条纹强度", "float", 0.8, 0.0, 1.0, 0.05),
@@ -930,7 +944,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="LinearDefect 坏列/坏行修复",
         category="降噪、星云分离与锐化",
         stage="linear",
-        tag="5.5新",
+        tag="坏列修复",
         tip="基于横向/纵向中值剖面 MAD 自动定位异常坏列或热像素条纹列，并邻域线性插值修复。",
         params=[
             ParamSpec("sigma_threshold", "检测敏感度 (σ)", "float", 4.0, 1.5, 12.0, 0.5),
@@ -961,7 +975,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="ExponentialTransform 暗晕提亮",
         category="拉伸与动态范围",
         stage="nonlinear",
-        tag="5.5新",
+        tag="暗晕增强",
         disables_stf=True,
         tip="PixInsight 指数增强 (PIP/SMI)，温和拉出极暗分子云与星系外晕同时防止核心过曝。",
         params=[
@@ -985,7 +999,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="Invert 图像反相",
         category="几何与通道",
         stage="utility",
-        tag="6.5新",
+        tag="图像反相",
         tip="32-bit 浮点反相 (1 - x)，常用于负片检视暗弱 IFN 分子云或星系外流。",
         params=[],
         fn=lambda d, p: (invert_image(d), {}),
@@ -995,7 +1009,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="BXT-Lite 物理像差修复反卷积",
         category="降噪、星云分离与锐化",
         stage="linear",
-        tag="8.5新",
+        tier="basic",
+        tag="像差修复",
         tip="基于视场分区真实 2D 经验非对称 PSF 自动修复边角彗差/像散/导星拉线，并解耦独立锐化星点(压晕)与星云细丝(防黑环)。",
         params=[
             ParamSpec("correct_only", "仅修复像差与拉线 (Correct Only)", "bool", False),
@@ -1013,7 +1028,8 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="AutoCrop 自动有效区裁边",
         category="几何与通道",
         stage="utility",
-        tag="8.5新",
+        tier="basic",
+        tag="自动裁边",
         tip="自动求解多夜旋转叠加/马赛克后的最大无黑边内接有效矩形，一键裁净斜边黑三角。",
         params=[
             ParamSpec("threshold", "有效像素检测阈值", "float", 0.0002, 0.0, 0.05, 0.0005),
@@ -1026,7 +1042,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="Rescale 动态范围归一化",
         category="拉伸与动态范围",
         stage="utility",
-        tag="6.5新",
+        tag="归一化",
         tip="将像素区间线性拉伸映射至 [0.0, 1.0]，消除余量浪费或低对比度蒙版。",
         params=[
             ParamSpec("low_pct", "低端百分位 (%)", "float", 0.0, 0.0, 25.0, 0.5),
@@ -1039,7 +1055,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="Convolution 椭圆高斯卷积",
         category="降噪、星云分离与锐化",
         stage="utility",
-        tag="6.5新",
+        tag="高斯卷积",
         tip="支持倾角与形状因子的广义二维高斯平滑核，常用于蒙版羽化与底噪模糊。",
         params=[
             ParamSpec("sigma_x", "水平标准差 σx", "float", 2.0, 0.3, 15.0, 0.2),
@@ -1054,7 +1070,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
         name="Binarize 二值化阈值",
         category="几何与通道",
         stage="utility",
-        tag="6.5新",
+        tag="二值化",
         tip="按设定线性阈值将图像或蒙版硬切分为 0.0 / 1.0。",
         params=[
             ParamSpec("threshold", "二值化阈值", "float", 0.5, 0.01, 0.99, 0.02),

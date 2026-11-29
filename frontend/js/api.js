@@ -1,4 +1,4 @@
-/** REST API client for AstroLab 2.0 backend. */
+/** REST API client for AstroLab backend. */
 
 async function requestJSON(url, options = {}) {
   const res = await fetch(url, options);

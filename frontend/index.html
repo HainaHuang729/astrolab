@@ -14,7 +14,10 @@
         <div class="brand">
           <span class="brand-mark" aria-hidden="true"></span>
           <span class="brand-name">AstroLab</span>
-          <span class="brand-sub">32-bit Linear Studio</span>
+        </div>
+        <div class="mode-switch" role="group" aria-label="工作模式">
+          <button id="btn-mode-basic" class="mode-btn active" title="基础模式：聚焦 18 项日常出片核心流程">基础</button>
+          <button id="btn-mode-pro" class="mode-btn" title="专业模式：解锁全部 63 项 PixInsight 级科研、测绘与 AI 模块">专业</button>
         </div>
         <div class="divider-v"></div>
         <label class="btn btn-subtle" title="打开 FITS / XISF / TIFF / RAW / PNG">
@@ -23,20 +26,20 @@
         </label>
         <button id="btn-load-demo" class="btn btn-amber" title="生成含光害梯度与星云的 32-bit 线性测试帧">示例星云</button>
         <button id="btn-open-stacking" class="btn btn-cyan" title="打开 WBPP 3.0 校准、配准与叠加工作台">WBPP 叠加</button>
-        <button id="btn-open-mosaic" class="btn btn-subtle" title="多面板星野重叠配准与无缝马赛克拼接">马赛克</button>
-        <button id="btn-open-blink" class="btn btn-subtle" title="多帧快速闪烁挑片与 FWHM/拉线质量检查">Blink 挑片</button>
-        <button id="btn-open-benchmark" class="btn btn-subtle" title="运行 38 项物理真值反演测试，验证所有核心算法精确性">算法校准</button>
+        <button id="btn-open-mosaic" class="btn btn-subtle pro-only" title="多面板星野重叠配准与无缝马赛克拼接">马赛克</button>
+        <button id="btn-open-blink" class="btn btn-subtle pro-only" title="多帧快速闪烁挑片与 FWHM/拉线质量检查">Blink 挑片</button>
+        <button id="btn-open-benchmark" class="btn btn-subtle pro-only" title="运行 38 项物理真值反演测试，验证所有核心算法精确性">算法校准</button>
       </div>
 
       <div class="topbar-group">
         <button id="btn-stf-toggle" class="btn btn-toggle active" title="无损自动屏幕拉伸预览 (快捷键: A)">STF</button>
-        <button id="btn-stf-link" class="btn btn-toggle active" title="联动 RGB 通道进行 STF 拉伸">联动</button>
-        <button id="btn-stf-bake" class="btn btn-subtle" title="将当前 STF 拉伸固化写入像素">固化STF</button>
+        <button id="btn-stf-link" class="btn btn-toggle active pro-only" title="联动 RGB 通道进行 STF 拉伸">联动</button>
+        <button id="btn-stf-bake" class="btn btn-subtle pro-only" title="将当前 STF 拉伸固化写入像素">固化STF</button>
         <div class="divider-v"></div>
         <button id="btn-split-toggle" class="btn btn-toggle" title="左右分屏对比处理前后 (或按住空格键闪烁对比)">分屏</button>
-        <button id="btn-mask-overlay" class="btn btn-toggle" title="显示或隐藏当前绑定蒙版的保护区域">蒙版</button>
-        <button id="btn-wcs-overlay" class="btn btn-toggle" title="在视口叠加 J2000 天球坐标网与梅西耶/NGC 天体标注">星图</button>
-        <div class="divider-v"></div>
+        <button id="btn-mask-overlay" class="btn btn-toggle pro-only" title="显示或隐藏当前绑定蒙版的保护区域">蒙版</button>
+        <button id="btn-wcs-overlay" class="btn btn-toggle pro-only" title="在视口叠加 J2000 天球坐标网与梅西耶/NGC 天体标注">星图</button>
+        <div class="divider-v pro-only"></div>
         <button id="btn-undo" class="btn btn-subtle" title="撤销 (⌘Z)" disabled>撤销</button>
         <button id="btn-redo" class="btn btn-subtle" title="重做 (⌘⇧Z)" disabled>重做</button>
         <button id="btn-export-modal" class="btn btn-subtle" disabled>导出</button>
@@ -44,23 +47,23 @@
     </header>
 
     <!-- Guided Workflow Ribbon + 1-Click Auto Pipeline -->
-    <nav class="workflow-ribbon" aria-label="新手引导流程">
+    <nav class="workflow-ribbon" aria-label="天文后期处理动线">
       <div class="workflow-steps">
-        <span class="wf-group-tag">线性阶段</span>
-        <button class="wf-pill" data-wf="stacking" title="多帧 Bias/Dark/Flat 校准与配准叠加">① 校准叠加</button>
+        <span class="wf-group-tag">线性</span>
+        <button class="wf-pill" data-wf="stacking" title="多帧 Bias/Dark/Flat 校准与配准叠加">① 叠加</button>
         <span class="wf-arrow">›</span>
-        <button class="wf-pill" data-wf="gc" title="新一代多尺度自动去光害 (GradientCorrection)">② 自动去光害</button>
+        <button class="wf-pill" data-wf="gc" title="AutoCrop 自动裁边与多尺度去光害 (GC / MGC)">② 裁边/去光害</button>
         <span class="wf-arrow">›</span>
-        <button class="wf-pill" data-wf="spcc" title="光谱星点色彩校准 (SPCC)">③ 色彩校准</button>
+        <button class="wf-pill" data-wf="spcc" title="光谱色彩校准 (SPCC) 与 SCNR 去绿">③ 校色</button>
         <span class="wf-arrow">›</span>
-        <button class="wf-pill" data-wf="mlt" title="小波降噪或星云分离 (StarSep)">④ 降噪/分离</button>
+        <button class="wf-pill" data-wf="bxt_lite" title="BXT-Lite 物理像差复原、小波降噪与星点分离">④ 复原/降噪</button>
         <span class="wf-sep"></span>
         <span class="wf-group-tag wf-nonlin">非线性</span>
-        <button class="wf-pill" data-wf="mas" title="多尺度自适应拉伸 (MultiscaleAdaptiveStretch)">⑤ 自适应拉伸</button>
+        <button class="wf-pill" data-wf="mas" title="MAS / GHS 自适应非破坏拉伸与 HDR 防过曝">⑤ 拉伸</button>
         <span class="wf-arrow">›</span>
-        <button class="wf-pill" data-wf="curves" title="曲线调色、SCNR 去绿或窄带 NBN">⑥ 精细调色</button>
+        <button class="wf-pill" data-wf="curves" title="曲线、分色、Ha 连续谱注入与 ImageBlend 图层融合">⑥ 调色/混合</button>
         <span class="wf-arrow">›</span>
-        <button class="wf-pill" data-wf="export" title="导出 16/32-bit 成品或保存 CLI 配方">⑦ 导出/配方</button>
+        <button class="wf-pill" data-wf="export" title="导出 16/32-bit 成品或保存配方">⑦ 导出</button>
       </div>
       <div class="workflow-auto">
         <select id="auto-preset-select" title="选择一键智能后期方案">
@@ -80,8 +83,8 @@
           <div class="section-header">
             <span>打开的图像</span>
             <div class="header-actions">
-              <button id="btn-save-project" class="mini-btn" title="保存含历史节点与蒙版的 .astrolab 工程文件">保存工程</button>
-              <label class="mini-btn" title="打开 .astrolab 工程并非破坏式恢复全部历史">
+              <button id="btn-save-project" class="mini-btn pro-only" title="保存含历史节点与蒙版的 .astrolab 工程文件">保存工程</button>
+              <label class="mini-btn pro-only" title="打开 .astrolab 工程并非破坏式恢复全部历史">
                 工程
                 <input id="project-upload-input" type="file" accept=".astrolab,.zip" hidden />
               </label>
@@ -96,6 +99,10 @@
         <section class="panel-section grow-section">
           <div class="section-header">
             <span>处理模块</span>
+            <span id="process-tier-summary" class="tier-pill mono">基础 18</span>
+          </div>
+          <div class="process-search-wrap">
+            <input id="process-search" type="search" placeholder="搜索全部 63 项工具 (按 / 聚焦)..." autocomplete="off" />
           </div>
           <div id="process-explorer" class="scroll-list process-tree"></div>
         </section>
@@ -104,9 +111,9 @@
           <div class="section-header">
             <span>历史与配方</span>
             <div class="header-actions">
-              <button id="btn-open-batch" class="mini-btn" title="将处理配方批量应用到多个打开的文档">批量</button>
-              <button id="btn-save-recipe" class="mini-btn" title="导出当前操作链为 JSON 配方，可用于 CLI 批处理">保存</button>
-              <label class="mini-btn" title="导入 JSON 配方并应用到当前图像">
+              <button id="btn-open-batch" class="mini-btn pro-only" title="将处理配方批量应用到多个打开的文档">批量</button>
+              <button id="btn-save-recipe" class="mini-btn pro-only" title="导出当前操作链为 JSON 配方，可用于 CLI 批处理">保存</button>
+              <label class="mini-btn pro-only" title="导入 JSON 配方并应用到当前图像">
                 导入
                 <input id="recipe-upload-input" type="file" accept=".json" hidden />
               </label>
@@ -126,11 +133,12 @@
 
           <div id="viewport-empty" class="viewport-empty">
             <div class="empty-card">
-              <h2>精密暗房已就绪 (v6.5)</h2>
-              <p>拖入 FITS / XISF / 16-bit TIFF / 相机 RAW 文件，或生成一帧 32-bit 线性测试星云。可跟随上方「①→⑦」引导栏分步精修，或点击「一键智能后期」。</p>
+              <h2>AstroLab 8.5 · 32-bit 天文暗房</h2>
+              <p>拖入 FITS / XISF / TIFF / 相机 RAW 文件，或生成示例线性星云。默认启用<strong>基础模式</strong>（18 项日常出片动线 ①→⑦），随时可切至<strong>专业模式</strong>解锁全部 63 项科研与 AI 模块。</p>
               <div class="empty-actions">
                 <button id="btn-empty-demo" class="btn btn-amber">生成示例星云</button>
-                <button id="btn-empty-stack" class="btn btn-cyan">体验 WBPP 3.0 校准叠加</button>
+                <button id="btn-empty-stack" class="btn btn-cyan">体验 WBPP 3.0 叠加</button>
+                <button id="btn-empty-mode-pro" class="btn btn-subtle">进入专业模式 (63)</button>
               </div>
             </div>
           </div>
@@ -139,11 +147,11 @@
           <div class="viewport-hud">
             <button id="btn-zoom-fit" class="hud-btn" title="适应窗口">Fit</button>
             <button id="btn-zoom-100" class="hud-btn" title="1:1 像素视图">1:1</button>
-            <button id="btn-sync-view" class="hud-btn" title="切换多文档时保持相同缩放比例与平移视角对比">同步视图</button>
-            <button id="btn-ruler-mode" class="hud-btn" title="拖拽画布测量像素距离与 WCS 天球角距 (′/″)">测距</button>
-            <button id="btn-preview-roi" class="hud-btn" title="拖拽框选 1:1 局部快测区（大画幅免降采样秒算预览）">1:1快测框</button>
+            <button id="btn-sync-view" class="hud-btn pro-only" title="切换多文档时保持相同缩放比例与平移视角对比">同步视图</button>
+            <button id="btn-ruler-mode" class="hud-btn pro-only" title="拖拽画布测量像素距离与 WCS 天球角距 (′/″)">测距</button>
+            <button id="btn-preview-roi" class="hud-btn pro-only" title="拖拽框选 1:1 局部快测区（大画幅免降采样秒算预览）">1:1快测框</button>
             <button id="btn-loupe-toggle" class="hud-btn" title="开关鼠标跟随 4×/8× 实时像素放大镜">放大镜</button>
-            <button id="btn-psf-probe" class="hud-btn" title="点击单颗星测量 FWHM、偏心率、HFR、Moffat β 与径向剖面">PSF探针</button>
+            <button id="btn-psf-probe" class="hud-btn pro-only" title="点击单颗星测量 FWHM、偏心率、HFR、Moffat β 与径向剖面">PSF探针</button>
             <span id="zoom-readout" class="hud-readout mono">100%</span>
           </div>
 
@@ -208,9 +216,9 @@
           <div class="section-header">
             <span>实时直方图</span>
             <div class="header-actions">
-              <button id="btn-hist-z1" class="mini-btn active" data-hzoom="1" title="全动态区间 0–1">1x</button>
-              <button id="btn-hist-z4" class="mini-btn" data-hzoom="4" title="放大暗部区间 0–0.25">4x</button>
-              <button id="btn-hist-z16" class="mini-btn" data-hzoom="16" title="微距检视极暗背景峰 0–0.0625">16x</button>
+              <button id="btn-hist-z1" class="mini-btn active pro-only" data-hzoom="1" title="全动态区间 0–1">1x</button>
+              <button id="btn-hist-z4" class="mini-btn pro-only" data-hzoom="4" title="放大暗部区间 0–0.25">4x</button>
+              <button id="btn-hist-z16" class="mini-btn pro-only" data-hzoom="16" title="微距检视极暗背景峰 0–0.0625">16x</button>
               <button id="btn-hist-log" class="mini-btn active" title="切换对数 / 线性纵轴">Log</button>
             </div>
           </div>
@@ -218,40 +226,44 @@
             <canvas id="histogram-canvas" width="310" height="120"></canvas>
           </div>
           <div id="hist-stats" class="hist-stats mono"></div>
-          <div id="stf-manual-box" class="stf-manual-box">
-            <div class="stf-manual-head">
-              <span class="muted">手动 STF</span>
-              <div style="display:flex;gap:4px;align-items:center;">
-                <select id="stf-channel-sel" style="font-size:10px;padding:1px 4px;background:var(--bg-well);color:var(--ink-primary);border:1px solid var(--border-hair);border-radius:3px;">
-                  <option value="ALL">RGB 联动</option>
-                  <option value="0">R 通道</option>
-                  <option value="1">G 通道</option>
-                  <option value="2">B 通道</option>
-                </select>
-                <button id="btn-stf-auto-reset" class="mini-btn" title="重置为 Auto-STF 参数">Auto</button>
+          <details id="stf-manual-details" class="stf-manual-details">
+            <summary class="stf-manual-summary">手动 STF 微调</summary>
+            <div id="stf-manual-box" class="stf-manual-box">
+              <div class="stf-manual-head">
+                <span class="muted">通道预设</span>
+                <div style="display:flex;gap:4px;align-items:center;">
+                  <select id="stf-channel-sel" style="font-size:10px;padding:1px 4px;background:var(--bg-well);color:var(--ink-primary);border:1px solid var(--border-hair);border-radius:3px;">
+                    <option value="ALL">RGB 联动</option>
+                    <option value="0">R 通道</option>
+                    <option value="1">G 通道</option>
+                    <option value="2">B 通道</option>
+                  </select>
+                  <button id="btn-stf-auto-reset" class="mini-btn" title="重置为 Auto-STF 参数">Auto</button>
+                </div>
+              </div>
+              <div class="stf-mini-row">
+                <label for="stf-sl-shadows" title="黑场Shadows">黑点</label>
+                <input id="stf-sl-shadows" type="range" min="0" max="0.5" step="0.001" value="0" />
+                <span id="stf-sl-shadows-val" class="mono muted">0.000</span>
+              </div>
+              <div class="stf-mini-row">
+                <label for="stf-sl-midtones" title="中灰平衡 Midtones">中灰</label>
+                <input id="stf-sl-midtones" type="range" min="0.002" max="0.998" step="0.002" value="0.5" />
+                <span id="stf-sl-midtones-val" class="mono muted">0.500</span>
+              </div>
+              <div class="stf-mini-row">
+                <label for="stf-sl-highlights" title="高光白点 Highlights">高光</label>
+                <input id="stf-sl-highlights" type="range" min="0.5" max="1.0" step="0.005" value="1.0" />
+                <span id="stf-sl-highlights-val" class="mono muted">1.000</span>
               </div>
             </div>
-            <div class="stf-mini-row">
-              <label for="stf-sl-shadows" title="黑场Shadows">黑点</label>
-              <input id="stf-sl-shadows" type="range" min="0" max="0.5" step="0.001" value="0" />
-              <span id="stf-sl-shadows-val" class="mono muted">0.000</span>
-            </div>
-            <div class="stf-mini-row">
-              <label for="stf-sl-midtones" title="中灰平衡 Midtones">中灰</label>
-              <input id="stf-sl-midtones" type="range" min="0.002" max="0.998" step="0.002" value="0.5" />
-              <span id="stf-sl-midtones-val" class="mono muted">0.500</span>
-            </div>
-            <div class="stf-mini-row">
-              <label for="stf-sl-highlights" title="高光白点 Highlights">高光</label>
-              <input id="stf-sl-highlights" type="range" min="0.5" max="1.0" step="0.005" value="1.0" />
-              <span id="stf-sl-highlights-val" class="mono muted">1.000</span>
-            </div>
-          </div>
+          </details>
         </section>
 
         <section class="panel-section grow-section inspector-section">
           <div class="section-header">
             <span id="inspector-title">处理参数面板</span>
+            <span id="inspector-tier-badge" class="tier-pill mono">线性 · 基础</span>
           </div>
           <div id="inspector-body" class="inspector-body">
             <div class="empty-hint">请从左侧“处理模块”或上方引导栏选择一个工具。</div>
@@ -266,7 +278,7 @@
     <div class="modal-panel modal-wide">
       <div class="modal-header">
         <div>
-          <h3>前期校准与星点叠加工作台 (WBPP 2.x)</h3>
+          <h3>前期校准与星点叠加工作台 (WBPP 3.0)</h3>
           <p class="muted">Bias / Dark(热缩放) / Flat / FlatDark 校准 · SubframeSelector 自动筛选与加权 · LocalNorm · FastIntegration / 2x Drizzle</p>
         </div>
         <button id="btn-close-stacking" class="btn btn-subtle">关闭</button>

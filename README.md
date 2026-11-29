@@ -98,30 +98,54 @@ cd astrolab
 
 ---
 
-## 项目结构
+## 动线布局与模式分层（基础 18 项 vs 专业 63 项）
+
+AstroLab 按真实深空摄影后期动线将 **63 项模块** 梳理为 **① 预处理与裁边 → ② 背景与色彩校准 → ③ 像差复原、降噪与分离 → ④ 拉伸与动态范围 → ⑤ 色彩精修与图层融合 → ⑥ 蒙版、测绘、多帧与 AI** 六大阶段，并在顶栏提供 **「基础 / 专业」** 双模式切换与全库即时搜索（快捷键 `/`）：
+
+| 模式 | 定位 | 可见工具与界面动线 | 适用人群 |
+| :--- | :--- | :--- | :--- |
+| **基础模式（默认）** | 聚焦日常出片主链路，界面极简无干扰 | 开放 **18 项高频核心流程**：`AutoCrop`、`几何裁剪`、`GC 去光害`、`SPCC 校色`、`SCNR 去绿`、`BXT-Lite 像差复原`、`MLT 小波降噪`、`星点/星云分离`、`缩星`、`MAS/GHS 拉伸`、`曲线`、`HDRMT`、`LHE`、`色彩饱和度`、`SelectiveColor 分色`、`Ha 连续谱扣除注入`、`ImageBlend 图层融合`；顶栏仅保留打开/示例/WBPP/STF/分屏/撤销导出 | 新手入门与日常快速精修成片 |
+| **专业模式** | 全量科研级暗房与 PixInsight 完整矩阵 | 解锁全部 **63 项工具**（新增 `MGC 参考巡天`、`ABE/DBE`、`SPFC 光谱通量定标`、`MultiscaleTGV`、`DynamicPSF`、`3×3 Moffat 空间反卷积`、`GAME 椭圆蒙版`、`AST PixelMath`、`WCS 盲解+SIP`、`像场诊断九宫格`、`ONNX/CoreML 模型仓`、`StarAlignment`、`NSG`、`HDRComposition`、`CometAlignment`）；并开启马赛克、Blink、算法校准、1:1 快测框、角距测距尺、单星 PSF 探针及配方批量应用 | 进阶玩家、窄带合成、跨夜配准与定量科研分析 |
+
+> 提示：即便处于「基础模式」，在左侧搜索框直接检索任意工具名（如 `MGC`、`PixelMath`、`WCS`），点击结果即可一键自动解锁切换至「专业模式」并打开该面板。
+
+---
+
+## 仓库结构（Architecture）
 
 ```text
 astrolab/
-├── astrolab                  # CLI 入口脚本
+├── Makefile                  # 快捷开发命令 (run / test / benchmark / app / clean)
+├── astrolab                  # CLI 批处理入口脚本
 ├── run.sh                    # macOS 一键启动脚本
 ├── requirements.txt          # Python 依赖声明
-├── ROADMAP.md                # v1.0 → v6.0 演进路线图
+├── README.md & ROADMAP.md    # 项目文档与 v1.0 → v8.5 演进路线图
+├── scripts/
+│   └── build_macos_app.py    # 打包桌面双击启动的 AstroLab.app
+├── data/                     # 本地 SQLite 空间星表目录 (.gitignore 排除运行时库)
+├── models/                   # 本地 .onnx 模型存放目录 (.gitkeep 占位)
 ├── backend/
-│   ├── main.py               # FastAPI 应用入口
+│   ├── main.py               # FastAPI 应用入口与 /favicon.ico 路由
 │   ├── state.py              # 多文档状态与 Disk-Backed mmap 缓存管理
-│   ├── registry.py           # 标准化 Process Registry（驱动 UI / Live Preview / CLI）
+│   ├── registry.py           # 标准化 Process Registry（含 basic/pro 层级与参数 Schema）
 │   ├── cli.py                # 批处理 CLI 子命令集合
 │   ├── api/                  # REST API 路由 (documents / processes / stacking / tools)
-│   ├── engine/               # 核心 32-bit 天文算法引擎 (WCS, WBPP, PSF, HDR, AI ONNX 等)
-│   └── tests/                # 8 套 pytest 单元测试与端到端基准测试
+│   ├── engine/               # 核心 32-bit 天文算法引擎 (BXT-Lite, MGC, SPFC, WCS, WBPP 等)
+│   └── tests/                # 12 套 pytest 单元测试与端到端基准测试
 └── frontend/
-    ├── index.html            # Darkroom 暗房 UI 骨架
-    ├── styles.css            # 适配 1280px+ 的专业深色主题样式
-    └── js/                   # 模块化视口、WCS 矢量覆盖、直方图、曲线、WBPP、Blink 挑片
+    ├── index.html            # Darkroom 暗房 UI 骨架（含基础/专业模式开关与搜索框）
+    ├── styles.css            # 适配 1280px+ 的专业深色暗房样式
+    └── js/
+        ├── process_catalog.js # 6 阶段工艺目录与 Basic/Pro 分层定义
+        ├── app.js            # 主工作台控制器、参数面板与双模式状态机
+        ├── viewport.js       # Canvas 视口渲染、4×/8× 放大镜、WCS/DBE/PSF 探针交互
+        └── ...               # store / api / histogram / curves / blink / stacking
 ```
 
 ## 测试运行
 
 ```bash
+make test
+# 或直接运行：
 .venv/bin/python -m pytest -v backend/tests/
 ```

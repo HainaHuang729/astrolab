@@ -1,9 +1,18 @@
-/** Reactive application store for AstroLab 4.0 UI. */
+/** Reactive application store for AstroLab darkroom UI. */
 
 export const store = {
   documents: [],
   activeDocId: null,
   activeProcessId: "gc",
+  uiMode: (() => {
+    try {
+      return localStorage.getItem("astrolab_ui_mode") === "pro" ? "pro" : "basic";
+    } catch (_) {
+      return "basic";
+    }
+  })(),
+  processSearch: "",
+  collapsedCats: {},
   histogramData: null,
   histLogScale: true,
   histZoom: 1,

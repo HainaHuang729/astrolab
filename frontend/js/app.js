@@ -1,108 +1,18 @@
-/** Main AstroLab 2.0 application controller. */
+/** Main AstroLab darkroom application controller. */
 
 import { api } from "./api.js";
 import { initBlinkModal } from "./blink.js";
 import { CurvesEditor } from "./curves.js";
 import { renderHistogram } from "./histogram.js";
+import {
+  PROCESS_CATEGORIES,
+  PROCESS_TITLES,
+  getProcessMeta,
+  getTierCounts,
+} from "./process_catalog.js";
 import { initStackingModal } from "./stacking.js";
 import { showToast, store } from "./store.js";
 import { ViewportController } from "./viewport.js";
-
-const PROCESS_CATEGORIES = [
-  {
-    title: "背景与色彩 (线性)",
-    items: [
-      { id: "gc", name: "GC 多尺度去光害", tag: "1.9新" },
-      { id: "mgc", name: "MGC 参考巡天去光害", tag: "1.9.6" },
-      { id: "abe", name: "ABE 自动背景提取", tag: "多项式" },
-      { id: "dbe", name: "DBE 交互背景提取", tag: "TPS" },
-      { id: "linear_fit", name: "LinearFit 线性通道拟合", tag: "LF" },
-      { id: "spfc", name: "SPFC 光谱通量定标", tag: "1.9.6" },
-      { id: "spcc", name: "SPCC 光谱色彩校准", tag: "1.9新" },
-      { id: "bg_neutral", name: "背景中和", tag: "BN" },
-      { id: "color_calib", name: "传统色彩校准", tag: "CC" },
-      { id: "channel_match", name: "ChannelMatch 通道对齐", tag: "色散" },
-      { id: "correct_magenta_stars", name: "品红星点校正", tag: "去品红" },
-      { id: "nbn", name: "NBN 窄带标准化", tag: "SHO/HOO" },
-      { id: "scnr", name: "SCNR 去绿噪", tag: "去绿" },
-      { id: "color_saturation", name: "色彩饱和度 (ColorSat)", tag: "饱和" },
-      { id: "selective_color", name: "SelectiveColor 分色精调", tag: "1.9.6" },
-      { id: "continuum_blend", name: "Ha 连续谱扣除与注入", tag: "8.5新" },
-      { id: "image_blend", name: "ImageBlend 多图层混合", tag: "8.5新" },
-      { id: "channels", name: "通道拆分 / LRGB 合成", tag: "合成" },
-    ],
-  },
-  {
-    title: "拉伸与动态范围",
-    items: [
-      { id: "mas", name: "MAS 多尺度自适应拉伸", tag: "1.9新" },
-      { id: "masked_stretch", name: "MaskedStretch 保护拉伸", tag: "防膨胀" },
-      { id: "histogram", name: "直方图变换 (MTF)", tag: "HT" },
-      { id: "curves", name: "曲线变换 (Curves)", tag: "样条" },
-      { id: "arcsinh", name: "Arcsinh 保色拉伸", tag: "星色" },
-      { id: "ghs", name: "广义双曲拉伸 (GHS)", tag: "非线性" },
-      { id: "exp_transform", name: "ExponentialTransform 暗晕", tag: "5.5新" },
-      { id: "hdrmt", name: "HDR 多尺度压缩", tag: "防过曝" },
-      { id: "rescale", name: "Rescale 动态范围归一化", tag: "6.5新" },
-      { id: "dark_structure_enhance", name: "暗尘埃结构增强", tag: "DSE" },
-      { id: "lhe", name: "局部对比度增强", tag: "LHE" },
-    ],
-  },
-  {
-    title: "降噪、星云分离与锐化",
-    items: [
-      { id: "mlt", name: "MLT 多尺度小波降噪", tag: "小波" },
-      { id: "mmt", name: "MMT 多尺度中值降噪", tag: "无振铃" },
-      { id: "tgv_denoise", name: "TGV 保边降噪", tag: "TV保边" },
-      { id: "multiscale_tgv", name: "MultiscaleTGV 多尺度保边", tag: "1.9.6" },
-      { id: "acdnr", name: "ACDNR 自适应降噪", tag: "保护遮罩" },
-      { id: "debanding", name: "Canon/CMOS 条纹去噪", tag: "5.5新" },
-      { id: "linear_defect", name: "LinearDefect 坏列修复", tag: "5.5新" },
-      { id: "cosmetic_correction", name: "坏点 / 热噪修复", tag: "Cosm" },
-      { id: "star_sep", name: "星点/星云分离与回填", tag: "32-bit" },
-      { id: "bxt_lite", name: "BXT-Lite 物理像差复原", tag: "8.5新" },
-      { id: "dynamic_psf_deconv", name: "DynamicPSF 自动反卷积", tag: "自动PSF" },
-      { id: "spatially_variant_deconv", name: "3×3 Moffat 空间反卷积", tag: "5.0新" },
-      { id: "deconv", name: "Richardson-Lucy 反卷积", tag: "锐化" },
-      { id: "unsharp_mask", name: "UnsharpMask 非锐化掩膜", tag: "USM" },
-      { id: "star_reduce", name: "星点缩星", tag: "缩星" },
-      { id: "convolution", name: "Convolution 椭圆高斯卷积", tag: "6.5新" },
-      { id: "morphological_transform", name: "形态学核变换", tag: "Morph" },
-    ],
-  },
-  {
-    title: "几何、像素数学与蒙版",
-    items: [
-      { id: "astrometry", name: "WCS 天体测量与星图标注", tag: "4.0新" },
-      { id: "debayer", name: "Bayer 拜耳解马赛克", tag: "CFA" },
-      { id: "geometry", name: "几何裁剪 / 旋转 / Binning", tag: "Crop" },
-      { id: "auto_crop", name: "AutoCrop 自动去黑边", tag: "8.5新" },
-      { id: "invert", name: "Invert 图像反相", tag: "6.5新" },
-      { id: "binarize", name: "Binarize 二值化阈值", tag: "6.5新" },
-      { id: "pixelmath", name: "PixelMath 公式编辑器", tag: "AST" },
-      { id: "mask", name: "蒙版生成与绑定", tag: "Mask" },
-      { id: "clone_stamp", name: "CloneStamp 32-bit 修补", tag: "4.0新" },
-    ],
-  },
-  {
-    title: "高阶多帧与跨夜配准 (6.5)",
-    items: [
-      { id: "star_align", name: "StarAlignment 跨通道对齐", tag: "6.5新" },
-      { id: "nsg", name: "NSG 测光梯度对齐", tag: "6.5新" },
-      { id: "hdr_comp", name: "HDRComposition 多曝光融合", tag: "5.5新" },
-      { id: "comet_align", name: "CometAlignment 彗星分离", tag: "5.5新" },
-      { id: "dynamic_align", name: "DynamicAlignment 控制点配准", tag: "5.5新" },
-      { id: "local_open", name: "本地直读 / 工艺图标库", tag: "6.5新" },
-    ],
-  },
-  {
-    title: "像场诊断与本地 AI (6.0)",
-    items: [
-      { id: "aberration", name: "光学像场诊断与智能顾问", tag: "6.0新" },
-      { id: "ai_onnx", name: "本地 ONNX / CoreML 推理", tag: "6.0新" },
-    ],
-  },
-];
 
 let viewport = null;
 let curvesEditor = null;
@@ -294,9 +204,43 @@ function updateTopbarControls() {
     psfBanner.classList.toggle("hidden", !(doc && store.psfProbeMode));
   }
 
+  const activeWf = getProcessMeta(store.activeProcessId)?.wfGroup || store.activeProcessId;
   document.querySelectorAll(".wf-pill").forEach((pill) => {
-    pill.classList.toggle("active", pill.dataset.wf === store.activeProcessId);
+    pill.classList.toggle("active", pill.dataset.wf === activeWf);
   });
+}
+
+function applyUiMode(mode, persist = true) {
+  const next = mode === "pro" ? "pro" : "basic";
+  store.uiMode = next;
+  if (persist) {
+    try {
+      localStorage.setItem("astrolab_ui_mode", next);
+    } catch (_) {}
+  }
+  document.body.classList.toggle("mode-pro", next === "pro");
+  document.body.classList.toggle("mode-basic", next !== "pro");
+  document.getElementById("btn-mode-basic")?.classList.toggle("active", next === "basic");
+  document.getElementById("btn-mode-pro")?.classList.toggle("active", next === "pro");
+
+  const counts = getTierCounts();
+  const pill = document.getElementById("process-tier-summary");
+  if (pill) {
+    pill.textContent = next === "pro" ? `专业 ${counts.total}` : `基础 ${counts.basic}`;
+  }
+  const stfDetails = document.getElementById("stf-manual-details");
+  if (stfDetails) stfDetails.open = next === "pro";
+
+  const activeMeta = getProcessMeta(store.activeProcessId);
+  if (next === "basic" && activeMeta && activeMeta.tier !== "basic") {
+    store.activeProcessId = "gc";
+    store.roiMode = false;
+    viewport?.clearLivePreview();
+  }
+  renderProcessExplorer();
+  renderInspector();
+  updateTopbarControls();
+  viewport?.draw();
 }
 
 async function openQualityModal(docId) {
@@ -323,7 +267,7 @@ async function openQualityModal(docId) {
         <div class="quality-stat"><div class="q-label">Moffat β / 边角像场斜率</div><div class="q-val mono">β=${q.moffat_beta ?? "—"} · ${q.corner_tilt_pct ?? 0}%</div></div>
       </div>
       <div class="section-header" style="border:1px solid var(--border-hair);border-radius:4px 4px 0 0;">
-        <span>FITS / 元数据头编辑器 (6.5可写)</span>
+        <span>FITS / 元数据头编辑器 (可写)</span>
         <span class="mono muted">${res.width}×${res.height} · ${res.channels === 1 ? "Mono" : "RGB"}</span>
       </div>
       <div class="table-wrap" style="max-height:175px;border:1px solid var(--border-hair);border-top:none;">
@@ -557,25 +501,83 @@ function renderHistory() {
 
 function renderProcessExplorer() {
   const container = document.getElementById("process-explorer");
-  container.innerHTML = PROCESS_CATEGORIES.map(
-    (cat) => `
-    <div class="process-cat">
-      <div class="process-cat-title">${cat.title}</div>
-      ${cat.items
-        .map(
-          (item) => `
-        <button class="process-btn ${store.activeProcessId === item.id ? "active" : ""}" data-proc="${item.id}">
-          <span>${item.name}</span>
-          <span class="process-tag mono">${item.tag}</span>
+  if (!container) return;
+  const query = (store.processSearch || "").trim().toLowerCase();
+  const isPro = store.uiMode === "pro";
+  const counts = getTierCounts();
+
+  const htmlParts = [];
+  for (const cat of PROCESS_CATEGORIES) {
+    const visibleItems = cat.items.filter((item) => {
+      if (query) {
+        const hay = `${item.id} ${item.name} ${item.tag} ${item.keywords || ""}`.toLowerCase();
+        return hay.includes(query);
+      }
+      return isPro || item.tier === "basic";
+    });
+    if (!visibleItems.length) continue;
+
+    const collapsed = !query && isPro && Boolean(store.collapsedCats[cat.id]);
+    const chevron = collapsed ? "▸" : "▾";
+    const headerHtml = isPro && !query
+      ? `<button type="button" class="process-cat-header" data-cat-toggle="${cat.id}">
+          <span>${chevron} ${cat.title}</span>
+          <span class="mono">${visibleItems.length}</span>
         </button>`
-        )
-        .join("")}
-    </div>`
-  ).join("");
+      : `<div class="process-cat-title">${cat.title}</div>`;
+
+    const itemsHtml = collapsed
+      ? ""
+      : visibleItems
+          .map((item) => {
+            const proChip = (!isPro || item.tier === "pro") && item.tier === "pro"
+              ? `<span class="tier-pro-badge mono">PRO</span>`
+              : "";
+            return `
+              <button class="process-btn ${store.activeProcessId === item.id ? "active" : ""}" data-proc="${item.id}" data-tier="${item.tier}">
+                <span>${item.name}</span>
+                <span class="process-tag mono">${proChip}${item.tag}</span>
+              </button>`;
+          })
+          .join("");
+
+    htmlParts.push(`<div class="process-cat">${headerHtml}${itemsHtml}</div>`);
+  }
+
+  if (!htmlParts.length) {
+    htmlParts.push(`<div class="empty-hint">未匹配到包含“${store.processSearch}”的处理模块</div>`);
+  } else if (!isPro && !query) {
+    htmlParts.push(`
+      <div class="unlock-pro-banner">
+        <p>当前展示 ${counts.basic} 项日常出片核心流程；另有 ${counts.pro} 项科研/测绘/AI 模块在专业模式可用。</p>
+        <button id="btn-unlock-pro" class="btn btn-amber" type="button">解锁全部 ${counts.total} 项专业模块</button>
+      </div>`);
+  }
+
+  container.innerHTML = htmlParts.join("");
+
+  container.querySelectorAll(".process-cat-header").forEach((hdr) => {
+    hdr.addEventListener("click", () => {
+      const cid = hdr.dataset.catToggle;
+      store.collapsedCats[cid] = !store.collapsedCats[cid];
+      renderProcessExplorer();
+    });
+  });
+
+  document.getElementById("btn-unlock-pro")?.addEventListener("click", () => {
+    applyUiMode("pro");
+    showToast(`已切换至专业模式 (${counts.total} 项工具全部解锁)`);
+  });
 
   container.querySelectorAll(".process-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      store.activeProcessId = btn.dataset.proc;
+      const pid = btn.dataset.proc;
+      const tier = btn.dataset.tier;
+      if (tier === "pro" && store.uiMode !== "pro") {
+        applyUiMode("pro");
+        showToast(`已自动切换至专业模式并打开 ${PROCESS_TITLES[pid] || pid}`);
+      }
+      store.activeProcessId = pid;
       store.roiMode = false;
       viewport.clearLivePreview();
       renderProcessExplorer();
@@ -651,46 +653,20 @@ function bindRoiButtons() {
 
 function renderInspector() {
   const titleEl = document.getElementById("inspector-title");
+  const tierEl = document.getElementById("inspector-tier-badge");
   const body = document.getElementById("inspector-body");
   const pid = store.activeProcessId;
   const doc = store.getActiveDoc();
   curvesEditor = null;
 
-  const titles = {
-    gc: "GC 多尺度自动去光害",
-    mgc: "MGC 参考巡天去光害 (MultiscaleGradientCorrection)",
-    abe: "ABE 自动背景提取",
-    dbe: "DBE 交互背景提取",
-    spfc: "SPFC 光谱通量定标",
-    spcc: "SPCC 光谱色彩校准",
-    selective_color: "SelectiveColor 分色精调",
-    continuum_blend: "Ha / SII / OIII 连续谱扣除与注入",
-    image_blend: "ImageBlend 多图层混合器",
-    multiscale_tgv: "MultiscaleTGV 多尺度保边降噪",
-    bxt_lite: "BXT-Lite 物理空间 PSF 像差复原",
-    auto_crop: "AutoCrop 叠片黑边自动最大内接裁剪",
-    bg_neutral: "背景中和 (BackgroundNeutralization)",
-    color_calib: "传统色彩校准 (ColorCalibration)",
-    nbn: "NBN 窄带标准化 (SHO / HOO / Foraxx)",
-    scnr: "SCNR 去绿噪",
-    channels: "通道拆分与 LRGB / SHO 合成",
-    mas: "MAS 多尺度自适应拉伸",
-    histogram: "直方图变换 (HistogramTransformation)",
-    curves: "曲线变换 (CurvesTransformation)",
-    arcsinh: "Arcsinh 保色拉伸",
-    ghs: "广义双曲拉伸 (GHS)",
-    hdrmt: "HDR 多尺度压缩 (HDRMT)",
-    lhe: "局部对比度增强 (LHE)",
-    pixelmath: "PixelMath 公式编辑器",
-    mask: "蒙版生成与绑定",
-    astrometry: "WCS 天体测量与星图标注",
-    clone_stamp: "CloneStamp 32-bit 仿制图章",
-    mlt: "MLT 多尺度小波降噪",
-    star_sep: "星点/星云分离与 Screen 回填",
-    deconv: "Richardson-Lucy 反卷积",
-    star_reduce: "星点缩星 (StarReduction)",
-  };
-  titleEl.textContent = titles[pid] || "处理参数面板";
+  const meta = getProcessMeta(pid);
+  titleEl.textContent = PROCESS_TITLES[pid] || "处理参数面板";
+  if (tierEl) {
+    const stageLabel = meta?.stage === "linear" ? "线性" : meta?.stage === "nonlinear" ? "非线性" : "通用";
+    const tierLabel = meta?.tier === "basic" ? "基础" : "专业";
+    tierEl.textContent = `${stageLabel} · ${tierLabel}`;
+    tierEl.classList.toggle("pro", meta?.tier === "pro");
+  }
 
   if (pid === "gc") {
     body.innerHTML = `
@@ -735,7 +711,7 @@ function renderInspector() {
       ...(doc ? [`<option value="${doc.id}">当前图像自身 (${doc.name})</option>`] : []),
     ].join("");
     body.innerHTML = `
-      ${tipBox("PI 1.9.6 MGC 参考巡天去光害", "通过工作区参考底图或 CDS HiPS2FITS 全天巡天（DSS2/Pan-STARRS）进行恒星与暗星云(IFN)通量匹配，仅剥离真实光害梯度。")}
+      ${tipBox("MGC 参考巡天去光害", "通过工作区参考底图或 CDS HiPS2FITS 全天巡天（DSS2/Pan-STARRS）进行恒星与暗星云(IFN)通量匹配，仅剥离真实光害梯度。")}
       <div class="param-row">
         <label>参考底图来源</label>
         <select id="mgc-ref-mode">
@@ -804,7 +780,7 @@ function renderInspector() {
 
   if (pid === "spfc") {
     body.innerHTML = `
-      ${tipBox("PI 1.9.6 SPFC 光谱通量定标", "基于 WCS + Gaia/SQLite 星表星等标定 R/G/B 绝对物理通量斜率，写入 SPFC FITS 关键字并实时绘制测光回归散点图。")}
+      ${tipBox("SPFC 光谱通量定标", "基于 WCS + Gaia/SQLite 星表星等标定 R/G/B 绝对物理通量斜率，写入 SPFC FITS 关键字并实时绘制测光回归散点图。")}
       <div class="param-row">
         <label>白点光谱参考</label>
         <select id="spfc-white">
@@ -1569,7 +1545,7 @@ function renderInspector() {
       ["compass", "N-E 指北针与比例尺"],
     ];
     body.innerHTML = `
-      ${tipBox("WCS 天体测量 (7.0 SQLite 全天星表)", `内置 SQLite 空间索引全天目录 + 四星盲解，支持 Gaia/CSV 离线扩容、TAN-SIP 畸变拟合与天文馆铭牌烧录导出。`)}
+      ${tipBox("WCS 天体测量 (SQLite 全天星表)", `内置 SQLite 空间索引全天目录 + 四星盲解，支持 Gaia/CSV 离线扩容、TAN-SIP 畸变拟合与天文馆铭牌烧录导出。`)}
       <div id="ast-db-stats" class="mono muted" style="font-size:11px;">正在读取本地 SQLite 星表统计...</div>
       <div class="param-row">
         <label>当前图像天球中心 (CRVAL1/2 · ${doc?.header?.CTYPE1 || "TAN"})</label>
@@ -1792,8 +1768,8 @@ function renderInspector() {
         <select id="mask-mode">
           <option value="star">StarMask (小波星点蒙版)</option>
           <option value="range">RangeSelection (亮度范围蒙版)</option>
-          <option value="color">ColorMask (色相选区蒙版 · 4.0新)</option>
-          <option value="game">GAME 几何椭圆蒙版 (5.5新)</option>
+          <option value="color">ColorMask (色相选区蒙版)</option>
+          <option value="game">GAME 几何椭圆蒙版</option>
           <option value="luminance">Luminance (亮度蒙版)</option>
         </select>
       </div>
@@ -2212,7 +2188,7 @@ function renderInspector() {
 
   if (pid === "star_align") {
     body.innerHTML = `
-      ${tipBox("独立 StarAlignment 6.5", "将当前目标图像（如 Ha/OIII 通道或另一夜底图）按星点三角不变量精配准到参考基准图像，输出 *StarAligned.fits。")}
+      ${tipBox("独立 StarAlignment 跨夜配准", "将当前目标图像（如 Ha/OIII 通道或另一夜底图）按星点三角不变量精配准到参考基准图像，输出 *StarAligned.fits。")}
       <div class="param-row">
         <label>对齐目标参考图像 (Reference)</label>
         <select id="sa-ref-doc">${docSelectOptions(false)}</select>
@@ -2246,7 +2222,7 @@ function renderInspector() {
 
   if (pid === "nsg") {
     body.innerHTML = `
-      ${tipBox("NSG 测光梯度对齐 6.5", "NormalizedScaleGradient：匹配未过曝参考星的孔径通量比率修正薄云透射率衰减，并拟合平滑背景渐变面拉齐帧间基准。")}
+      ${tipBox("NSG 测光梯度对齐", "NormalizedScaleGradient：匹配未过曝参考星的孔径通量比率修正薄云透射率衰减，并拟合平滑背景渐变面拉齐帧间基准。")}
       <div class="param-row">
         <label>测光与梯度参考图像 (Reference)</label>
         <select id="nsg-ref-doc">${docSelectOptions(false)}</select>
@@ -2294,7 +2270,7 @@ function renderInspector() {
           .join("")
       : `<div class="empty-hint">暂无已存工艺图标，可一键将当前文档操作链存为桌面快捷工艺图标</div>`;
     body.innerHTML = `
-      ${tipBox("本地零上传直读 & macOS 原生集成 7.0", "支持调用 macOS Finder 选择器零拷贝直读大尺寸 FITS/XISF，查看 Apple Silicon 并行引擎状态，或生成桌面版 AstroLab.app。")}
+      ${tipBox("本地零上传直读 & macOS 原生集成", "支持调用 macOS Finder 选择器零拷贝直读大尺寸 FITS/XISF，查看 Apple Silicon 并行引擎状态，或生成桌面版 AstroLab.app。")}
       <div id="accel-status-box" class="mono muted" style="font-size:11px;padding:6px 8px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">正在检测 Apple Silicon Numba / CoreML 引擎...</div>
       <div class="param-row">
         <label>本地图像绝对路径（FITS / XISF / TIFF / RAW）</label>
@@ -2607,7 +2583,7 @@ function renderInspector() {
 
   if (pid === "ai_onnx") {
     body.innerHTML = `
-      ${tipBox("本地 ONNX / CoreML 宿主 7.0", "支持 StarNet / GraXpert 等生态模型预置参数，在线性空间自动执行可逆 MTF 预拉伸 → 重叠 Hann 滑窗推理 → 无损逆拉伸还原。")}
+      ${tipBox("本地 ONNX / CoreML 分块宿主", "支持 StarNet / GraXpert 等开源模型及 Hub 一键下载，在线性空间自动执行可逆 MTF 预拉伸 → 重叠 Hann 滑窗推理 → 无损逆拉伸还原。")}
       <div id="ai-rt-status" class="mono muted" style="font-size:11px;">正在检测 ONNX Runtime 环境...</div>
       <div class="param-row">
         <label>模型生态预设配置 (Model Profile)</label>
@@ -3243,6 +3219,23 @@ function initWorkflowAndRecipes() {
 }
 
 function initTopbarAndShortcuts() {
+  document.getElementById("btn-mode-basic")?.addEventListener("click", () => {
+    applyUiMode("basic");
+    showToast("已切换至基础模式 (18 项日常核心工具)");
+  });
+  document.getElementById("btn-mode-pro")?.addEventListener("click", () => {
+    applyUiMode("pro");
+    showToast(`已切换至专业模式 (${getTierCounts().total} 项全功能解锁)`);
+  });
+  document.getElementById("btn-empty-mode-pro")?.addEventListener("click", () => {
+    applyUiMode("pro");
+    showToast(`已切换至专业模式 (${getTierCounts().total} 项全功能解锁)`);
+  });
+  document.getElementById("process-search")?.addEventListener("input", (e) => {
+    store.processSearch = e.target.value;
+    renderProcessExplorer();
+  });
+
   document.getElementById("file-upload-input").addEventListener("change", (e) => {
     if (e.target.files.length) handleFileUploads(e.target.files);
     e.target.value = "";
@@ -3503,6 +3496,9 @@ function initTopbarAndShortcuts() {
         document.getElementById("blink-badge").classList.remove("hidden");
         viewport.draw();
       }
+    } else if (e.key === "/") {
+      e.preventDefault();
+      document.getElementById("process-search")?.focus();
     } else if (e.key === "a" || e.key === "A") {
       document.getElementById("btn-stf-toggle").click();
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
@@ -3622,8 +3618,7 @@ async function bootstrap() {
       }
     }
   );
-  renderProcessExplorer();
-  renderInspector();
+  applyUiMode(store.uiMode, false);
   initTopbarAndShortcuts();
   initWorkflowAndRecipes();
   initBlinkModal();

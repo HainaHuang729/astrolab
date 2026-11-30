@@ -1,4 +1,4 @@
-/** Main AstroLab darkroom application controller. */
+/** Main AstroLab v9.0 darkroom application controller. */
 
 import { api } from "./api.js";
 import { initBlinkModal } from "./blink.js";
@@ -27,6 +27,19 @@ let catalogMap = {};
 let astrometryCatalog = [];
 let editingStepState = null;
 let livePreviewTimer = null;
+
+// Heavy operators routed through the v9.0 Async Task Queue + SSE Progress & Cancel HUD
+const ASYNC_PROCESS_OPS = new Set([
+  "bxt_lite",
+  "linear_dehaze",
+  "multiscale_tgv",
+  "spatially_variant_deconv",
+  "dynamic_psf_deconv",
+  "deconv",
+  "mmt",
+  "tgv_denoise",
+  "hdrmt",
+]);
 
 function docSelectOptions(allowNone = false) {
   const opts = allowNone ? [`<option value="">无</option>`] : [];
@@ -61,20 +74,124 @@ function bindSliderReadout(id, fmt = (v) => v) {
   });
 }
 
+function buildCurrentLocalMaskSpec() {
+  const mode = store.localMaskMode || "linear_gradient";
+  if (mode === "radial") {
+    return {
+      type: "radial",
+      cx: store.localRadial.cx,
+      cy: store.localRadial.cy,
+      rx: store.localRadial.rx,
+      ry: store.localRadial.ry,
+      angle_deg: store.localRadial.angle_deg,
+      feather: store.localRadial.feather,
+      inside: true,
+    };
+  }
+  if (mode === "sky_ground") {
+    return {
+      type: "sky_ground",
+      target: store.localSky.target,
+      feather_px: store.localSky.feather_px,
+      horizon_bias: store.localSky.horizon_bias,
+    };
+  }
+  return {
+    type: "linear_gradient",
+    x1: store.localGrad.x1,
+    y1: store.localGrad.y1,
+    x2: store.localGrad.x2,
+    y2: store.localGrad.y2,
+    feather: store.localGrad.feather,
+  };
+}
+
+async function applyCurrentLocalMask(showOverlayOverride = null) {
+  const doc = store.getActiveDoc();
+  if (!doc) return;
+  const invChk = document.getElementById("lm-invert");
+  const ovChk = document.getElementById("lm-overlay");
+  const inverted = invChk ? invChk.checked : Boolean(doc.mask_inverted);
+  const showOverlay =
+    showOverlayOverride !== null
+      ? Boolean(showOverlayOverride)
+      : ovChk
+        ? ovChk.checked
+        : true;
+  try {
+    const res = await api.attachLocalMask(doc.id, buildCurrentLocalMaskSpec(), inverted, showOverlay, true);
+    store.upsertDocument(res.document);
+    updateTopbarControls();
+    await viewport.loadPreview(false);
+    const stEl = document.getElementById("lm-status-pill");
+    if (stEl) stEl.textContent = `已激活 (${store.localMaskMode}${inverted ? " · 反选" : ""})`;
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+function syncDocLocalMaskToStore(doc) {
+  if (!doc || !doc.mask_spec) return;
+  const sp = doc.mask_spec;
+  const kind = String(sp.type || sp.mode || "").toLowerCase();
+  if (kind === "linear_gradient" || kind === "gradient") {
+    store.localMaskMode = "linear_gradient";
+    store.localGrad = {
+      x1: Number(sp.x1 ?? 0.5),
+      y1: Number(sp.y1 ?? 0.18),
+      x2: Number(sp.x2 ?? 0.5),
+      y2: Number(sp.y2 ?? 0.68),
+      feather: Number(sp.feather ?? 0.85),
+    };
+  } else if (kind === "radial") {
+    store.localMaskMode = "radial";
+    store.localRadial = {
+      cx: Number(sp.cx ?? 0.5),
+      cy: Number(sp.cy ?? 0.5),
+      rx: Number(sp.rx ?? 0.3),
+      ry: Number(sp.ry ?? 0.24),
+      angle_deg: Number(sp.angle_deg ?? 0),
+      feather: Number(sp.feather ?? 0.4),
+    };
+  } else if (kind === "sky_ground" || kind === "sky" || kind === "ground") {
+    store.localMaskMode = "sky_ground";
+    store.localSky = {
+      target: sp.target || "sky",
+      feather_px: Number(sp.feather_px ?? 14),
+      horizon_bias: Number(sp.horizon_bias ?? 0),
+    };
+  }
+}
+
 async function refreshWorkspace(fitIfNewDoc = false) {
   const active = store.getActiveDoc();
   const emptyEl = document.getElementById("viewport-empty");
   if (emptyEl) emptyEl.classList.toggle("hidden", Boolean(active));
   const metaEl = document.getElementById("canvas-doc-meta");
   if (metaEl) {
-    metaEl.textContent = active ? `${active.name} · ${active.width}×${active.height}` : "未打开图像";
+    if (active) {
+      const rawTag = active.header?.RAW_MODE ? ` · ${active.header.RAW_MODE}` : "";
+      metaEl.textContent = `${active.name} · ${active.width}×${active.height}${rawTag}`;
+    } else {
+      metaEl.textContent = "未打开图像";
+    }
+  }
+
+  if (active && store.compareSnapshotId) {
+    const stillExists = (active.snapshots || []).some((s) => s.id === store.compareSnapshotId);
+    if (!stillExists) store.compareSnapshotId = null;
+  } else if (!active) {
+    store.compareSnapshotId = null;
   }
 
   renderDocuments();
+  renderSnapshots();
   renderHistory();
+  renderExifCard();
   updateTopbarControls();
   renderWorkflowStepBar();
   syncManualStfControls();
+  syncGpuAdjustControls();
 
   if (active) {
     try {
@@ -100,6 +217,202 @@ async function refreshWorkspace(fitIfNewDoc = false) {
     renderHistogram();
     await viewport.loadPreview(false);
   }
+}
+
+function renderExifCard() {
+  const detailsEl = document.getElementById("exif-card-details");
+  const badgeEl = document.getElementById("exif-raw-badge");
+  const bodyEl = document.getElementById("exif-card-body");
+  if (!detailsEl || !bodyEl) return;
+
+  const doc = store.getActiveDoc();
+  const ex = doc?.exif;
+  const cameraName = ex ? (ex.instrument || [ex.make, ex.model].filter(Boolean).join(" ").trim()) : "";
+  const fNum = ex ? (ex.aperture_f ?? ex.f_number) : null;
+  const pixUm = ex ? (ex.pixel_pitch_um ?? ex.pixel_um) : null;
+  const hasUsefulExif =
+    ex &&
+    Boolean(
+      cameraName ||
+        ex.lens ||
+        ex.focal_mm ||
+        fNum ||
+        ex.shutter ||
+        ex.iso ||
+        ex.raw_mode ||
+        ex.bayer_pattern
+    );
+
+  if (!doc || !hasUsefulExif) {
+    detailsEl.classList.add("hidden");
+    bodyEl.innerHTML = "";
+    return;
+  }
+
+  detailsEl.classList.remove("hidden");
+  const rawModeRaw = String(ex.raw_mode || doc.header?.RAW_MODE || "").toUpperCase();
+  const curMode =
+    rawModeRaw === "PHOTO_WB"
+      ? "photo_wb"
+      : rawModeRaw === "CFA"
+        ? "cfa"
+        : "astro_linear";
+
+  if (badgeEl) {
+    badgeEl.textContent =
+      curMode === "photo_wb" ? "摄影色彩" : curMode === "cfa" ? "原始 CFA" : rawModeRaw ? "天文线性" : "EXIF";
+  }
+
+  const cells = [
+    ["机型", cameraName || "—"],
+    ["镜头", ex.lens || "—"],
+    ["焦距", ex.focal_mm ? `${ex.focal_mm} mm` : "—"],
+    ["光圈", fNum ? `f/${fNum}` : "—"],
+    ["快门", ex.shutter || "—"],
+    ["感光", ex.iso ? `ISO ${ex.iso}` : "—"],
+    ["阵列", ex.bayer_pattern || (doc.channels === 1 ? "Mono" : "RGB")],
+    ["像元", pixUm ? `${pixUm} μm` : "—"],
+  ];
+
+  const redecodeHtml = doc.can_redecode_raw
+    ? `<div class="raw-mode-pills">
+        <button type="button" class="mini-btn ${curMode === "astro_linear" ? "active" : ""}" data-raw-switch="astro_linear" title="无白平衡纯线性光子响应">天文线性</button>
+        <button type="button" class="mini-btn ${curMode === "photo_wb" ? "active" : ""}" data-raw-switch="photo_wb" title="相机拍摄白平衡 + 色彩矩阵校正">摄影色彩</button>
+        <button type="button" class="mini-btn ${curMode === "cfa" ? "active" : ""}" data-raw-switch="cfa" title="未插值原始 2D Bayer 拜耳阵列">原始 CFA</button>
+      </div>`
+    : "";
+
+  const wcsBtnHtml = ex.focal_mm
+    ? `<button id="btn-exif-to-wcs" type="button" class="mini-btn" style="width:100%;padding:4px 6px;">将 EXIF 焦距 (${ex.focal_mm}mm) 带入 WCS 盲解 ›</button>`
+    : "";
+
+  bodyEl.innerHTML = `
+    <div class="exif-grid">
+      ${cells
+        .map(
+          ([k, v]) =>
+            `<div class="exif-cell" title="${k}: ${v}"><span class="k">${k}</span><span class="mono">${v}</span></div>`
+        )
+        .join("")}
+    </div>
+    ${redecodeHtml}
+    ${wcsBtnHtml}
+  `;
+
+  bodyEl.querySelectorAll("[data-raw-switch]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const nextMode = btn.dataset.rawSwitch;
+      if (!doc || nextMode === curMode) return;
+      btn.disabled = true;
+      try {
+        const res = await api.switchRawMode(doc.id, nextMode);
+        store.rawImportMode = nextMode;
+        const topSel = document.getElementById("raw-import-mode");
+        if (topSel) topSel.value = nextMode;
+        viewport?.webgl?.clearDocCaches(doc.id);
+        store.upsertDocument(res.document);
+        await refreshWorkspace(false);
+        renderInspector();
+        showToast(`已重解码为 ${nextMode === "photo_wb" ? "摄影色彩管理 (相机 WB)" : nextMode === "cfa" ? "原始 CFA" : "天文纯线性"}`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  document.getElementById("btn-exif-to-wcs")?.addEventListener("click", () => {
+    if (store.workspaceTab !== "pro") applyWorkspaceTab("pro");
+    selectProcess("astrometry");
+    showToast(`已将焦距 ${ex.focal_mm}mm 自动填入 WCS 求解器`);
+  });
+}
+
+function renderSnapshots() {
+  const listEl = document.getElementById("snapshot-list");
+  const countEl = document.getElementById("snapshot-count");
+  const expBtn = document.getElementById("btn-batch-export-snapshots");
+  const createBtn = document.getElementById("btn-create-snapshot");
+  if (!listEl || !countEl) return;
+
+  const doc = store.getActiveDoc();
+  const snaps = doc?.snapshots || [];
+  countEl.textContent = String(snaps.length);
+  if (createBtn) createBtn.disabled = !doc;
+  if (expBtn) expBtn.disabled = !doc || snaps.length === 0;
+
+  if (!doc) {
+    listEl.innerHTML = `<div class="empty-hint">打开图像后可保存多个虚拟快照分支</div>`;
+    return;
+  }
+  if (!snaps.length) {
+    listEl.innerHTML = `<div class="empty-hint">保存「自然版 / 极限信息版」支持 1:1 同步并排审片</div>`;
+    return;
+  }
+
+  listEl.innerHTML = snaps
+    .map((s) => {
+      const isComp = store.compareSnapshotId === s.id;
+      return `
+      <div class="snap-item ${isComp ? "comparing" : ""}" data-snap-id="${s.id}">
+        <div class="snap-meta">
+          <div class="snap-name" title="${s.name}">${s.name}</div>
+          <div class="snap-sub mono">${s.step_count} 步 · ${s.width}×${s.height}</div>
+        </div>
+        <div class="snap-actions">
+          <button class="mini-btn ${isComp ? "active" : ""}" data-sact="compare" data-sid="${s.id}" title="左右 1:1 同步缩放并排审片">${isComp ? "退出并排" : "并排"}</button>
+          <button class="mini-btn" data-sact="restore" data-sid="${s.id}" title="切换到此快照版本">切换</button>
+          <button class="mini-btn" data-sact="fork" data-sid="${s.id}" title="派生为独立图像文档">派生</button>
+          <button class="mini-btn" data-sact="delete" data-sid="${s.id}" title="删除此快照">×</button>
+        </div>
+      </div>`;
+    })
+    .join("");
+
+  listEl.querySelectorAll("button[data-sact]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const sid = btn.dataset.sid;
+      const act = btn.dataset.sact;
+      if (!doc || !sid) return;
+      try {
+        if (act === "compare") {
+          store.compareSnapshotId = store.compareSnapshotId === sid ? null : sid;
+          if (store.compareSnapshotId) store.splitMode = false;
+          updateTopbarControls();
+          renderSnapshots();
+          await viewport.loadPreview(false);
+          showToast(
+            store.compareSnapshotId
+              ? "已开启 A/B 双图同步 1:1 并排审片（滚轮与拖拽左右联动）"
+              : "已退出双图并排审片"
+          );
+        } else if (act === "restore") {
+          const res = await api.restoreSnapshot(doc.id, sid);
+          store.upsertDocument(res.document);
+          if (res.snapshot?.viewport_adjust && Object.keys(res.snapshot.viewport_adjust).length) {
+            store.displayAdjust = { ...store.displayAdjust, ...res.snapshot.viewport_adjust };
+            viewport?.updateShaderAdjustments(store.displayAdjust);
+          }
+          await refreshWorkspace(false);
+          showToast(`已切换至快照「${res.snapshot.name}」`);
+        } else if (act === "fork") {
+          const res = await api.forkSnapshot(doc.id, sid);
+          store.upsertDocument(res.document);
+          renderDocuments();
+          showToast(`已派生独立文档：${res.document.name}`);
+        } else if (act === "delete") {
+          if (store.compareSnapshotId === sid) store.compareSnapshotId = null;
+          const res = await api.deleteSnapshot(doc.id, sid);
+          store.upsertDocument(res.document);
+          await refreshWorkspace(false);
+        }
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+  });
 }
 
 function syncManualStfControls() {
@@ -130,6 +443,25 @@ function syncManualStfControls() {
   if (hiVal) hiVal.textContent = hi.toFixed(3);
 }
 
+function syncGpuAdjustControls() {
+  const doc = store.getActiveDoc();
+  const adj = store.displayAdjust;
+  for (const [id, key, fmt] of [
+    ["gpu-sl-ev", "ev", (v) => (v >= 0 ? `+${v.toFixed(2)}` : v.toFixed(2))],
+    ["gpu-sl-wb-temp", "wbTemp", (v) => v.toFixed(2)],
+    ["gpu-sl-wb-tint", "wbTint", (v) => v.toFixed(2)],
+    ["gpu-sl-contrast", "contrast", (v) => v.toFixed(2)],
+  ]) {
+    const el = document.getElementById(id);
+    const valEl = document.getElementById(`${id}-val`);
+    if (el) {
+      el.disabled = !doc;
+      el.value = String(adj[key] ?? 0);
+    }
+    if (valEl) valEl.textContent = fmt(Number(adj[key] ?? 0));
+  }
+}
+
 function updateTopbarControls() {
   const doc = store.getActiveDoc();
   const stfBtn = document.getElementById("btn-stf-toggle");
@@ -137,6 +469,8 @@ function updateTopbarControls() {
   const bakeBtn = document.getElementById("btn-stf-bake");
   const splitBtn = document.getElementById("btn-split-toggle");
   const maskBtn = document.getElementById("btn-mask-overlay");
+  const quickMaskBtn = document.getElementById("btn-quick-local-mask");
+  const snapTopBtn = document.getElementById("btn-open-snapshots");
   const wcsBtn = document.getElementById("btn-wcs-overlay");
   const undoBtn = document.getElementById("btn-undo");
   const redoBtn = document.getElementById("btn-redo");
@@ -145,10 +479,20 @@ function updateTopbarControls() {
   const saveProjBtn = document.getElementById("btn-save-project");
   const syncViewBtn = document.getElementById("btn-sync-view");
 
+  const hasMask = Boolean(doc && (doc.has_active_mask || doc.mask_doc_id || doc.mask_spec));
+
   stfBtn.classList.toggle("active", Boolean(doc && doc.stf_enabled));
   linkBtn.classList.toggle("active", Boolean(doc && doc.stf_linked));
   splitBtn.classList.toggle("active", store.splitMode);
   maskBtn.classList.toggle("active", Boolean(doc && doc.mask_show_overlay));
+  if (quickMaskBtn) {
+    quickMaskBtn.classList.toggle("active", Boolean(store.activeProcessId === "local_mask" || hasMask));
+    quickMaskBtn.disabled = !doc;
+  }
+  if (snapTopBtn) {
+    snapTopBtn.classList.toggle("active", Boolean(store.compareSnapshotId));
+    snapTopBtn.disabled = !doc;
+  }
   if (syncViewBtn) syncViewBtn.classList.toggle("active", Boolean(store.syncView));
   if (wcsBtn) {
     wcsBtn.classList.toggle("active", Boolean(doc && store.wcsOverlay));
@@ -159,7 +503,7 @@ function updateTopbarControls() {
   linkBtn.disabled = !doc;
   bakeBtn.disabled = !doc || !doc.stf_enabled;
   splitBtn.disabled = !doc || doc.history_index === 0;
-  maskBtn.disabled = !doc || !doc.mask_doc_id;
+  maskBtn.disabled = !hasMask;
   undoBtn.disabled = !doc || doc.history_index <= 0;
   redoBtn.disabled = !doc || doc.history_index >= doc.history.length - 1;
   exportBtn.disabled = !doc;
@@ -190,6 +534,13 @@ function updateTopbarControls() {
   const gameBanner = document.getElementById("game-hint-banner");
   if (gameBanner) {
     gameBanner.classList.toggle("hidden", !(doc && store.activeProcessId === "mask" && store.gameMode));
+  }
+  const localMaskBanner = document.getElementById("local-mask-banner");
+  if (localMaskBanner) {
+    localMaskBanner.classList.toggle(
+      "hidden",
+      !(doc && store.activeProcessId === "local_mask" && store.localMaskMode !== "sky_ground")
+    );
   }
   const prBtn = document.getElementById("btn-preview-roi");
   if (prBtn) {
@@ -223,6 +574,9 @@ function updateTopbarControls() {
 function selectProcess(pid) {
   store.activeProcessId = pid;
   store.roiMode = false;
+  if (pid === "local_mask") {
+    syncDocLocalMaskToStore(store.getActiveDoc());
+  }
   viewport?.clearLivePreview();
   renderWorkflowStepBar();
   renderProcessExplorer();
@@ -270,15 +624,19 @@ function renderPresetCards() {
           renderInspector();
           showToast("已完成裁边与多尺度去光害");
         } else {
-          const res = await api.runProcess("auto-pipeline", { doc_id: doc.id, preset });
+          const presetTitle = PRESET_CARDS.find((x) => x.id === preset)?.name || preset;
+          const res = await api.runWithJobHUD(
+            () => api.submitJob({ kind: "auto_pipeline", doc_id: doc.id, params: { preset }, title: `一键预设：${presetTitle}` }),
+            `一键预设：${presetTitle}`
+          );
           store.upsertDocument(res.document);
           await refreshWorkspace(false);
           renderInspector();
-          showToast(`已完成预设「${PRESET_CARDS.find((x) => x.id === preset)?.name || res.preset}」`);
+          showToast(`已完成预设「${presetTitle}」`);
         }
         if (status) status.textContent = "空格对比";
       } catch (err) {
-        showToast(err.message, "error");
+        if (!err?.cancelled) showToast(err.message, "error");
       } finally {
         card.disabled = false;
       }
@@ -369,10 +727,6 @@ function renderWorkflowStepBar() {
       nextBtn.textContent = "下一步 ›";
     }
   }
-}
-
-function renderQuickToolGrids() {
-  renderWorkflowStepBar();
 }
 
 function applyWorkspaceTab(tab, persist = true) {
@@ -467,6 +821,7 @@ async function openQualityModal(docId) {
         const up = await api.updateHeader(docId, { set_keys: { [k]: v }, delete_keys: [] });
         store.upsertDocument(up.document);
         renderDocuments();
+        renderExifCard();
         showToast(`已写入 FITS 头 ${k}=${v}`);
         await openQualityModal(docId);
       } catch (err) {
@@ -503,6 +858,7 @@ function renderCanvasDocTabs() {
       if (closeBtn) {
         e.stopPropagation();
         const cid = closeBtn.dataset.closeId;
+        viewport?.webgl?.clearDocCaches(cid);
         await api.deleteDocument(cid);
         store.documents = store.documents.filter((d) => d.id !== cid);
         if (store.activeDocId === cid) store.activeDocId = store.documents[0]?.id || null;
@@ -510,6 +866,7 @@ function renderCanvasDocTabs() {
         return;
       }
       store.activeDocId = tabEl.dataset.docId;
+      store.compareSnapshotId = null;
       store.dbeSamples = [];
       store.roi = null;
       store.wcsAnnotations = null;
@@ -534,7 +891,7 @@ function renderDocuments() {
     <div class="doc-item ${d.id === store.activeDocId ? "active" : ""}" data-doc-id="${d.id}">
       <div class="doc-meta">
         <div class="doc-name" title="${d.name}">${d.name}</div>
-        <div class="doc-dims mono">${d.width}×${d.height} · ${d.channels === 1 ? "Mono" : "RGB"}${d.mask_doc_id ? " · [蒙版]" : ""}</div>
+        <div class="doc-dims mono">${d.width}×${d.height} · ${d.channels === 1 ? "Mono" : "RGB"}${d.has_active_mask ? " · [遮罩]" : ""}</div>
       </div>
       <div class="doc-actions">
         <button class="icon-btn" data-action="info" data-id="${d.id}" title="质量检测与 FITS 信息">ⓘ</button>
@@ -559,6 +916,7 @@ function renderDocuments() {
           store.activeDocId = res.document.id;
           await refreshWorkspace(true);
         } else if (btn.dataset.action === "close") {
+          viewport?.webgl?.clearDocCaches(id);
           await api.deleteDocument(id);
           store.documents = store.documents.filter((d) => d.id !== id);
           if (store.activeDocId === id) {
@@ -569,6 +927,7 @@ function renderDocuments() {
         return;
       }
       store.activeDocId = el.dataset.docId;
+      store.compareSnapshotId = null;
       store.dbeSamples = [];
       store.roi = null;
       store.cloneSource = null;
@@ -672,6 +1031,7 @@ function renderHistory() {
         Object.values(h.params).some(
           (v) => typeof v === "number" || typeof v === "boolean" || typeof v === "string"
         );
+      const maskMark = h.has_mask ? ` <span class="muted mono" style="font-size:10px;">[M]</span>` : "";
       const actionsHtml =
         h.index > 0
           ? `<div class="hist-actions">
@@ -681,7 +1041,7 @@ function renderHistory() {
             </div>`
           : `<span class="mono muted">#0</span>`;
       return `<div class="hist-item ${cls}" data-idx="${h.index}">
-        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${h.label}</span>
+        <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${h.label}${maskMark}</span>
         ${actionsHtml}
       </div>`;
     })
@@ -863,6 +1223,166 @@ function renderInspector() {
     tierEl.classList.toggle("pro", meta?.tier === "pro");
   }
 
+  // --- v9.0 Smart Local Masks (Gradient / Radial / Sky-Ground Horizon) ---
+  if (pid === "local_mask") {
+    const mode = store.localMaskMode || "linear_gradient";
+    const hasMask = Boolean(doc && doc.has_active_mask);
+    const g = store.localGrad;
+    const r = store.localRadial;
+    const sk = store.localSky;
+
+    body.innerHTML = `
+      ${tipBox("智能分区遮罩 v9.0", "支持线性渐变、径向椭圆及一键天空/地景语义分割。开启后所有后续去雾、去光害、拉伸、曲线与降噪仅作用于目标区，遮罩保护区（红色）像素变化严格 = 0。")}
+      <div class="param-row">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <label>分区遮罩类型</label>
+          <span id="lm-status-pill" class="tier-pill mono">${hasMask ? "已绑定生效" : "未绑定"}</span>
+        </div>
+        <select id="lm-mode-sel">
+          <option value="linear_gradient" ${mode === "linear_gradient" ? "selected" : ""}>线性渐变滤镜 (画布拖拽绿/红双柄)</option>
+          <option value="radial" ${mode === "radial" ? "selected" : ""}>径向椭圆滤镜 (画布拖拽中心与边缘)</option>
+          <option value="sky_ground" ${mode === "sky_ground" ? "selected" : ""}>天空 / 地景自动地平线分割</option>
+        </select>
+      </div>
+
+      <div id="lm-grad-box" class="${mode === "linear_gradient" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:7px;">
+        <div class="preset-row">
+          <button type="button" class="mini-btn lm-grad-preset" data-gp="sky_down">天空向下渐变</button>
+          <button type="button" class="mini-btn lm-grad-preset" data-gp="ground_up">地景/远海向上</button>
+          <button type="button" class="mini-btn lm-grad-preset" data-gp="left_right">左侧→右侧</button>
+        </div>
+        ${sliderField("lm-g-y1", "100% 作用起点 Y", 0.0, 1.0, 0.01, g.y1, (v) => v.toFixed(2))}
+        ${sliderField("lm-g-y2", "0% 保护终点 Y", 0.0, 1.0, 0.01, g.y2, (v) => v.toFixed(2))}
+        ${sliderField("lm-g-feather", "过渡带羽化柔和度", 0.05, 1.0, 0.02, g.feather, (v) => v.toFixed(2))}
+      </div>
+
+      <div id="lm-rad-box" class="${mode === "radial" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:7px;">
+        ${sliderField("lm-r-rx", "水平半轴 Rx", 0.05, 0.90, 0.01, r.rx, (v) => v.toFixed(2))}
+        ${sliderField("lm-r-ry", "垂直半轴 Ry", 0.05, 0.90, 0.01, r.ry, (v) => v.toFixed(2))}
+        ${sliderField("lm-r-ang", "旋转倾角 (°)", -90, 90, 2, r.angle_deg, (v) => `${Math.round(v)}°`)}
+        ${sliderField("lm-r-feather", "边缘羽化宽度", 0.05, 0.90, 0.02, r.feather, (v) => v.toFixed(2))}
+      </div>
+
+      <div id="lm-sky-box" class="${mode === "sky_ground" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:7px;">
+        <div class="param-row">
+          <label>语义作用目标</label>
+          <select id="lm-sky-target">
+            <option value="sky" ${sk.target === "sky" ? "selected" : ""}>仅作用于星空 / 天空 (保护地面山海)</option>
+            <option value="ground" ${sk.target === "ground" ? "selected" : ""}>仅作用于地景 / 远海 (保护上方星空)</option>
+          </select>
+        </div>
+        ${sliderField("lm-sky-feather", "地平线羽化过渡 (px)", 0, 60, 1, sk.feather_px, (v) => `${Math.round(v)} px`)}
+        ${sliderField("lm-sky-bias", "地平线上下微调偏移", -0.25, 0.25, 0.01, sk.horizon_bias, (v) => v.toFixed(2))}
+      </div>
+
+      <div class="checkbox-row">
+        <label><input id="lm-invert" type="checkbox" ${doc?.mask_inverted ? "checked" : ""} /> 反选遮罩区域</label>
+        <label><input id="lm-overlay" type="checkbox" ${doc ? (doc.mask_show_overlay || !doc.has_active_mask ? "checked" : "") : "checked"} /> 显示红色受保护覆盖</label>
+      </div>
+
+      <div class="action-bar">
+        <button id="btn-apply-local-mask" class="btn btn-amber">激活分区遮罩</button>
+        <button id="btn-detach-local-mask" class="btn btn-subtle" ${!hasMask ? "disabled" : ""}>解除遮罩</button>
+      </div>`;
+
+    bindSliderReadout("lm-g-y1", (v) => v.toFixed(2));
+    bindSliderReadout("lm-g-y2", (v) => v.toFixed(2));
+    bindSliderReadout("lm-g-feather", (v) => v.toFixed(2));
+    bindSliderReadout("lm-r-rx", (v) => v.toFixed(2));
+    bindSliderReadout("lm-r-ry", (v) => v.toFixed(2));
+    bindSliderReadout("lm-r-ang", (v) => `${Math.round(v)}°`);
+    bindSliderReadout("lm-r-feather", (v) => v.toFixed(2));
+    bindSliderReadout("lm-sky-feather", (v) => `${Math.round(v)} px`);
+    bindSliderReadout("lm-sky-bias", (v) => v.toFixed(2));
+
+    document.getElementById("lm-mode-sel")?.addEventListener("change", (e) => {
+      store.localMaskMode = e.target.value;
+      updateTopbarControls();
+      renderInspector();
+      viewport?.draw();
+    });
+
+    body.querySelectorAll(".lm-grad-preset").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const gp = btn.dataset.gp;
+        if (gp === "sky_down") store.localGrad = { x1: 0.5, y1: 0.16, x2: 0.5, y2: 0.66, feather: 0.85 };
+        else if (gp === "ground_up") store.localGrad = { x1: 0.5, y1: 0.85, x2: 0.5, y2: 0.42, feather: 0.85 };
+        else if (gp === "left_right") store.localGrad = { x1: 0.18, y1: 0.5, x2: 0.78, y2: 0.5, feather: 0.85 };
+        renderInspector();
+        viewport?.draw();
+        if (doc) await applyCurrentLocalMask();
+      });
+    });
+
+    document.getElementById("lm-g-y1")?.addEventListener("input", (e) => {
+      store.localGrad.y1 = parseFloat(e.target.value);
+      viewport?.draw();
+    });
+    document.getElementById("lm-g-y2")?.addEventListener("input", (e) => {
+      store.localGrad.y2 = parseFloat(e.target.value);
+      viewport?.draw();
+    });
+    document.getElementById("lm-g-feather")?.addEventListener("input", (e) => {
+      store.localGrad.feather = parseFloat(e.target.value);
+      viewport?.draw();
+    });
+
+    document.getElementById("lm-r-rx")?.addEventListener("input", (e) => {
+      store.localRadial.rx = parseFloat(e.target.value);
+      viewport?.draw();
+    });
+    document.getElementById("lm-r-ry")?.addEventListener("input", (e) => {
+      store.localRadial.ry = parseFloat(e.target.value);
+      viewport?.draw();
+    });
+    document.getElementById("lm-r-ang")?.addEventListener("input", (e) => {
+      store.localRadial.angle_deg = parseFloat(e.target.value);
+      viewport?.draw();
+    });
+    document.getElementById("lm-r-feather")?.addEventListener("input", (e) => {
+      store.localRadial.feather = parseFloat(e.target.value);
+      viewport?.draw();
+    });
+
+    document.getElementById("lm-sky-target")?.addEventListener("change", (e) => {
+      store.localSky.target = e.target.value;
+    });
+    document.getElementById("lm-sky-feather")?.addEventListener("input", (e) => {
+      store.localSky.feather_px = parseFloat(e.target.value);
+    });
+    document.getElementById("lm-sky-bias")?.addEventListener("input", (e) => {
+      store.localSky.horizon_bias = parseFloat(e.target.value);
+    });
+
+    document.getElementById("lm-invert")?.addEventListener("change", () => {
+      if (doc && doc.has_active_mask) applyCurrentLocalMask();
+    });
+    document.getElementById("lm-overlay")?.addEventListener("change", (e) => {
+      if (doc && doc.has_active_mask) applyCurrentLocalMask(e.target.checked);
+    });
+
+    document.getElementById("btn-apply-local-mask")?.addEventListener("click", async (e) => {
+      if (!doc) return showToast("请先打开一张图像", "warn");
+      e.target.disabled = true;
+      try {
+        await applyCurrentLocalMask();
+        renderDocuments();
+        renderInspector();
+        showToast("分区遮罩已激活 — 后续去雾/拉伸/降噪将严格仅作用于非红区");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-detach-local-mask")?.addEventListener("click", (e) => {
+      if (!doc) return;
+      execProcess(e.target, "mask/detach", { doc_id: doc.id }, () => {
+        showToast("已解除分区遮罩");
+      });
+    });
+    return;
+  }
+
   if (pid === "gc") {
     body.innerHTML = `
       ${tipBox("线性第②步", "无需手动选点，自动识别星点与星云结构并剥离城市光害梯度。")}
@@ -922,7 +1442,7 @@ function renderInspector() {
         <label>全天巡天数据源 (HiPS Survey)</label>
         <select id="mgc-survey">
           <option value="dss2_color">CDS DSS2 Color 全天彩色巡天</option>
-          <option value="panstarrs_color">Pan-STARRS DR1 (Dec > -30°)</option>
+          <option value="panstarrs_color">Pan-STARRS DR1 (Dec 北于 -30°)</option>
           <option value="dss2_red">CDS DSS2 Red 红光单色巡天</option>
         </select>
       </div>
@@ -1203,7 +1723,6 @@ function renderInspector() {
     bindSliderReadout("sep-sens", (v) => v.toFixed(1));
     bindSliderReadout("sep-rad");
     bindSliderReadout("rec-str", (v) => v.toFixed(2));
-    // Auto-select matching _Starless and _Stars documents if present
     const slDoc = store.documents.find((d) => d.name.endsWith("_Starless"));
     const stDoc = store.documents.find((d) => d.name.endsWith("_Stars"));
     if (slDoc) document.getElementById("rec-sl").value = slDoc.id;
@@ -1729,6 +2248,9 @@ function renderInspector() {
     ].join("");
     const wcsHeaderRa = doc?.header?.CRVAL1 ? `${Number(doc.header.CRVAL1).toFixed(4)}°` : "未解算";
     const wcsHeaderDec = doc?.header?.CRVAL2 ? `${Number(doc.header.CRVAL2).toFixed(4)}°` : "未解算";
+    const autoFocal = doc?.exif?.focal_mm ?? doc?.header?.FOCALLEN ?? 400;
+    const autoPixel = doc?.exif?.pixel_pitch_um ?? doc?.exif?.pixel_um ?? doc?.header?.XPIXSZ ?? 3.76;
+    const hasExifOptics = Boolean(doc?.exif?.focal_mm || doc?.header?.FOCALLEN);
     const layerDefs = [
       ["messier", `Messier (${sum.messier})`],
       ["caldwell_ngc", `Caldwell/NGC (${sum.caldwell_ngc})`],
@@ -1740,7 +2262,7 @@ function renderInspector() {
       ["compass", "N-E 指北针与比例尺"],
     ];
     body.innerHTML = `
-      ${tipBox("WCS 天体测量 (SQLite 全天星表)", `内置 SQLite 空间索引全天目录 + 四星盲解，支持 Gaia/CSV 离线扩容、TAN-SIP 畸变拟合与天文馆铭牌烧录导出。`)}
+      ${tipBox("WCS 天体测量 (SQLite 全天星表)", `内置 SQLite 空间索引全天目录 + 四星盲解，自动读取相机 EXIF 焦距与传感器像元尺寸。`)}
       <div id="ast-db-stats" class="mono muted" style="font-size:11px;">正在读取本地 SQLite 星表统计...</div>
       <div class="param-row">
         <label>当前图像天球中心 (CRVAL1/2 · ${doc?.header?.CTYPE1 || "TAN"})</label>
@@ -1750,9 +2272,10 @@ function renderInspector() {
         <label>目标天体提示 (可选，留空尝试盲解)</label>
         <select id="ast-object-hint">${catOpts}</select>
       </div>
+      ${hasExifOptics ? `<div class="mono" style="font-size:10.5px;color:var(--accent-green);">✓ 已自动从图像 EXIF / FITS 头带入焦距与像元参数</div>` : ""}
       <div class="param-row-2">
-        <div><label>望远镜焦距 (mm)</label><input id="ast-focal" type="number" step="10" value="400" /></div>
-        <div><label>像元尺寸 (μm)</label><input id="ast-pixel" type="number" step="0.1" value="3.76" /></div>
+        <div><label>镜头/望远镜焦距 (mm)</label><input id="ast-focal" type="number" step="1" value="${autoFocal}" /></div>
+        <div><label>像元尺寸 (μm)</label><input id="ast-pixel" type="number" step="0.01" value="${autoPixel}" /></div>
       </div>
       <div class="param-row-2">
         <div><label>手动 RA (° 可选)</label><input id="ast-ra" type="number" step="0.01" placeholder="留空自动" /></div>
@@ -1869,13 +2392,15 @@ function renderInspector() {
         const decVal = document.getElementById("ast-dec").value.trim();
         const isBlind = document.getElementById("ast-blind").checked;
         const hintVal = document.getElementById("ast-object-hint").value;
+        const focalInput = parseFloat(document.getElementById("ast-focal").value);
+        const pixelInput = parseFloat(document.getElementById("ast-pixel").value);
         const res = await api.solveAstrometry({
           doc_id: doc.id,
           object_hint: isBlind ? (hintVal || null) : (hintVal || doc.header?.OBJECT || "M42"),
           ra_deg: raVal === "" ? null : parseFloat(raVal),
           dec_deg: decVal === "" ? null : parseFloat(decVal),
-          focal_mm: parseFloat(document.getElementById("ast-focal").value) || 400,
-          pixel_um: parseFloat(document.getElementById("ast-pixel").value) || 3.76,
+          focal_mm: Number.isFinite(focalInput) && focalInput > 0 ? focalInput : null,
+          pixel_um: Number.isFinite(pixelInput) && pixelInput > 0 ? pixelInput : null,
           blind: isBlind,
           fit_sip: document.getElementById("ast-sip").checked,
         });
@@ -2017,11 +2542,11 @@ function renderInspector() {
       </div>
       <hr style="border:none;border-top:1px solid var(--border-hair);width:100%" />
       <div class="param-row">
-        <label>当前图像绑定状态：${doc && doc.mask_doc_id ? "已绑定" : "未绑定"}</label>
+        <label>当前图像绑定状态：${doc && doc.has_active_mask ? "已绑定" : "未绑定"}</label>
       </div>
       <div class="action-bar">
-        <button id="btn-invert-mask" class="btn btn-cyan" ${!doc || !doc.mask_doc_id ? "disabled" : ""}>反转蒙版 (${doc && doc.mask_inverted ? "已反转" : "正常"})</button>
-        <button id="btn-detach-mask" class="btn btn-subtle" ${!doc || !doc.mask_doc_id ? "disabled" : ""}>解除蒙版</button>
+        <button id="btn-invert-mask" class="btn btn-cyan" ${!doc || !doc.has_active_mask ? "disabled" : ""}>反转蒙版 (${doc && doc.mask_inverted ? "已反转" : "正常"})</button>
+        <button id="btn-detach-mask" class="btn btn-subtle" ${!doc || !doc.has_active_mask ? "disabled" : ""}>解除蒙版</button>
       </div>`;
     bindSliderReadout("mk-sigma", (v) => v.toFixed(1));
     bindSliderReadout("mk-dilate");
@@ -2090,15 +2615,22 @@ function renderInspector() {
         store.gameMode = false;
       });
     });
-    document.getElementById("btn-invert-mask")?.addEventListener("click", (e) => {
-      if (!doc || !doc.mask_doc_id) return;
-      execProcess(e.target, "mask/attach", {
-        doc_id: doc.id,
-        mask_doc_id: doc.mask_doc_id,
-        enabled: true,
-        inverted: !doc.mask_inverted,
-        show_overlay: doc.mask_show_overlay,
-      });
+    document.getElementById("btn-invert-mask")?.addEventListener("click", async (e) => {
+      if (!doc || !doc.has_active_mask) return;
+      if (doc.mask_spec) {
+        const res = await api.attachLocalMask(doc.id, doc.mask_spec, !doc.mask_inverted, doc.mask_show_overlay, true);
+        store.upsertDocument(res.document);
+        await refreshWorkspace(false);
+        renderInspector();
+      } else if (doc.mask_doc_id) {
+        execProcess(e.target, "mask/attach", {
+          doc_id: doc.id,
+          mask_doc_id: doc.mask_doc_id,
+          enabled: true,
+          inverted: !doc.mask_inverted,
+          show_overlay: doc.mask_show_overlay,
+        });
+      }
     });
     document.getElementById("btn-detach-mask")?.addEventListener("click", (e) => {
       if (!doc) return;
@@ -2202,7 +2734,7 @@ function renderInspector() {
       : `<div class="empty-hint">请先打开长/短曝光多帧，或直接点击下方内置演示</div>`;
     body.innerHTML = `
       ${tipBox("HDRComposition 5.5", "将长曝光星云主体与短曝光无过曝核心线性斜率标定并无缝融合，彻底抢救 M42 核心四合星等高动态细节。")}
-      <div class="param-row"><label>勾选参与融合的不同曝光文档 (>=2 帧)</label><div style="display:flex;flex-direction:column;gap:4px;">${docChecks}</div></div>
+      <div class="param-row"><label>勾选参与融合的不同曝光文档 (≥2 帧)</label><div style="display:flex;flex-direction:column;gap:4px;">${docChecks}</div></div>
       ${sliderField("hdr-comp-thr", "过曝替换门限", 0.50, 0.95, 0.02, 0.80, (v) => v.toFixed(2))}
       ${sliderField("hdr-comp-sm", "过渡掩膜羽化 (σ)", 1.0, 10.0, 0.5, 3.0, (v) => v.toFixed(1))}
       <div class="action-bar">
@@ -2250,13 +2782,141 @@ function renderInspector() {
     return;
   }
 
+  if (pid === "lucky_imaging") {
+    body.innerHTML = `
+      ${tipBox("行星 / 月面 / 太阳幸运成像 v9.5", "支持 178B 标准 .SER 零拷贝视频、.AVI/.MP4 及高速连拍序列：自动视宁度挑帧 → 多点局部 AP 网格配准叠加 → 四层小波锐化与 RGB 大气色散微调。")}
+      <div class="param-row">
+        <label>上传行星录像 (.SER / .AVI / .MP4) 或多张连拍帧</label>
+        <input id="lucky-files" type="file" multiple accept=".ser,.avi,.mp4,.mov,.fit,.fits,.fts,.tif,.tiff,.png,.arw,.cr3,.nef,.dng" />
+      </div>
+      ${sliderField("lucky-keep", "挑选最清晰帧比例 (Top %)", 0.10, 0.90, 0.05, 0.30, (v) => `${Math.round(v * 100)}%`)}
+      ${sliderField("lucky-ap", "局部对齐网格尺寸 AP (px)", 24, 96, 8, 40, (v) => `${Math.round(v)} px`)}
+      ${sliderField("lucky-denoise", "首层小波抑噪阈值 (σ)", 0.0, 2.0, 0.05, 0.65, (v) => v.toFixed(2))}
+      <div class="checkbox-row"><label><input id="lucky-rgb" type="checkbox" checked /> 自动亚像素对齐 RGB 大气色散</label></div>
+      <div class="action-bar">
+        <button id="btn-demo-lucky" class="btn btn-cyan">运行 50 帧木星幸运成像演示</button>
+        <button id="btn-run-lucky" class="btn btn-amber">开始 AP 叠加</button>
+      </div>`;
+    bindSliderReadout("lucky-keep", (v) => `${Math.round(v * 100)}%`);
+    bindSliderReadout("lucky-ap", (v) => `${Math.round(v)} px`);
+    bindSliderReadout("lucky-denoise", (v) => v.toFixed(2));
+    document.getElementById("btn-demo-lucky").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const keep = parseFloat(document.getElementById("lucky-keep").value);
+        const ap = parseInt(document.getElementById("lucky-ap").value, 10);
+        const res = await api.luckyStackDemo(keep, ap);
+        if (res.single_comparison_doc) store.upsertDocument(res.single_comparison_doc);
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`幸运成像演示完成 · AP=${res.lucky_info.ap_count} · 高频 MTF 增益 ${res.lucky_info.mtf_gain}×`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    document.getElementById("btn-run-lucky").addEventListener("click", async (e) => {
+      const files = document.getElementById("lucky-files")?.files;
+      if (!files || !files.length) return showToast("请选择 .SER 视频或多张高速连拍图像", "warn");
+      const fd = new FormData();
+      for (const f of files) fd.append("files", f);
+      fd.append("keep_fraction", document.getElementById("lucky-keep").value);
+      fd.append("ap_size", document.getElementById("lucky-ap").value);
+      fd.append("denoise_sigma", document.getElementById("lucky-denoise").value);
+      fd.append("rgb_align", document.getElementById("lucky-rgb").checked ? "true" : "false");
+      e.target.disabled = true;
+      try {
+        const res = await api.luckyStackUpload(fd);
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`幸运成像完成 · 精选 ${res.lucky_info.kept_frames}/${res.lucky_info.total_frames} 帧 · MTF ${res.lucky_info.mtf_gain}×`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
+  if (pid === "starscape_stack") {
+    const docChecks = store.documents.length
+      ? store.documents.map((d) => `<label><input class="ss-doc-chk" type="checkbox" value="${d.id}" checked /> ${d.name} (${d.width}×${d.height})</label>`).join("")
+      : `<div class="empty-hint">可直接上传本地星野序列帧，或点击下方 10 帧银河山脊双栈演示</div>`;
+    body.innerHTML = `
+      ${tipBox("星野地景双栈融合 v9.5", "自动分割地平线掩膜：上方旋转星空按 3D 三角形星点追踪对齐圆星叠加，下方静止山海地景独立降噪叠加，C1 羽化无缝衔接零重影。")}
+      <div class="param-row">
+        <label>上传三脚架固定机位星野序列帧 (≥2 张)</label>
+        <input id="ss-files" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.arw,.cr3,.nef,.raf,.dng" />
+      </div>
+      <div class="param-row"><label>或勾选当前已打开序列帧</label><div style="display:flex;flex-direction:column;gap:4px;max-height:95px;overflow:auto;">${docChecks}</div></div>
+      ${sliderField("ss-feather", "地平线羽化过渡宽度 (px)", 2, 48, 2, 12, (v) => `${Math.round(v)} px`)}
+      ${sliderField("ss-bias", "地平线自动检测偏移", -0.25, 0.25, 0.02, 0.0, (v) => v.toFixed(2))}
+      ${sliderField("ss-sigma", "Winsorized Sigma 飞机剔除", 1.8, 4.0, 0.2, 2.6, (v) => v.toFixed(1))}
+      <div class="action-bar">
+        <button id="btn-demo-starscape" class="btn btn-cyan">运行 10 帧银河山脊双栈演示</button>
+        <button id="btn-run-starscape" class="btn btn-amber">执行星野双栈</button>
+      </div>`;
+    bindSliderReadout("ss-feather", (v) => `${Math.round(v)} px`);
+    bindSliderReadout("ss-bias", (v) => v.toFixed(2));
+    bindSliderReadout("ss-sigma", (v) => v.toFixed(1));
+    document.getElementById("btn-demo-starscape").addEventListener("click", async (e) => {
+      e.target.disabled = true;
+      try {
+        const res = await api.starscapeStackDemo();
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`星野双栈演示完成 · 星空偏心率 ${res.dual_stack_info.sky_eccentricity}`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    document.getElementById("btn-run-starscape").addEventListener("click", async (e) => {
+      const files = document.getElementById("ss-files")?.files;
+      const feather = parseFloat(document.getElementById("ss-feather").value);
+      const bias = parseFloat(document.getElementById("ss-bias").value);
+      const sigma = parseFloat(document.getElementById("ss-sigma").value);
+      e.target.disabled = true;
+      try {
+        let res;
+        if (files && files.length >= 2) {
+          const fd = new FormData();
+          for (const f of files) fd.append("files", f);
+          fd.append("feather_px", String(feather));
+          fd.append("horizon_bias", String(bias));
+          fd.append("sigma_clip", String(sigma));
+          res = await api.starscapeStackUpload(fd);
+        } else {
+          const ids = Array.from(document.querySelectorAll(".ss-doc-chk:checked")).map((c) => c.value);
+          if (ids.length < 2) return showToast("请上传至少 2 张星野帧或勾选 ≥2 个已打开文档", "warn");
+          res = await api.starscapeStackDocs({ doc_ids: ids, feather_px: feather, horizon_bias: bias, sigma_clip: sigma });
+        }
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`星野双栈完成 · 偏心率 ${res.dual_stack_info.sky_eccentricity}`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
+    return;
+  }
+
   if (pid === "comet_align") {
     const docChecks = store.documents.length
       ? store.documents.map((d) => `<label><input class="comet-doc-chk" type="checkbox" value="${d.id}" /> ${d.name} (${d.width}×${d.height})</label>`).join("")
-      : `<div class="empty-hint">请加载 >=3 帧彗星序列，或运行内置 5 帧演示</div>`;
+      : `<div class="empty-hint">请加载 ≥3 帧彗星序列，或运行内置 5 帧演示</div>`;
     body.innerHTML = `
       ${tipBox("CometAlignment 5.5", "双路分治叠加：静止背景星场 Sigma 剔除拖线彗星，同时按速度向量对齐彗核并扣除静止恒星后叠加，最终无痕合成为双清晰作品。")}
-      <div class="param-row"><label>勾选时间序彗星帧 (>=3 帧)</label><div style="display:flex;flex-direction:column;gap:4px;">${docChecks}</div></div>
+      <div class="param-row"><label>勾选时间序彗星帧 (≥3 帧)</label><div style="display:flex;flex-direction:column;gap:4px;">${docChecks}</div></div>
       <div class="param-row-2">
         <div><label>首帧彗核 X,Y (留空自动)</label><input id="comet-start" type="text" placeholder="如 92,145" /></div>
         <div><label>末帧彗核 X,Y (留空自动)</label><input id="comet-end" type="text" placeholder="如 156,109" /></div>
@@ -2327,12 +2987,12 @@ function renderInspector() {
         <select id="dyn-mode">
           <option value="similarity">2D 相似变换 (旋转+等比缩放+平移)</option>
           <option value="affine">Affine 仿射变换 (含剪切)</option>
-          <option value="homography">Homography 投影单应 (>=4点)</option>
+          <option value="homography">Homography 投影单应 (≥4点)</option>
           <option value="tps">2D TPS 非刚性样条微调</option>
         </select>
       </div>
       <div class="param-row">
-        <label>控制点配对 (每行: 源x,源y -> 目标x,目标y，至少 3 对)</label>
+        <label>控制点配对 (每行: 源x,源y -&gt; 目标x,目标y，至少 3 对)</label>
         <textarea id="dyn-points" class="code-input" rows="5">100,100 -> 108,96
 220,100 -> 228,96
 160,200 -> 168,196
@@ -2465,12 +3125,12 @@ function renderInspector() {
           .join("")
       : `<div class="empty-hint">暂无已存工艺图标，可一键将当前文档操作链存为桌面快捷工艺图标</div>`;
     body.innerHTML = `
-      ${tipBox("本地零上传直读 & macOS 原生集成", "支持调用 macOS Finder 选择器零拷贝直读大尺寸 FITS/XISF，查看 Apple Silicon 并行引擎状态，或生成桌面版 AstroLab.app。")}
+      ${tipBox("本地零上传直读 & macOS 原生集成", "支持调用 macOS Finder 选择器零拷贝直读大尺寸 FITS/XISF/RAW，查看 Apple Silicon 并行引擎状态，或生成桌面版 AstroLab.app。")}
       <div id="accel-status-box" class="mono muted" style="font-size:11px;padding:6px 8px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">正在检测 Apple Silicon Numba / CoreML 引擎...</div>
       <div class="param-row">
-        <label>本地图像绝对路径（FITS / XISF / TIFF / RAW）</label>
+        <label>本地图像绝对路径（FITS / XISF / TIFF / 26 种相机 RAW）</label>
         <div style="display:flex;gap:4px;">
-          <input id="local-file-path" type="text" placeholder="/Users/.../M42_Master.fits" style="flex:1;" />
+          <input id="local-file-path" type="text" placeholder="/Users/.../DSC03315.ARW" style="flex:1;" />
           <button id="btn-pick-local-file" class="mini-btn" title="通过 macOS Finder 挑文件">📂 Finder</button>
         </div>
       </div>
@@ -2523,10 +3183,11 @@ function renderInspector() {
       if (!p) return showToast("请输入本地文件路径", "warn");
       e.target.disabled = true;
       try {
-        const res = await api.openLocalFile(p);
+        const res = await api.openLocalFile(p, store.rawImportMode);
         store.upsertDocument(res.document);
         store.activeDocId = res.document.id;
         await refreshWorkspace(true);
+        renderInspector();
         showToast(`已从本地零上传打开: ${res.document.name}`);
       } catch (err) {
         showToast(err.message, "error");
@@ -2778,7 +3439,7 @@ function renderInspector() {
 
   if (pid === "ai_onnx") {
     body.innerHTML = `
-      ${tipBox("本地 ONNX / CoreML 分块宿主", "支持 StarNet / GraXpert 等开源模型及 Hub 一键下载，在线性空间自动执行可逆 MTF 预拉伸 → 重叠 Hann 滑窗推理 → 无损逆拉伸还原。")}
+      ${tipBox("本地 ONNX / CoreML 分块宿主", "支持 StarNet / GraXpert 等开源模型及 Hub 一键下载，后台 SSE 实时反馈滑窗分块进度并支持随时一键取消。")}
       <div id="ai-rt-status" class="mono muted" style="font-size:11px;">正在检测 ONNX Runtime 环境...</div>
       <div class="param-row">
         <label>模型生态预设配置 (Model Profile)</label>
@@ -2915,8 +3576,7 @@ function renderInspector() {
       if (!doc) return showToast("请先打开一张图像", "warn");
       e.target.disabled = true;
       try {
-        const res = await api.aiRun({
-          doc_id: doc.id,
+        const aiParams = {
           task: document.getElementById("ai-task-select").value,
           model_name: document.getElementById("ai-model-select").value,
           profile: document.getElementById("ai-profile-select").value,
@@ -2926,13 +3586,17 @@ function renderInspector() {
           prefer_coreml: document.getElementById("ai-coreml").checked,
           pre_stretch: document.getElementById("ai-pre-stretch").checked,
           create_new: document.getElementById("ai-create-new").checked,
-        });
+        };
+        const res = await api.runWithJobHUD(
+          () => api.submitJob({ kind: "ai_run", doc_id: doc.id, params: aiParams, title: `AI 分块推理 (${aiParams.task})` }),
+          "ONNX / CoreML 分块推理"
+        );
         store.upsertDocument(res.document);
         store.activeDocId = res.document.id;
         await refreshWorkspace(Boolean(res.created_new));
         showToast(`分块推理完成 (${res.ai_info.provider || res.ai_info.engine} · ${res.ai_info.tiles_run} 块${res.ai_info.pre_stretch ? " · MTF预拉伸" : ""})`);
       } catch (err) {
-        showToast(err.message, "error");
+        if (!err?.cancelled) showToast(err.message, "error");
       } finally {
         e.target.disabled = false;
       }
@@ -2940,7 +3604,6 @@ function renderInspector() {
     return;
   }
 
-  // Schema-driven standardized inspector for v3 processes (geometry, linear_fit, color_saturation, masked_stretch, mmt, tgv_denoise, unsharp_mask, dynamic_psf_deconv)
   const spec = catalogMap[pid];
   if (spec) {
     renderSchemaInspector(spec, titleEl, body, doc);
@@ -2976,9 +3639,15 @@ function renderSchemaInspector(spec, titleEl, body, doc) {
       ? `<div class="action-bar"><button id="btn-measure-psf" class="btn btn-cyan">测量视场星点 PSF</button><span id="psf-readout" class="mono muted"></span></div>`
       : "";
 
+  const localMaskQuickHtml =
+    spec.id === "linear_dehaze"
+      ? `<div class="action-bar"><button id="btn-dehaze-sky-mask" type="button" class="mini-btn" style="padding:4px 8px;">⛰ 搭配渐变/天空-地景遮罩局部去雾 ›</button></div>`
+      : "";
+
   body.innerHTML = `
     ${tipBox(stageName, spec.tip)}
     ${psfMeasureHtml}
+    ${localMaskQuickHtml}
     ${fieldsHtml}
     <div class="checkbox-row">
       <label><input id="sch-live-preview" type="checkbox" /> 实时预览效果（不修改历史，可搭配分屏对比）</label>
@@ -2986,6 +3655,10 @@ function renderSchemaInspector(spec, titleEl, body, doc) {
     <div class="action-bar">
       <button id="btn-run-schema" class="btn btn-amber">应用 ${spec.tag}</button>
     </div>`;
+
+  document.getElementById("btn-dehaze-sky-mask")?.addEventListener("click", () => {
+    selectProcess("local_mask");
+  });
 
   const readParams = () => {
     const out = {};
@@ -3053,14 +3726,21 @@ function renderSchemaInspector(spec, titleEl, body, doc) {
     if (liveChk) liveChk.checked = false;
     viewport.clearLivePreview();
     try {
-      const res = await api.runGenericProcess(doc.id, spec.id, readParams());
+      const params = readParams();
+      const useAsync = ASYNC_PROCESS_OPS.has(spec.id) || doc.width * doc.height >= 4_000_000;
+      const res = useAsync
+        ? await api.runWithJobHUD(
+            () => api.submitJob({ kind: "process", doc_id: doc.id, op: spec.id, params, title: spec.name }),
+            spec.name
+          )
+        : await api.runGenericProcess(doc.id, spec.id, params);
       store.upsertDocument(res.document);
       await refreshWorkspace(spec.id === "geometry");
       if (res.meta && res.meta.effective_sigma) {
         showToast(`${spec.name} 完成 (实测 PSF σ=${res.meta.effective_sigma})`);
       }
     } catch (err) {
-      showToast(err.message, "error");
+      if (!err?.cancelled) showToast(err.message, "error");
     } finally {
       btn.disabled = false;
     }
@@ -3079,7 +3759,7 @@ async function loadDemoNebula() {
 async function handleFileUploads(files) {
   for (const f of files) {
     try {
-      const res = await api.uploadDocument(f);
+      const res = await api.uploadDocument(f, store.rawImportMode);
       store.upsertDocument(res.document);
       store.activeDocId = res.document.id;
       showToast(`已打开 ${res.document.name}`);
@@ -3092,6 +3772,48 @@ async function handleFileUploads(files) {
 }
 
 function initWorkflowAndRecipes() {
+  // Snapshots creation & batch ZIP export (v9.0)
+  document.getElementById("btn-create-snapshot")?.addEventListener("click", async () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return showToast("请先打开一张图像", "warn");
+    const inp = document.getElementById("snapshot-name-input");
+    const name = inp?.value?.trim() || `快照 #${(doc.snapshots?.length || 0) + 1}`;
+    try {
+      const res = await api.createSnapshot(doc.id, name, store.displayAdjust);
+      if (inp) inp.value = "";
+      store.upsertDocument(res.document);
+      renderSnapshots();
+      showToast(`已保存非破坏式快照「${res.snapshot.name}」`);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  });
+
+  document.getElementById("btn-batch-export-snapshots")?.addEventListener("click", async (e) => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    e.target.disabled = true;
+    try {
+      const blob = await api.batchExportSnapshotsBlob(doc.id, {
+        fmt: "png",
+        apply_stf: true,
+        icc_profile: "srgb",
+        include_current: true,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${doc.name.split(".")[0]}_snapshots.zip`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("已打包导出全部快照与当前工作版本 (.zip)");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      e.target.disabled = false;
+    }
+  });
+
   // Save Recipe JSON
   document.getElementById("btn-save-recipe")?.addEventListener("click", async () => {
     const doc = store.getActiveDoc();
@@ -3150,7 +3872,7 @@ function initWorkflowAndRecipes() {
     const bodyEl = document.getElementById("benchmark-body");
     const sumEl = document.getElementById("benchmark-summary");
     btn.disabled = true;
-    sumEl.textContent = "正在运行 16 项物理真值反演测试...";
+    sumEl.textContent = "正在运行 44 项物理真值反演测试...";
     try {
       const res = await api.runBenchmark();
       sumEl.textContent = `通过 ${res.passed}/${res.total} (${res.score_pct}%) · 总耗时 ${res.total_ms} ms`;
@@ -3187,7 +3909,15 @@ function initWorkflowAndRecipes() {
     btn.disabled = true;
     statusEl.textContent = `正在生成 2 帧重叠面板并执行 (${blendMode}) 拼接...`;
     try {
-      const res = await api.runMosaicDemo(featherPx, matchGrad, blendMode);
+      const res = await api.runWithJobHUD(
+        () =>
+          api.submitJob({
+            kind: "mosaic_demo",
+            params: { feather_px: featherPx, match_gradients: matchGrad, blend_mode: blendMode },
+            title: "多面板无缝马赛克拼接",
+          }),
+        "多面板无缝马赛克拼接"
+      );
       for (const pd of res.panel_docs || []) store.upsertDocument(pd);
       store.upsertDocument(res.document);
       store.activeDocId = res.document.id;
@@ -3196,8 +3926,12 @@ function initWorkflowAndRecipes() {
       renderInspector();
       showToast(`马赛克拼接完成 (${res.mosaic_info.width}×${res.mosaic_info.height} · ${blendMode})`);
     } catch (err) {
-      statusEl.textContent = `失败: ${err.message}`;
-      showToast(err.message, "error");
+      if (err?.cancelled) {
+        statusEl.textContent = "已取消马赛克拼接";
+      } else {
+        statusEl.textContent = `失败: ${err.message}`;
+        showToast(err.message, "error");
+      }
     } finally {
       btn.disabled = false;
     }
@@ -3237,7 +3971,7 @@ function initWorkflowAndRecipes() {
     const doc = store.getActiveDoc();
     if (!doc) return showToast("请先打开或生成图像", "warn");
     window.location.href = api.projectSaveUrl(doc.id);
-    showToast("正在导出 .astrolab 工程归档（含完整历史与蒙版）");
+    showToast("正在导出 .astrolab 工程归档（含完整历史、分区遮罩与虚拟快照）");
   });
 
   document.getElementById("project-upload-input")?.addEventListener("change", async (e) => {
@@ -3376,6 +4110,34 @@ function initTopbarAndShortcuts() {
     showToast(`已切换至专业暗房 (${getTierCounts().total} 项工具)`);
   });
 
+  // Topbar RAW import mode selector (v9.0)
+  const rawSel = document.getElementById("raw-import-mode");
+  if (rawSel) {
+    rawSel.value = store.rawImportMode;
+    rawSel.addEventListener("change", (e) => {
+      store.rawImportMode = e.target.value;
+    });
+  }
+
+  // Topbar quick local mask & virtual snapshot triggers (v9.0)
+  document.getElementById("btn-quick-local-mask")?.addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return showToast("请先打开或加载一张图像", "warn");
+    if (!store.leftPanelOpen) {
+      document.getElementById("btn-toggle-left")?.click();
+    }
+    selectProcess("local_mask");
+  });
+
+  document.getElementById("btn-open-snapshots")?.addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return showToast("请先打开或加载一张图像", "warn");
+    if (!store.rightDrawerOpen) {
+      document.getElementById("btn-toggle-right")?.click();
+    }
+    document.getElementById("snapshot-name-input")?.focus();
+  });
+
   const workbenchEl = document.getElementById("workbench");
   document.getElementById("btn-toggle-left")?.addEventListener("click", (e) => {
     store.leftPanelOpen = !store.leftPanelOpen;
@@ -3477,6 +4239,7 @@ function initTopbarAndShortcuts() {
 
   document.getElementById("btn-zoom-fit").addEventListener("click", () => viewport.fitToScreen());
   document.getElementById("btn-zoom-100").addEventListener("click", () => viewport.zoom100());
+  document.getElementById("btn-zoom-400")?.addEventListener("click", () => viewport.zoom400());
   document.getElementById("btn-sync-view")?.addEventListener("click", () => {
     store.syncView = !store.syncView;
     updateTopbarControls();
@@ -3509,23 +4272,37 @@ function initTopbarAndShortcuts() {
   });
 
   document.getElementById("btn-split-toggle").addEventListener("click", () => {
+    if (store.compareSnapshotId) store.compareSnapshotId = null;
     store.splitMode = !store.splitMode;
     updateTopbarControls();
+    renderSnapshots();
     viewport.draw();
   });
 
   document.getElementById("btn-mask-overlay").addEventListener("click", async () => {
     const doc = store.getActiveDoc();
-    if (!doc || !doc.mask_doc_id) return;
-    const res = await api.runProcess("mask/attach", {
-      doc_id: doc.id,
-      mask_doc_id: doc.mask_doc_id,
-      enabled: doc.mask_enabled,
-      inverted: doc.mask_inverted,
-      show_overlay: !doc.mask_show_overlay,
-    });
-    store.upsertDocument(res.document);
-    await refreshWorkspace(false);
+    if (!doc) return;
+    if (doc.mask_spec) {
+      const res = await api.attachLocalMask(
+        doc.id,
+        doc.mask_spec,
+        doc.mask_inverted,
+        !doc.mask_show_overlay,
+        doc.mask_enabled
+      );
+      store.upsertDocument(res.document);
+      await refreshWorkspace(false);
+    } else if (doc.mask_doc_id) {
+      const res = await api.runProcess("mask/attach", {
+        doc_id: doc.id,
+        mask_doc_id: doc.mask_doc_id,
+        enabled: doc.mask_enabled,
+        inverted: doc.mask_inverted,
+        show_overlay: !doc.mask_show_overlay,
+      });
+      store.upsertDocument(res.document);
+      await refreshWorkspace(false);
+    }
   });
 
   document.getElementById("btn-wcs-overlay")?.addEventListener("click", async () => {
@@ -3593,6 +4370,7 @@ function initTopbarAndShortcuts() {
     syncManualStfControls();
   });
 
+  // Zero-round-trip 60+ FPS WebGL2 STF slider evaluation + background debounced state sync
   let stfSliderTimer = null;
   const pushManualStf = () => {
     const doc = store.getActiveDoc();
@@ -3603,36 +4381,44 @@ function initTopbarAndShortcuts() {
     document.getElementById("stf-sl-shadows-val").textContent = sh.toFixed(3);
     document.getElementById("stf-sl-midtones-val").textContent = mt.toFixed(3);
     document.getElementById("stf-sl-highlights-val").textContent = hi.toFixed(3);
+
+    const curSh = [...(doc.stf_params?.shadows || [0, 0, 0])];
+    const curMt = [...(doc.stf_params?.midtones || [0.5, 0.5, 0.5])];
+    const curHi = [...(doc.stf_params?.highlights || [1, 1, 1])];
+    const isLinked = store.stfChannel === "ALL";
+    if (isLinked) {
+      for (let i = 0; i < 3; i++) {
+        curSh[i] = sh;
+        curMt[i] = mt;
+        curHi[i] = hi;
+      }
+    } else {
+      const ci = parseInt(store.stfChannel, 10) || 0;
+      curSh[ci] = sh;
+      curMt[ci] = mt;
+      curHi[ci] = hi;
+    }
+    doc.stf_enabled = true;
+    doc.stf_linked = isLinked;
+    doc.stf_params = { shadows: curSh, midtones: curMt, highlights: curHi };
+    updateTopbarControls();
+    viewport?.draw();
+
     clearTimeout(stfSliderTimer);
     stfSliderTimer = setTimeout(async () => {
       try {
-        const curSh = [...(doc.stf_params?.shadows || [0, 0, 0])];
-        const curMt = [...(doc.stf_params?.midtones || [0.5, 0.5, 0.5])];
-        const curHi = [...(doc.stf_params?.highlights || [1, 1, 1])];
-        const isLinked = store.stfChannel === "ALL";
-        if (isLinked) {
-          for (let i = 0; i < 3; i++) {
-            curSh[i] = sh;
-            curMt[i] = mt;
-            curHi[i] = hi;
-          }
-        } else {
-          const ci = parseInt(store.stfChannel, 10) || 0;
-          curSh[ci] = sh;
-          curMt[ci] = mt;
-          curHi[ci] = hi;
-        }
         const res = await api.updateSTF(doc.id, {
           enabled: true,
           linked: isLinked,
           auto: false,
-          stf_params: { shadows: curSh, midtones: curMt, highlights: curHi },
+          stf_params: doc.stf_params,
         });
         store.upsertDocument(res.document);
-        updateTopbarControls();
-        await viewport.loadPreview(false);
+        if (!viewport?.webgl?.available) {
+          await viewport.loadPreview(false);
+        }
       } catch (_) {}
-    }, 90);
+    }, 200);
   };
   ["stf-sl-shadows", "stf-sl-midtones", "stf-sl-highlights"].forEach((id) => {
     document.getElementById(id)?.addEventListener("input", pushManualStf);
@@ -3645,6 +4431,32 @@ function initTopbarAndShortcuts() {
     syncManualStfControls();
     await viewport.loadPreview(false);
     showToast("已重置为 Auto-STF");
+  });
+
+  // WebGL2 Real-Time Display Adjustments (EV / WB Temp / Tint / Contrast)
+  const pushGpuAdjust = () => {
+    const ev = parseFloat(document.getElementById("gpu-sl-ev")?.value || "0");
+    const wbTemp = parseFloat(document.getElementById("gpu-sl-wb-temp")?.value || "0");
+    const wbTint = parseFloat(document.getElementById("gpu-sl-wb-tint")?.value || "0");
+    const contrast = parseFloat(document.getElementById("gpu-sl-contrast")?.value || "0");
+    store.displayAdjust = { ev, wbTemp, wbTint, contrast };
+    const evVal = document.getElementById("gpu-sl-ev-val");
+    const tVal = document.getElementById("gpu-sl-wb-temp-val");
+    const tiVal = document.getElementById("gpu-sl-wb-tint-val");
+    const cVal = document.getElementById("gpu-sl-contrast-val");
+    if (evVal) evVal.textContent = ev >= 0 ? `+${ev.toFixed(2)}` : ev.toFixed(2);
+    if (tVal) tVal.textContent = wbTemp.toFixed(2);
+    if (tiVal) tiVal.textContent = wbTint.toFixed(2);
+    if (cVal) cVal.textContent = contrast.toFixed(2);
+    viewport?.updateShaderAdjustments(store.displayAdjust);
+  };
+  ["gpu-sl-ev", "gpu-sl-wb-temp", "gpu-sl-wb-tint", "gpu-sl-contrast"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", pushGpuAdjust);
+  });
+  document.getElementById("btn-gpu-adj-reset")?.addEventListener("click", () => {
+    store.displayAdjust = { ev: 0, wbTemp: 0, wbTint: 0, contrast: 0 };
+    syncGpuAdjustControls();
+    viewport?.updateShaderAdjustments(store.displayAdjust);
   });
 
   document.getElementById("btn-preview-roi")?.addEventListener("click", () => {
@@ -3698,14 +4510,34 @@ function initTopbarAndShortcuts() {
   const expModal = document.getElementById("export-modal");
   document.getElementById("btn-export-modal").addEventListener("click", () => expModal.classList.remove("hidden"));
   document.getElementById("btn-close-export").addEventListener("click", () => expModal.classList.add("hidden"));
-  document.getElementById("btn-confirm-export").addEventListener("click", () => {
+  document.getElementById("btn-confirm-export").addEventListener("click", async (e) => {
     const doc = store.getActiveDoc();
     if (!doc) return;
     const fmt = document.getElementById("export-fmt").value;
     const applyStf = document.getElementById("export-apply-stf").checked;
     const icc = document.getElementById("export-icc")?.value || "srgb";
-    window.location.href = api.exportUrl(doc.id, fmt, applyStf, icc);
     expModal.classList.add("hidden");
+    e.target.disabled = true;
+    try {
+      const res = await api.runWithJobHUD(
+        () =>
+          api.submitJob({
+            kind: "export",
+            doc_id: doc.id,
+            params: { fmt, apply_stf: applyStf, icc_profile: icc },
+            title: `全尺寸导出 (${fmt.toUpperCase()})`,
+          }),
+        `全尺寸导出 (${fmt.toUpperCase()})`
+      );
+      if (res._jobId) {
+        window.location.href = api.jobDownloadUrl(res._jobId);
+      }
+      showToast(`导出已就绪：${res.filename || doc.name}`);
+    } catch (err) {
+      if (!err?.cancelled) showToast(err.message, "error");
+    } finally {
+      e.target.disabled = false;
+    }
   });
 
   const vc = document.getElementById("viewport-container");
@@ -3733,6 +4565,8 @@ function initTopbarAndShortcuts() {
       document.getElementById("process-search")?.focus();
     } else if (e.key === "a" || e.key === "A") {
       document.getElementById("btn-stf-toggle").click();
+    } else if (e.key === "m" || e.key === "M") {
+      document.getElementById("btn-quick-local-mask")?.click();
     } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
       e.preventDefault();
       if (e.shiftKey) document.getElementById("btn-redo").click();
@@ -3819,7 +4653,6 @@ async function bootstrap() {
           c2.fillRect(0, 0, w, h);
           const pts = res.radial_profile;
           const maxR = Math.max(1, pts[pts.length - 1].r);
-          // Fitted Moffat curve (amber dashed)
           c2.save();
           c2.strokeStyle = "#E1A95F";
           c2.lineWidth = 1.2;
@@ -3833,7 +4666,6 @@ async function bootstrap() {
           });
           c2.stroke();
           c2.restore();
-          // Observed radial intensity curve (cyan solid)
           c2.strokeStyle = "#4ec9d4";
           c2.lineWidth = 1.6;
           c2.beginPath();
@@ -3848,8 +4680,21 @@ async function bootstrap() {
       } catch (err) {
         showToast(err.message, "error");
       }
+    },
+    async () => {
+      // Interactive local mask handle drag completed on canvas
+      if (store.activeProcessId === "local_mask") {
+        renderInspector();
+      }
+      if (store.getActiveDoc()) {
+        await applyCurrentLocalMask();
+      }
     }
   );
+  // exposes viewport on window for automated Playwright/CDP FPS & pan latency probes
+  window.__astrolabViewport = viewport;
+  window.__astrolabStore = store;
+
   applyWorkspaceTab(store.workspaceTab, false);
   initTopbarAndShortcuts();
   initWorkflowAndRecipes();

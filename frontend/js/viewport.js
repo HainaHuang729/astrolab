@@ -1,10 +1,25 @@
-/** Interactive HTML5 Canvas image viewport with zoom, pan, split-screen compare, blink, DBE points, ROI box, and pixel probe. */
+/**
+ * Interactive ViewportController: WebGL2 RGBA16F GPU Pyramid Underlay + 2D Vector HUD Overlay
+ * Supports 1:1 / 4:1 lossless pyramid roam, >=60 FPS STF/EV/WB shader updates, Side-by-Side 1:1
+ * Virtual Snapshot review, interactive Linear Gradient & Radial local mask handles, WCS, DBE, and PSF probe.
+ */
 
 import { api } from "./api.js";
 import { store } from "./store.js";
+import { WebGL2PyramidRenderer } from "./webgl_renderer.js";
 
 export class ViewportController {
-  constructor(canvas, container, onDbeChanged, onRoiChanged, onCloneChanged, onRulerFinished = null, onGameChanged = null, onStarProbe = null) {
+  constructor(
+    canvas,
+    container,
+    onDbeChanged,
+    onRoiChanged,
+    onCloneChanged,
+    onRulerFinished = null,
+    onGameChanged = null,
+    onStarProbe = null,
+    onLocalMaskChanged = null
+  ) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
     this.container = container;
@@ -14,6 +29,10 @@ export class ViewportController {
     this.onRulerFinished = onRulerFinished;
     this.onGameChanged = onGameChanged;
     this.onStarProbe = onStarProbe;
+    this.onLocalMaskChanged = onLocalMaskChanged;
+
+    this.glCanvas = document.getElementById("viewport-webgl-canvas");
+    this.webgl = new WebGL2PyramidRenderer(this.glCanvas, () => this.draw());
 
     this.currentImg = null;
     this.prevImg = null;
@@ -31,6 +50,7 @@ export class ViewportController {
     this.isDrawingPreviewRoi = false;
     this.isDrawingRuler = false;
     this.isDrawingGame = false;
+    this.isDraggingMaskHandle = null; // 'grad_p1' | 'grad_p2' | 'rad_center' | 'rad_rim'
     this.isCloning = false;
     this.cloneAnchor = null;
     this.lastClonePos = null;
@@ -42,6 +62,7 @@ export class ViewportController {
     this.lastProbeAt = 0;
     this.probeTimer = null;
     this.loupeCursor = null;
+    this.lastPanLatencyMs = 0;
 
     this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
     this.resizeObserver.observe(this.container);
@@ -55,6 +76,16 @@ export class ViewportController {
     this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (this.webgl?.available) {
+      this.webgl.resize(rect.width, rect.height, dpr);
+    }
+    this.draw();
+  }
+
+  updateShaderAdjustments(adjust = null) {
+    if (adjust && this.webgl) {
+      this.webgl.displayAdjust = { ...this.webgl.displayAdjust, ...adjust };
+    }
     this.draw();
   }
 
@@ -100,6 +131,31 @@ export class ViewportController {
     store.previewNonce += 1;
     const nonce = store.previewNonce;
 
+    // Fast path: WebGL2 RGBA16F GPU overview + lazy 1:1 pyramid
+    if (this.webgl?.available) {
+      try {
+        const tasks = [this.webgl.ensureVersionBase(doc, "current")];
+        if (doc.history_index > 0) {
+          tasks.push(this.webgl.ensureVersionBase(doc, "previous"));
+        }
+        if (store.compareSnapshotId) {
+          tasks.push(this.webgl.ensureVersionBase(doc, `snap:${store.compareSnapshotId}`));
+        }
+        const results = await Promise.all(tasks);
+        if (results[0]) {
+          if (!(store.syncView && hadPrevDoc) && (isNew || fitIfNewDoc)) {
+            this.fitToScreen();
+          } else {
+            this.draw();
+          }
+          return;
+        }
+      } catch (err) {
+        console.warn("WebGL2 纹理加载回退 PNG:", err);
+      }
+    }
+
+    // Fallback: 8-bit PNG over HTTP
     const loadImg = (url) =>
       new Promise((resolve, reject) => {
         const img = new Image();
@@ -128,12 +184,13 @@ export class ViewportController {
 
   fitToScreen() {
     const doc = store.getActiveDoc();
-    if (!doc || !this.currentImg) return;
+    if (!doc) return;
     const rect = this.container.getBoundingClientRect();
     const pad = 28;
-    const sx = (rect.width - pad) / doc.width;
-    const sy = (rect.height - pad) / doc.height;
-    this.scale = Math.max(0.05, Math.min(sx, sy, 4.0));
+    const availW = store.compareSnapshotId ? rect.width * 0.5 - pad : rect.width - pad;
+    const sx = Math.max(32, availW) / doc.width;
+    const sy = Math.max(32, rect.height - pad) / doc.height;
+    this.scale = Math.max(0.04, Math.min(sx, sy, 4.0));
     this.offsetX = (rect.width - doc.width * this.scale) / 2;
     this.offsetY = (rect.height - doc.height * this.scale) / 2;
     this.updateZoomHud();
@@ -151,6 +208,17 @@ export class ViewportController {
     this.draw();
   }
 
+  zoom400() {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    const rect = this.container.getBoundingClientRect();
+    this.scale = 4.0;
+    this.offsetX = (rect.width - doc.width * 4.0) / 2;
+    this.offsetY = (rect.height - doc.height * 4.0) / 2;
+    this.updateZoomHud();
+    this.draw();
+  }
+
   updateZoomHud() {
     const el = document.getElementById("zoom-readout");
     if (el) el.textContent = `${Math.round(this.scale * 100)}%`;
@@ -160,45 +228,80 @@ export class ViewportController {
     const rect = this.container.getBoundingClientRect();
     const sx = clientX - rect.left;
     const sy = clientY - rect.top;
-    const ix = (sx - this.offsetX) / this.scale;
+    let effOffX = this.offsetX;
+    if (store.compareSnapshotId) {
+      effOffX = sx < rect.width * 0.5 ? this.offsetX - rect.width * 0.25 : this.offsetX + rect.width * 0.25;
+    }
+    const ix = (sx - effOffX) / this.scale;
     const iy = (sy - this.offsetY) / this.scale;
     return { sx, sy, ix, iy, rect };
   }
 
   draw() {
+    const t0 = performance.now();
     const rect = this.container.getBoundingClientRect();
     const ctx = this.ctx;
     ctx.clearRect(0, 0, rect.width, rect.height);
 
     const doc = store.getActiveDoc();
-    if (!doc || !this.currentImg) return;
+    if (!doc) {
+      if (this.webgl?.available) this.webgl.renderScene({ doc: null });
+      return;
+    }
 
     const dw = doc.width * this.scale;
     const dh = doc.height * this.scale;
-    ctx.imageSmoothingEnabled = this.scale < 2.0;
-
     const useRoiLive = Boolean(this.livePreviewImg && store.previewRoi);
-    const activeRightImg = useRoiLive ? this.currentImg : (this.livePreviewImg || this.currentImg);
-    const activeLeftImg = this.livePreviewImg ? this.currentImg : this.prevImg;
+    const fullLiveOverride = Boolean(this.livePreviewImg && !useRoiLive);
 
-    if (store.blinkActive && activeLeftImg) {
-      ctx.drawImage(activeLeftImg, this.offsetX, this.offsetY, dw, dh);
-    } else if (store.splitMode && activeLeftImg) {
+    // 1. Primary GPU WebGL2 render pass (when not overridden by full-frame 2D live preview blob)
+    let webglRendered = false;
+    if (this.webgl?.available && !fullLiveOverride && this.webgl.hasReadyBase(doc, "current")) {
+      webglRendered = this.webgl.renderScene({
+        doc,
+        offsetX: this.offsetX,
+        offsetY: this.offsetY,
+        scale: this.scale,
+        splitMode: store.splitMode,
+        splitPos: store.splitPos,
+        blinkActive: store.blinkActive,
+        compareVersion: "previous",
+        sideBySideSnapId: store.compareSnapshotId,
+      });
+    }
+
+    // 2. Fallback 2D image pass (or full-frame Live Preview overlay)
+    if (!webglRendered) {
+      ctx.imageSmoothingEnabled = this.scale < 2.0;
+      const activeRightImg = useRoiLive ? this.currentImg : (this.livePreviewImg || this.currentImg);
+      const activeLeftImg = this.livePreviewImg ? this.currentImg : this.prevImg;
+      if (activeRightImg) {
+        if (store.blinkActive && activeLeftImg) {
+          ctx.drawImage(activeLeftImg, this.offsetX, this.offsetY, dw, dh);
+        } else if (store.splitMode && activeLeftImg) {
+          const splitX = rect.width * store.splitPos;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, splitX, rect.height);
+          ctx.clip();
+          ctx.drawImage(activeLeftImg, this.offsetX, this.offsetY, dw, dh);
+          ctx.restore();
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(splitX, 0, rect.width - splitX, rect.height);
+          ctx.clip();
+          ctx.drawImage(activeRightImg, this.offsetX, this.offsetY, dw, dh);
+          ctx.restore();
+        } else {
+          ctx.drawImage(activeRightImg, this.offsetX, this.offsetY, dw, dh);
+        }
+      }
+    }
+
+    // Split-screen divider line & labels
+    if (store.splitMode && !store.blinkActive && !store.compareSnapshotId) {
       const splitX = rect.width * store.splitPos;
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, 0, splitX, rect.height);
-      ctx.clip();
-      ctx.drawImage(activeLeftImg, this.offsetX, this.offsetY, dw, dh);
-      ctx.restore();
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(splitX, 0, rect.width - splitX, rect.height);
-      ctx.clip();
-      ctx.drawImage(activeRightImg, this.offsetX, this.offsetY, dw, dh);
-      ctx.restore();
-
       ctx.save();
       ctx.strokeStyle = "#E1A95F";
       ctx.lineWidth = 1.5;
@@ -216,10 +319,36 @@ export class ViewportController {
       ctx.fillStyle = "#E1A95F";
       ctx.fillText(this.livePreviewImg ? "预览中" : "处理后", splitX + 19, 58);
       ctx.restore();
-    } else {
-      ctx.drawImage(activeRightImg, this.offsetX, this.offsetY, dw, dh);
     }
 
+    // Side-by-Side 1:1 Synchronized Snapshot Comparison HUD
+    if (store.compareSnapshotId) {
+      const snapObj = (doc.snapshots || []).find((s) => s.id === store.compareSnapshotId);
+      const midX = Math.floor(rect.width * 0.5);
+      ctx.save();
+      ctx.strokeStyle = "#E1A95F";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(midX, 0);
+      ctx.lineTo(midX, rect.height);
+      ctx.stroke();
+
+      const leftLbl = `快照 A：${snapObj ? snapObj.name : store.compareSnapshotId}`;
+      const rightLbl = "当前工作分支 B (同步缩放)";
+      ctx.font = "11px -apple-system, sans-serif";
+      const lw = ctx.measureText(leftLbl).width + 16;
+      const rw = ctx.measureText(rightLbl).width + 16;
+      ctx.fillStyle = "rgba(20, 22, 26, 0.90)";
+      ctx.fillRect(12, 12, lw, 22);
+      ctx.fillRect(midX + 12, 12, rw, 22);
+      ctx.fillStyle = "#8FB0C4";
+      ctx.fillText(leftLbl, 20, 27);
+      ctx.fillStyle = "#E1A95F";
+      ctx.fillText(rightLbl, midX + 20, 27);
+      ctx.restore();
+    }
+
+    // 1:1 Preview ROI live patch
     if (useRoiLive && store.previewRoi) {
       const rx = this.offsetX + store.previewRoi.x * this.scale;
       const ry = this.offsetY + store.previewRoi.y * this.scale;
@@ -246,6 +375,11 @@ export class ViewportController {
       ctx.font = "10px ui-monospace, Menlo, monospace";
       ctx.fillText("1:1 Preview", rx + 4, ry - 5);
       ctx.restore();
+    }
+
+    // Interactive Local Mask Handles (v9.0: Linear Gradient & Radial Ellipse)
+    if ((store.activeProcessId === "local_mask" || store.localMaskEditHandles) && !store.compareSnapshotId) {
+      this._drawLocalMaskHandles(ctx, doc);
     }
 
     // DBE interactive sample boxes
@@ -417,8 +551,6 @@ export class ViewportController {
         let ly = sy - radius - margin;
         if (ly - radius < 48) ly = sy + radius + margin;
         ly = Math.max(radius + 8, Math.min(rect.height - radius - 8, ly));
-        const halfSrc = Math.max(8, (radius / Math.max(1, store.loupeZoom * this.scale)));
-        const srcImg = activeRightImg;
         ctx.save();
         ctx.beginPath();
         ctx.arc(lx, ly, radius, 0, Math.PI * 2);
@@ -426,17 +558,35 @@ export class ViewportController {
         ctx.fillStyle = "#0E1013";
         ctx.fillRect(lx - radius, ly - radius, radius * 2, radius * 2);
         ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(
-          srcImg,
-          ix - halfSrc,
-          iy - halfSrc,
-          halfSrc * 2,
-          halfSrc * 2,
-          lx - radius,
-          ly - radius,
-          radius * 2,
-          radius * 2
-        );
+
+        if (webglRendered && this.glCanvas) {
+          const dpr = window.devicePixelRatio || 1;
+          const halfCss = Math.max(4, radius / Math.max(1, store.loupeZoom));
+          ctx.drawImage(
+            this.glCanvas,
+            (sx - halfCss) * dpr,
+            (sy - halfCss) * dpr,
+            halfCss * 2 * dpr,
+            halfCss * 2 * dpr,
+            lx - radius,
+            ly - radius,
+            radius * 2,
+            radius * 2
+          );
+        } else if (this.currentImg) {
+          const halfSrc = Math.max(8, radius / Math.max(1, store.loupeZoom * this.scale));
+          ctx.drawImage(
+            this.livePreviewImg || this.currentImg,
+            ix - halfSrc,
+            iy - halfSrc,
+            halfSrc * 2,
+            halfSrc * 2,
+            lx - radius,
+            ly - radius,
+            radius * 2,
+            radius * 2
+          );
+        }
         ctx.strokeStyle = "rgba(143, 176, 196, 0.7)";
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -462,25 +612,136 @@ export class ViewportController {
         ctx.restore();
       }
     }
+
+    this.lastPanLatencyMs = Math.round((performance.now() - t0) * 100) / 100;
+  }
+
+  _drawLocalMaskHandles(ctx, doc) {
+    const mode = store.localMaskMode;
+    if (mode === "linear_gradient") {
+      const g = store.localGrad;
+      const sx1 = this.offsetX + g.x1 * doc.width * this.scale;
+      const sy1 = this.offsetY + g.y1 * doc.height * this.scale;
+      const sx2 = this.offsetX + g.x2 * doc.width * this.scale;
+      const sy2 = this.offsetY + g.y2 * doc.height * this.scale;
+      const mx = 0.5 * (sx1 + sx2);
+      const my = 0.5 * (sy1 + sy2);
+      const vx = sx2 - sx1;
+      const vy = sy2 - sy1;
+      const len = Math.max(1, Math.hypot(vx, vy));
+      const nx = -vy / len;
+      const ny = vx / len;
+
+      ctx.save();
+      // Orthogonal horizon/transition guide line
+      ctx.strokeStyle = "rgba(225, 169, 95, 0.55)";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(mx - nx * 180, my - ny * 180);
+      ctx.lineTo(mx + nx * 180, my + ny * 180);
+      ctx.stroke();
+
+      // Gradient direction spine
+      ctx.setLineDash([]);
+      ctx.strokeStyle = "#E1A95F";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(sx1, sy1);
+      ctx.lineTo(sx2, sy2);
+      ctx.stroke();
+
+      // Start handle (100% active) & End handle (0% protected)
+      for (const [px, py, col, lbl] of [
+        [sx1, sy1, "#68B88A", "作用 100%"],
+        [sx2, sy2, "#E8796B", "保护 0%"],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(px, py, 6, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+        ctx.strokeStyle = "#14161A";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.font = "10.5px -apple-system, sans-serif";
+        ctx.fillStyle = col;
+        ctx.fillText(lbl, px + 9, py + 4);
+      }
+      ctx.restore();
+    } else if (mode === "radial") {
+      const r = store.localRadial;
+      const cx = this.offsetX + r.cx * doc.width * this.scale;
+      const cy = this.offsetY + r.cy * doc.height * this.scale;
+      const rx = Math.max(8, r.rx * doc.width * this.scale);
+      const ry = Math.max(8, r.ry * doc.height * this.scale);
+      const rad = ((r.angle_deg || 0) * Math.PI) / 180.0;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(rad);
+      ctx.strokeStyle = "#E1A95F";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Inner feather ring preview
+      const fIn = Math.max(0.08, 1.0 - (r.feather ?? 0.4));
+      ctx.strokeStyle = "rgba(104, 184, 138, 0.55)";
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx * fIn, ry * fIn, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Center handle & rim handle
+      ctx.beginPath();
+      ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = "#68B88A";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(rx, 0, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = "#E1A95F";
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  _hitTestLocalMaskHandle(sx, sy, doc) {
+    if (!doc || store.compareSnapshotId) return null;
+    if (!(store.activeProcessId === "local_mask" || store.localMaskEditHandles)) return null;
+    if (store.localMaskMode === "linear_gradient") {
+      const g = store.localGrad;
+      const sx1 = this.offsetX + g.x1 * doc.width * this.scale;
+      const sy1 = this.offsetY + g.y1 * doc.height * this.scale;
+      const sx2 = this.offsetX + g.x2 * doc.width * this.scale;
+      const sy2 = this.offsetY + g.y2 * doc.height * this.scale;
+      if (Math.hypot(sx - sx1, sy - sy1) <= 12) return "grad_p1";
+      if (Math.hypot(sx - sx2, sy - sy2) <= 12) return "grad_p2";
+    } else if (store.localMaskMode === "radial") {
+      const r = store.localRadial;
+      const cx = this.offsetX + r.cx * doc.width * this.scale;
+      const cy = this.offsetY + r.cy * doc.height * this.scale;
+      const rx = Math.max(8, r.rx * doc.width * this.scale);
+      const rad = ((r.angle_deg || 0) * Math.PI) / 180.0;
+      const rimX = cx + rx * Math.cos(rad);
+      const rimY = cy + rx * Math.sin(rad);
+      if (Math.hypot(sx - rimX, sy - rimY) <= 12) return "rad_rim";
+      if (Math.hypot(sx - cx, sy - cy) <= 12) return "rad_center";
+    }
+    return null;
   }
 
   drawWcsOverlay(ctx, rect) {
     const ann = store.wcsAnnotations;
+    const doc = store.getActiveDoc();
+    if (!doc) return;
     ctx.save();
 
-    // Clip to image display area
-    if (this.currentImg) {
-      ctx.beginPath();
-      ctx.rect(
-        this.offsetX,
-        this.offsetY,
-        this.currentImg.width * this.scale,
-        this.currentImg.height * this.scale
-      );
-      ctx.clip();
-    }
+    ctx.beginPath();
+    ctx.rect(this.offsetX, this.offsetY, doc.width * this.scale, doc.height * this.scale);
+    ctx.clip();
 
-    // 1. RA/Dec celestial coordinate grid
     ctx.strokeStyle = "rgba(94, 168, 196, 0.42)";
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 4]);
@@ -507,7 +768,6 @@ export class ViewportController {
       }
     }
 
-    // Bounding-box collision avoider so dense labels (e.g. M42 Trapezium + M42 + M43) stay readable
     const placedBoxes = [];
     const overlaps = (b) =>
       placedBoxes.some(
@@ -556,7 +816,6 @@ export class ViewportController {
       ctx.fillText(text, chosen[0], chosen[1]);
     };
 
-    // 2. Deep-sky catalog objects (multi-catalog color-coded oriented ellipses)
     const catColors = {
       messier: "#f7d494",
       caldwell_ngc: "#7bd4f0",
@@ -587,7 +846,6 @@ export class ViewportController {
       placeLabel(label, sx + rMaj + 6, sy + 4, col, [sx + rMaj * 0.7, sy]);
     }
 
-    // 3. Reference catalog stars (auto-decluttered around DSO labels)
     ctx.strokeStyle = "rgba(88, 184, 130, 0.85)";
     ctx.font = "10.5px ui-monospace, SFMono-Regular, monospace";
     for (const star of ann.stars || []) {
@@ -599,7 +857,6 @@ export class ViewportController {
       placeLabel(star.name, sx + 9, sy + 3, "#8ce0ae", [sx + 5, sy]);
     }
 
-    // 4. Celestial North-East compass & arcmin scale bar
     if (ann.compass) {
       const c = ann.compass;
       const ox = this.offsetX + c.origin[0] * this.scale;
@@ -641,26 +898,37 @@ export class ViewportController {
   }
 
   bindEvents() {
-    this.canvas.addEventListener("wheel", (e) => {
-      e.preventDefault();
-      if (!store.getActiveDoc()) return;
-      const { sx, sy } = this.screenToImage(e.clientX, e.clientY);
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const nextScale = Math.max(0.05, Math.min(16.0, this.scale * factor));
-      const ratio = nextScale / this.scale;
-      this.offsetX = sx - (sx - this.offsetX) * ratio;
-      this.offsetY = sy - (sy - this.offsetY) * ratio;
-      this.scale = nextScale;
-      this.updateZoomHud();
-      this.draw();
-    }, { passive: false });
+    this.canvas.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        if (!store.getActiveDoc()) return;
+        const { sx, sy, rect } = this.screenToImage(e.clientX, e.clientY);
+        const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+        const nextScale = Math.max(0.03, Math.min(16.0, this.scale * factor));
+        const ratio = nextScale / this.scale;
+        const anchorX = store.compareSnapshotId ? rect.width * 0.5 : sx;
+        this.offsetX = anchorX - (anchorX - this.offsetX) * ratio;
+        this.offsetY = sy - (sy - this.offsetY) * ratio;
+        this.scale = nextScale;
+        this.updateZoomHud();
+        this.draw();
+      },
+      { passive: false }
+    );
 
     this.canvas.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       const doc = store.getActiveDoc();
-      const { sx, ix, iy } = this.screenToImage(e.clientX, e.clientY);
+      const { sx, sy, ix, iy } = this.screenToImage(e.clientX, e.clientY);
       const rect = this.container.getBoundingClientRect();
-      if (store.splitMode && Math.abs(sx - rect.width * store.splitPos) < 10) {
+
+      const maskHandle = this._hitTestLocalMaskHandle(sx, sy, doc);
+      if (maskHandle) {
+        this.isDraggingMaskHandle = maskHandle;
+        return;
+      }
+      if (store.splitMode && !store.compareSnapshotId && Math.abs(sx - rect.width * store.splitPos) < 10) {
         this.isDraggingSplit = true;
         return;
       }
@@ -743,6 +1011,30 @@ export class ViewportController {
     });
 
     window.addEventListener("mousemove", (e) => {
+      if (this.isDraggingMaskHandle) {
+        const doc = store.getActiveDoc();
+        if (!doc) return;
+        const { ix, iy } = this.screenToImage(e.clientX, e.clientY);
+        const nx = Math.max(0, Math.min(1, ix / Math.max(doc.width, 1)));
+        const ny = Math.max(0, Math.min(1, iy / Math.max(doc.height, 1)));
+        if (this.isDraggingMaskHandle === "grad_p1") {
+          store.localGrad.x1 = Number(nx.toFixed(4));
+          store.localGrad.y1 = Number(ny.toFixed(4));
+        } else if (this.isDraggingMaskHandle === "grad_p2") {
+          store.localGrad.x2 = Number(nx.toFixed(4));
+          store.localGrad.y2 = Number(ny.toFixed(4));
+        } else if (this.isDraggingMaskHandle === "rad_center") {
+          store.localRadial.cx = Number(nx.toFixed(4));
+          store.localRadial.cy = Number(ny.toFixed(4));
+        } else if (this.isDraggingMaskHandle === "rad_rim") {
+          const dx = Math.abs(nx - store.localRadial.cx);
+          const dy = Math.abs(ny - store.localRadial.cy);
+          store.localRadial.rx = Number(Math.max(0.03, Math.min(0.95, Math.hypot(dx, dy))).toFixed(4));
+          store.localRadial.ry = Number(Math.max(0.03, Math.min(0.95, store.localRadial.rx * 0.8)).toFixed(4));
+        }
+        this.draw();
+        return;
+      }
       if (this.isDraggingSplit) {
         const rect = this.container.getBoundingClientRect();
         store.splitPos = Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width));
@@ -852,6 +1144,11 @@ export class ViewportController {
     });
 
     window.addEventListener("mouseup", (e) => {
+      if (this.isDraggingMaskHandle) {
+        this.isDraggingMaskHandle = null;
+        if (this.onLocalMaskChanged) this.onLocalMaskChanged();
+        return;
+      }
       if (this.isDraggingSplit) {
         this.isDraggingSplit = false;
         return;

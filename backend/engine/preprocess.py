@@ -867,10 +867,19 @@ def run_wbpp_pipeline(
     master_flat = build_master_frame(flats) if flats else None
     master_flat_dark = build_master_frame(flat_darks) if flat_darks else None
 
+    from backend.engine.jobs import check_cancel, report_job_progress
+
+    report_job_progress(0.15, "合成主校准场并校准单帧", f"共 {len(light_items)} 帧")
     use_cfa_drizzle = bool(cfa_drizzle and debayer_pattern and int(drizzle_scale) >= 2)
     calibrated: list[tuple[str, np.ndarray]] = []
     raw_cfa_list: list[np.ndarray] = []
-    for fname, frame in light_items:
+    for f_i, (fname, frame) in enumerate(light_items):
+        check_cancel()
+        report_job_progress(
+            0.15 + 0.30 * ((f_i + 1) / max(len(light_items), 1)),
+            "校准与解拜耳预处理",
+            fname,
+        )
         cal = calibrate_light(
             frame,
             master_bias=master_bias,
@@ -915,6 +924,12 @@ def run_wbpp_pipeline(
     diagnostics: list[dict[str, Any]] = []
 
     for idx, (fname, img) in enumerate(calibrated):
+        check_cancel()
+        report_job_progress(
+            0.50 + 0.35 * ((idx + 1) / max(len(calibrated), 1)),
+            "Subframe 质量筛选与星点配准",
+            fname,
+        )
         stars = frame_stars[idx]
         qual = frame_qualities[idx]
         fwhm = qual["median_fwhm"]

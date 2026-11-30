@@ -303,7 +303,20 @@ def _extract_raw_metadata(raw_bytes: bytes, raw_obj: Any, ext: str) -> dict[str,
             p0 = tf.pages[0]
             flat_tags: dict[str, Any] = {}
             for tag in p0.tags.values():
-                if tag.name in ("Make", "Model", "DateTime", "Software"):
+                if tag.name in (
+                    "Make",
+                    "Model",
+                    "DateTime",
+                    "DateTimeOriginal",
+                    "Software",
+                    "LensModel",
+                    "FocalLength",
+                    "FocalLengthIn35mmFilm",
+                    "FNumber",
+                    "ExposureTime",
+                    "ISOSpeedRatings",
+                    "PhotographicSensitivity",
+                ):
                     flat_tags[tag.name] = tag.value
                 elif tag.name == "ExifTag" and isinstance(tag.value, dict):
                     flat_tags.update(tag.value)
@@ -339,38 +352,351 @@ def _extract_raw_metadata(raw_bytes: bytes, raw_obj: Any, ext: str) -> dict[str,
     return meta
 
 
+# Known camera/astro sensor pixel pitches (in micrometers) for exact WCS scale pre-fill
+SENSOR_PITCH_UM_DB: dict[str, float] = {
+    "ILCE-7RM2": 4.51,
+    "ILCE-7RM3": 4.51,
+    "ILCE-7RM4": 3.76,
+    "ILCE-7RM5": 3.76,
+    "ILCE-7M3": 5.93,
+    "ILCE-7M4": 5.12,
+    "ILCE-7SM2": 8.40,
+    "ILCE-7SM3": 8.40,
+    "ILCE-7CR": 3.76,
+    "ILCE-7C": 5.93,
+    "EOS R5": 4.39,
+    "EOS R6": 6.56,
+    "EOS RA": 5.36,
+    "EOS R": 5.36,
+    "EOS 6D": 6.54,
+    "NIKON Z 7": 4.35,
+    "NIKON Z 8": 4.35,
+    "NIKON Z 9": 4.35,
+    "NIKON Z 6": 5.94,
+    "NIKON D850": 4.35,
+    "NIKON D810A": 4.88,
+    "X-T5": 3.04,
+    "X-T4": 3.76,
+    "GFX100S": 3.76,
+    "ASI2600": 3.76,
+    "ASI6200": 3.76,
+    "ASI533": 3.76,
+    "ASI585": 2.90,
+    "ASI294": 4.63,
+}
+
+
+def enrich_header_optics(meta: dict[str, Any], width: int, height: int) -> None:
+    """Resolve sensor pixel pitch (XPIXSZ um) and estimated WCS pixel scale from EXIF model / 35mm focal."""
+    pitch_um: float | None = None
+    if "XPIXSZ" in meta:
+        try:
+            pitch_um = float(meta["XPIXSZ"])
+        except (TypeError, ValueError):
+            pitch_um = None
+
+    if pitch_um is None or pitch_um <= 0:
+        model_up = str(meta.get("MODEL") or meta.get("INSTRUME") or "").upper()
+        for key, val in SENSOR_PITCH_UM_DB.items():
+            if key in model_up:
+                pitch_um = val
+                break
+
+    focal = _ratio_to_float(meta.get("FOCALLEN"))
+    focal35 = _ratio_to_float(meta.get("FOCAL35"))
+    if (pitch_um is None or pitch_um <= 0) and focal and focal35 and focal > 0 and focal35 > 0 and width > 0 and height > 0:
+        crop = float(focal35) / float(focal)
+        if 0.4 <= crop <= 8.0:
+            diag_mm = 43.266615 / crop
+            diag_px = float(np.hypot(width, height))
+            if diag_px > 64:
+                pitch_um = round((diag_mm * 1000.0) / diag_px, 2)
+
+    if (pitch_um is None or pitch_um <= 0) and width >= 7800 and height >= 5200:
+        pitch_um = round(35900.0 / float(max(width, height)), 2)
+
+    if pitch_um and pitch_um > 0:
+        meta["XPIXSZ"] = round(float(pitch_um), 2)
+        if focal and focal > 0 and "PIXSCALE" not in meta:
+            meta["EXIF_SCALE"] = round(206.265 * float(pitch_um) / float(focal), 3)
+
+
+def build_exif_card(header: dict[str, Any], width: int = 0, height: int = 0) -> dict[str, Any] | None:
+    """Build structured camera/telescope EXIF metadata card for UI sidebar and WCS solver autofill."""
+    if not header:
+        return None
+    has_exif = any(
+        k in header
+        for k in ("MAKE", "MODEL", "LENS", "FOCALLEN", "APERTURE", "ISOSPEED", "EXPTIME", "RAW_MODE", "BAYERPAT")
+    )
+    if not has_exif:
+        return None
+    focal = _ratio_to_float(header.get("FOCALLEN"))
+    pitch = _ratio_to_float(header.get("XPIXSZ"))
+    est_scale = _ratio_to_float(header.get("PIXSCALE") or header.get("EXIF_SCALE"))
+    if (est_scale is None or est_scale <= 0) and focal and pitch and focal > 0 and pitch > 0:
+        est_scale = round(206.265 * pitch / focal, 3)
+
+    iso_val = None
+    if "ISOSPEED" in header:
+        try:
+            iso_val = int(round(float(header["ISOSPEED"])))
+        except (TypeError, ValueError):
+            iso_val = None
+    bit_val = None
+    if "BITDEPTH" in header:
+        try:
+            bit_val = int(round(float(header["BITDEPTH"])))
+        except (TypeError, ValueError):
+            bit_val = None
+
+    return {
+        "make": header.get("MAKE", ""),
+        "model": header.get("MODEL", ""),
+        "instrument": header.get("INSTRUME", ""),
+        "lens": header.get("LENS", ""),
+        "focal_mm": focal,
+        "focal35_mm": _ratio_to_float(header.get("FOCAL35")),
+        "aperture_f": _ratio_to_float(header.get("APERTURE")),
+        "exposure_s": _ratio_to_float(header.get("EXPTIME")),
+        "shutter": header.get("EXPSHUT") or (f"{header['EXPTIME']}s" if "EXPTIME" in header else ""),
+        "iso": iso_val,
+        "date_obs": header.get("DATE-OBS", ""),
+        "raw_mode": header.get("RAW_MODE", ""),
+        "bayer_pattern": header.get("BAYERPAT", ""),
+        "bit_depth": bit_val,
+        "cam_wb": header.get("CAMWB", ""),
+        "pixel_pitch_um": pitch,
+        "est_pixscale_arcsec": est_scale,
+        "megapixels": round((width * height) / 1e6, 2) if width and height else None,
+    }
+
+
+def apply_camera_wb_and_matrix(
+    rgb: np.ndarray,
+    cam_wb: tuple[float, float, float] | list[float] | None = None,
+    color_matrix: np.ndarray | None = None,
+) -> np.ndarray:
+    """Apply linear As-Shot White Balance multipliers and optional 3x3 camera->sRGB color matrix without green cast."""
+    work = np.clip(rgb.astype(np.float32, copy=False), 0.0, 1.0)
+    if work.ndim != 3 or work.shape[2] < 3:
+        return work
+
+    if cam_wb is not None and len(cam_wb) >= 3:
+        r_m, g_m, b_m = float(cam_wb[0]), float(cam_wb[1]), float(cam_wb[2])
+        if g_m > 1e-6:
+            gains = np.array([r_m / g_m, 1.0, b_m / g_m], dtype=np.float32)
+            min_g = max(float(np.min(gains)), 1e-6)
+            gains = gains / min_g
+            work = work * gains[None, None, :]
+            peak = float(np.max(work))
+            if peak > 1.0:
+                work = work / peak
+
+    if color_matrix is not None:
+        cm = np.asarray(color_matrix, dtype=np.float32)
+        if cm.shape == (3, 3):
+            row_sums = np.sum(cm, axis=1, keepdims=True)
+            row_sums = np.where(np.abs(row_sums) > 1e-5, row_sums, 1.0)
+            cm_norm = cm / row_sums
+            h, w, _ = work.shape
+            work = (work.reshape(-1, 3) @ cm_norm.T).reshape(h, w, 3)
+
+    return np.clip(work, 0.0, 1.0).astype(np.float32)
+
+
+def _parse_camwb_str(wb_str: str | None) -> list[float] | None:
+    if not wb_str:
+        return None
+    try:
+        parts = [float(x) for x in str(wb_str).split(",")[:3]]
+        if len(parts) == 3 and all(p > 0 for p in parts):
+            return parts
+    except Exception:
+        pass
+    return None
+
+
+def _try_decode_dng_tiff_fallback(
+    raw_bytes: bytes,
+    ext: str,
+    mode: str,
+) -> tuple[np.ndarray, dict[str, Any]] | None:
+    """Fallback decoder for uncompressed 16-bit DNG / TIFF-RAW containers."""
+    try:
+        with tifffile.TiffFile(io.BytesIO(raw_bytes)) as tf:
+            p0 = tf.pages[0]
+            arr = p0.asarray()
+            flat_tags: dict[str, Any] = {}
+            as_shot_neutral = None
+            color_mat = None
+            bayer_cfa = None
+            black_level = 0.0
+            white_level = 65535.0
+            for tag in p0.tags.values():
+                tname = str(tag.name)
+                if tname in ("Make", "Model", "DateTime", "Software", "LensModel", "FocalLength", "FocalLengthIn35mmFilm", "FNumber", "ExposureTime", "ISOSpeedRatings", "PhotographicSensitivity"):
+                    flat_tags[tname] = tag.value
+                elif tname == "ExifTag" and isinstance(tag.value, dict):
+                    flat_tags.update(tag.value)
+                elif tname in ("AsShotNeutral", "50728") or tag.code == 50728:
+                    vals = [_ratio_to_float(v) for v in (tag.value if isinstance(tag.value, (list, tuple)) else [])]
+                    if len(vals) >= 3 and all(v and v > 0 for v in vals[:3]):
+                        as_shot_neutral = [1.0 / float(vals[0]), 1.0 / float(vals[1]), 1.0 / float(vals[2])]
+                elif tname in ("ColorMatrix1", "50721") or tag.code == 50721:
+                    vals = [_ratio_to_float(v) for v in (tag.value if isinstance(tag.value, (list, tuple)) else [])]
+                    if len(vals) == 9 and all(v is not None for v in vals):
+                        color_mat = np.array(vals, dtype=np.float32).reshape(3, 3)
+                elif tname in ("CFAPattern", "33422") or tag.code == 33422:
+                    raw_pat = list(tag.value) if isinstance(tag.value, (bytes, bytearray, list, tuple)) else []
+                    if len(raw_pat) >= 4:
+                        cmap = {0: "R", 1: "G", 2: "B"}
+                        bayer_cfa = "".join(cmap.get(int(x), "G") for x in raw_pat[-4:])
+                elif tname in ("BlackLevel", "50714") or tag.code == 50714:
+                    v0 = tag.value[0] if isinstance(tag.value, (list, tuple)) and tag.value else tag.value
+                    bf = _ratio_to_float(v0)
+                    if bf is not None:
+                        black_level = bf
+                elif tname in ("WhiteLevel", "50717") or tag.code == 50717:
+                    v0 = tag.value[0] if isinstance(tag.value, (list, tuple)) and tag.value else tag.value
+                    wf = _ratio_to_float(v0)
+                    if wf is not None and wf > 0:
+                        white_level = wf
+
+            meta: dict[str, Any] = {"FORMAT": f"RAW ({ext})", "IS_LINEAR": True}
+            _apply_exif_fields(meta, flat_tags)
+            if bayer_cfa:
+                meta["BAYERPAT"] = bayer_cfa
+            if black_level > 0:
+                meta["BLKLEVEL"] = int(round(black_level))
+            if white_level > 0:
+                meta["WHTLEVEL"] = int(round(white_level))
+                meta["BITDEPTH"] = int(np.ceil(np.log2(max(white_level, 2.0))))
+            if as_shot_neutral:
+                g = as_shot_neutral[1]
+                meta["CAMWB"] = f"{as_shot_neutral[0]/g:.3f},1.000,{as_shot_neutral[2]/g:.3f}"
+
+            if arr.ndim == 2:
+                if mode == "cfa":
+                    cfa = np.clip(arr.astype(np.float32) / max(white_level, 1.0), 0.0, 1.0)
+                    meta["RAW_MODE"] = "CFA"
+                    enrich_header_optics(meta, int(cfa.shape[1]), int(cfa.shape[0]))
+                    return np.ascontiguousarray(cfa), meta
+                from backend.engine.preprocess import debayer
+
+                lin_cfa = np.clip((arr.astype(np.float32) - black_level) / max(white_level - black_level, 1.0), 0.0, 1.0)
+                rgb = debayer(lin_cfa, pattern=bayer_cfa or "RGGB")
+            else:
+                rgb = _normalize_shape(arr)
+                rgb = np.clip((rgb.astype(np.float32) - black_level) / max(white_level - black_level, 1.0), 0.0, 1.0)
+
+            if mode == "photo_wb":
+                wb_mul = as_shot_neutral or _parse_camwb_str(meta.get("CAMWB"))
+                rgb = apply_camera_wb_and_matrix(rgb, wb_mul, color_mat)
+                meta["RAW_MODE"] = "PHOTO_WB"
+            else:
+                meta["RAW_MODE"] = "LINEAR_RGB"
+            enrich_header_optics(meta, int(rgb.shape[1]), int(rgb.shape[0]))
+            return rgb.astype(np.float32), meta
+    except Exception:
+        return None
+
+
 def load_image_bytes(
     filename: str,
     raw_bytes: bytes,
     raw_cfa: bool = False,
+    raw_mode: str | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Decode FITS, XISF, TIFF, PNG/JPG, or RAW bytes into (float32 array, header dict)."""
     ext = os.path.splitext(filename)[1].lower()
+    eff_mode = "cfa" if raw_cfa else (str(raw_mode or "astro_linear").lower().strip())
+    if eff_mode not in ("astro_linear", "photo_wb", "cfa"):
+        eff_mode = "astro_linear"
+
     if ext in FITS_EXTS:
-        return _load_fits(raw_bytes)
+        data, hdr = _load_fits(raw_bytes)
+        enrich_header_optics(hdr, int(data.shape[1]), int(data.shape[0]))
+        return data, hdr
     if ext == ".xisf":
-        return _load_xisf(raw_bytes)
+        data, hdr = _load_xisf(raw_bytes)
+        enrich_header_optics(hdr, int(data.shape[1]), int(data.shape[0]))
+        return data, hdr
     if ext in TIFF_EXTS:
         arr = tifffile.imread(io.BytesIO(raw_bytes))
-        return _normalize_array_to_float32(_normalize_shape(arr)), {"FORMAT": "TIFF"}
+        norm = _normalize_array_to_float32(_normalize_shape(arr))
+        hdr: dict[str, Any] = {"FORMAT": "TIFF"}
+        try:
+            with tifffile.TiffFile(io.BytesIO(raw_bytes)) as tf:
+                p0 = tf.pages[0]
+                ft: dict[str, Any] = {}
+                for tag in p0.tags.values():
+                    if tag.name in (
+                        "Make",
+                        "Model",
+                        "DateTime",
+                        "DateTimeOriginal",
+                        "LensModel",
+                        "FocalLength",
+                        "FocalLengthIn35mmFilm",
+                        "FNumber",
+                        "ExposureTime",
+                        "ISOSpeedRatings",
+                        "PhotographicSensitivity",
+                    ):
+                        ft[tag.name] = tag.value
+                    elif tag.name == "ExifTag" and isinstance(tag.value, dict):
+                        ft.update(tag.value)
+                if ft:
+                    _apply_exif_fields(hdr, ft)
+        except Exception:
+            pass
+        enrich_header_optics(hdr, int(norm.shape[1]), int(norm.shape[0]))
+        return norm, hdr
     if ext in RAW_EXTS:
-        if not HAS_RAWPY:
-            raise ValueError("rawpy 未安装，无法直接解码相机 RAW，请先安装 rawpy 或转为 FITS/TIFF")
-        with rawpy.imread(io.BytesIO(raw_bytes)) as raw:
-            meta = _extract_raw_metadata(raw_bytes, raw, ext)
-            if raw_cfa and getattr(raw, "raw_type", None) == rawpy.RawType.Flat:
-                wl = max(float(getattr(raw, "white_level", 0) or 65535.0), 1.0)
-                cfa = np.clip(raw.raw_image_visible.astype(np.float32) / wl, 0.0, 1.0)
-                meta["RAW_MODE"] = "CFA"
-                return np.ascontiguousarray(cfa), meta
-            rgb = raw.postprocess(
-                output_bps=16,
-                no_auto_bright=True,
-                gamma=(1, 1),
-                use_camera_wb=False,
-            )
-            meta["RAW_MODE"] = "LINEAR_RGB"
-        return _normalize_array_to_float32(rgb), meta
+        if HAS_RAWPY and rawpy is not None:
+            try:
+                with rawpy.imread(io.BytesIO(raw_bytes)) as raw:
+                    meta = _extract_raw_metadata(raw_bytes, raw, ext)
+                    if eff_mode == "cfa" and getattr(raw, "raw_type", None) == rawpy.RawType.Flat:
+                        wl = max(float(getattr(raw, "white_level", 0) or 65535.0), 1.0)
+                        cfa = np.clip(raw.raw_image_visible.astype(np.float32) / wl, 0.0, 1.0)
+                        meta["RAW_MODE"] = "CFA"
+                        enrich_header_optics(meta, int(cfa.shape[1]), int(cfa.shape[0]))
+                        return np.ascontiguousarray(cfa), meta
+                    if eff_mode == "photo_wb":
+                        rgb = raw.postprocess(
+                            output_bps=16,
+                            no_auto_bright=True,
+                            gamma=(1, 1),
+                            use_camera_wb=True,
+                            output_color=rawpy.ColorSpace.sRGB,
+                        )
+                        meta["RAW_MODE"] = "PHOTO_WB"
+                    else:
+                        rgb = raw.postprocess(
+                            output_bps=16,
+                            no_auto_bright=True,
+                            gamma=(1, 1),
+                            use_camera_wb=False,
+                            use_auto_wb=False,
+                            user_wb=[1.0, 1.0, 1.0, 1.0],
+                            output_color=rawpy.ColorSpace.raw,
+                        )
+                        meta["RAW_MODE"] = "LINEAR_RGB"
+                out_arr = _normalize_array_to_float32(rgb)
+                enrich_header_optics(meta, int(out_arr.shape[1]), int(out_arr.shape[0]))
+                return out_arr, meta
+            except Exception:
+                dng_fb = _try_decode_dng_tiff_fallback(raw_bytes, ext, eff_mode)
+                if dng_fb is not None:
+                    return dng_fb
+                raise
+
+        dng_fb = _try_decode_dng_tiff_fallback(raw_bytes, ext, eff_mode)
+        if dng_fb is not None:
+            return dng_fb
+        raise ValueError("rawpy 未安装，无法直接解码相机 RAW，请先安装 rawpy 或转为 FITS/TIFF")
 
     # Fallback: Pillow (PNG, JPEG, BMP, WebP)
     with Image.open(io.BytesIO(raw_bytes)) as img:

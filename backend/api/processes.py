@@ -31,9 +31,13 @@ from backend.engine.denoise_sharpen import (
 from backend.engine.mask import (
     create_color_mask,
     create_game_mask,
+    create_linear_gradient_mask,
     create_luminance_mask,
+    create_radial_mask,
     create_range_mask,
+    create_sky_ground_mask,
     create_star_mask,
+    rasterize_mask_spec,
 )
 from backend.engine.painting import apply_clone_stamp
 from backend.engine.pipeline import AUTO_PRESETS, apply_single_step
@@ -251,7 +255,28 @@ class MaskCreateRequest(BaseModel):
     min_sat: float = 0.12
     ellipses: list[dict[str, Any]] | None = None
     game_mode: str = "gradient"
+    x1: float = 0.5
+    y1: float = 0.15
+    x2: float = 0.5
+    y2: float = 0.65
+    cx: float = 0.5
+    cy: float = 0.5
+    rx: float = 0.30
+    ry: float = 0.25
+    angle_deg: float = 0.0
+    feather: float = 0.35
+    sky_target: str = "sky"
+    feather_px: float = 14.0
+    horizon_bias: float = 0.0
     auto_attach: bool = True
+
+
+class LocalMaskSpecRequest(BaseModel):
+    doc_id: str
+    spec: dict[str, Any]
+    enabled: bool = True
+    inverted: bool = False
+    show_overlay: bool = True
 
 
 class CloneStampRequest(BaseModel):
@@ -607,10 +632,42 @@ def run_pixelmath(req: PixelMathRequest) -> dict[str, Any]:
     )
 
 
+@router.post("/mask/local")
+def run_local_mask_attach(req: LocalMaskSpecRequest) -> dict[str, Any]:
+    """Attach a lightweight parametric or semantic Sky-Ground mask directly to target document."""
+    doc = _doc(req.doc_id)
+    kind = str(req.spec.get("type") or req.spec.get("mode") or "linear_gradient").lower().strip()
+    mask_info: dict[str, Any] = {"type": kind}
+    try:
+        if kind in ("sky_ground", "sky", "ground"):
+            target = "ground" if kind == "ground" else str(req.spec.get("target", "sky"))
+            _, s_info = create_sky_ground_mask(
+                doc.data,
+                target=target,
+                feather_px=float(req.spec.get("feather_px", 14.0)),
+                horizon_bias=float(req.spec.get("horizon_bias", 0.0)),
+                invert=bool(req.spec.get("invert", False)),
+            )
+            mask_info.update(s_info)
+        else:
+            rasterize_mask_spec(req.spec, (doc.height, doc.width), data=doc.data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    doc.mask_spec = dict(req.spec)
+    doc.mask_doc_id = None
+    doc.mask_enabled = req.enabled
+    doc.mask_inverted = req.inverted
+    doc.mask_show_overlay = req.show_overlay
+    doc.bump_mask_revision()
+    return {"document": doc.summary(), "mask_info": mask_info}
+
+
 @router.post("/mask/create")
 def run_mask_create(req: MaskCreateRequest) -> dict[str, Any]:
     doc = _doc(req.doc_id)
     mode = req.mode.lower()
+    mask_info: dict[str, Any] = {"mode": mode}
     if mode == "luminance":
         mask_arr = create_luminance_mask(doc.data)
         suffix = "LumMask"
@@ -634,6 +691,40 @@ def run_mask_create(req: MaskCreateRequest) -> dict[str, Any]:
             data=doc.data,
         )
         suffix = f"GAME_{req.game_mode}"
+    elif mode in ("linear_gradient", "gradient"):
+        mask_arr = create_linear_gradient_mask(
+            (doc.height, doc.width),
+            x1=req.x1,
+            y1=req.y1,
+            x2=req.x2,
+            y2=req.y2,
+            feather=req.feather,
+            invert=req.invert,
+        )
+        suffix = "GradMask"
+    elif mode == "radial":
+        mask_arr = create_radial_mask(
+            (doc.height, doc.width),
+            cx=req.cx,
+            cy=req.cy,
+            rx=req.rx,
+            ry=req.ry,
+            angle_deg=req.angle_deg,
+            feather=req.feather,
+            invert=req.invert,
+        )
+        suffix = "RadialMask"
+    elif mode in ("sky_ground", "sky", "ground"):
+        target = "ground" if mode == "ground" else req.sky_target
+        mask_arr, sg_info = create_sky_ground_mask(
+            doc.data,
+            target=target,
+            feather_px=req.feather_px,
+            horizon_bias=req.horizon_bias,
+            invert=req.invert,
+        )
+        mask_info.update(sg_info)
+        suffix = f"SkyMask_{target}"
     else:
         mask_arr = create_star_mask(
             doc.data, req.threshold_sigma, req.layers, req.dilate_radius, req.blur_sigma
@@ -645,11 +736,13 @@ def run_mask_create(req: MaskCreateRequest) -> dict[str, Any]:
         f"{base}_{suffix}", mask_arr, stf_enabled=False, stf_linked=True
     )
     if req.auto_attach:
+        doc.mask_spec = None
         doc.mask_doc_id = mask_doc.id
         doc.mask_enabled = True
         doc.mask_inverted = False
         doc.mask_show_overlay = True
-    return {"mask_document": mask_doc.summary(), "target_document": doc.summary()}
+        doc.bump_mask_revision()
+    return {"mask_document": mask_doc.summary(), "target_document": doc.summary(), "mask_info": mask_info}
 
 
 @router.post("/mask/attach")
@@ -660,9 +753,11 @@ def run_mask_attach(req: MaskAttachRequest) -> dict[str, Any]:
         if m_doc.width != doc.width or m_doc.height != doc.height:
             raise HTTPException(status_code=400, detail="蒙版与目标图像尺寸不一致")
         doc.mask_doc_id = m_doc.id
+        doc.mask_spec = None
     doc.mask_enabled = req.enabled
     doc.mask_inverted = req.inverted
     doc.mask_show_overlay = req.show_overlay
+    doc.bump_mask_revision()
     return {"document": doc.summary()}
 
 
@@ -670,7 +765,9 @@ def run_mask_attach(req: MaskAttachRequest) -> dict[str, Any]:
 def run_mask_detach(req: dict[str, str]) -> dict[str, Any]:
     doc = _doc(req.get("doc_id", ""))
     doc.mask_doc_id = None
+    doc.mask_spec = None
     doc.mask_show_overlay = False
+    doc.bump_mask_revision()
     return {"document": doc.summary()}
 
 

@@ -12,9 +12,9 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageDraw
 
-from backend.api import documents, processes, stacking, tools
+from backend.api import documents, jobs, processes, stacking, tools, v10_routes, v95_routes
 
-app = FastAPI(title="AstroLab", version="8.5.0")
+app = FastAPI(title="AstroLab", version="10.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -24,9 +24,12 @@ app.add_middleware(
 )
 
 app.include_router(documents.router)
+app.include_router(jobs.router)
 app.include_router(processes.router)
 app.include_router(stacking.router)
 app.include_router(tools.router)
+app.include_router(v95_routes.router)
+app.include_router(v10_routes.router)
 
 
 @lru_cache(maxsize=1)
@@ -48,7 +51,7 @@ def favicon() -> Response:
 
 @app.get("/api/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "version": "8.5.0"}
+    return {"status": "ok", "version": "10.0.0"}
 
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"

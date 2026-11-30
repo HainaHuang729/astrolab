@@ -208,12 +208,23 @@ def _tiled_spatial_psf_deconv_plane(
     acc = np.zeros((h, w), dtype=np.float64)
     w_sum = np.zeros((h, w), dtype=np.float64)
 
+    from backend.engine.jobs import check_cancel, report_job_progress
+
+    tot_tiles = max(1, grid_n * grid_n)
+    done_tiles = 0
     for gy in range(grid_n):
         y0 = gy * tile_h
         y1 = min(h, (gy + 1) * tile_h) if gy < grid_n - 1 else h
         py0 = max(0, y0 - pad)
         py1 = min(h, y1 + pad)
         for gx in range(grid_n):
+            check_cancel()
+            done_tiles += 1
+            report_job_progress(
+                0.20 + 0.55 * (done_tiles / tot_tiles),
+                "分块物理 PSF 反卷积复原",
+                f"区块 {done_tiles}/{tot_tiles}",
+            )
             x0 = gx * tile_w
             x1 = min(w, (gx + 1) * tile_w) if gx < grid_n - 1 else w
             px0 = max(0, x0 - pad)

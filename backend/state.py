@@ -1,11 +1,13 @@
-"""Workspace and multi-document history state management for AstroLab."""
+"""Workspace, multi-document history, parametric local masks, virtual snapshots, and mmap cache management."""
 
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import shutil
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from backend.engine.io_handler import build_exif_card
+from backend.engine.pyramid import pyramid_cache
 from backend.engine.stf import compute_auto_stf
 
 MAX_HISTORY = 20
@@ -30,6 +34,21 @@ def to_luminance(data: np.ndarray) -> np.ndarray:
     )
 
 
+def _blend_exact_mask(base: np.ndarray, processed: np.ndarray, mask_2d: np.ndarray) -> np.ndarray:
+    """Blend processed into base using mask_2d in [0,1] with exact bit-accurate preservation where mask == 0."""
+    m = np.clip(mask_2d.astype(np.float32, copy=False), 0.0, 1.0)
+    if base.ndim == 3 and processed.ndim == 3:
+        w = m[..., np.newaxis]
+    elif base.ndim == 2 and processed.ndim == 2:
+        w = m
+    else:
+        return np.clip(processed.astype(np.float32, copy=False), 0.0, 1.0)
+
+    blended = base * (1.0 - w) + processed * w
+    out = np.where(w <= 0.0, base, np.where(w >= 1.0, processed, blended))
+    return np.clip(out.astype(np.float32, copy=False), 0.0, 1.0)
+
+
 class HistoryEntry:
     """Single immutable processing snapshot with transparent disk-backed mmap offloading."""
 
@@ -42,6 +61,7 @@ class HistoryEntry:
         enabled: bool = True,
         mask_snapshot: np.ndarray | None = None,
         mask_inverted: bool = False,
+        mask_spec: dict[str, Any] | None = None,
     ) -> None:
         self.label = label
         self.params = params
@@ -49,6 +69,7 @@ class HistoryEntry:
         self.enabled = enabled
         self.mask_snapshot = mask_snapshot
         self.mask_inverted = mask_inverted
+        self.mask_spec = dict(mask_spec) if mask_spec is not None else None
         self._data: np.ndarray | None = None
         self._mmap_path: Path | None = None
         self._shape: tuple[int, ...] = tuple(data.shape)
@@ -111,6 +132,51 @@ class HistoryEntry:
 
 
 @dataclass
+class SnapshotBranch:
+    """Non-destructive virtual copy / snapshot branch attached to a Document."""
+
+    id: str
+    name: str
+    created_at: float
+    entry: HistoryEntry
+    stf_enabled: bool = True
+    stf_linked: bool = True
+    stf_params: dict[str, list[float]] = field(default_factory=dict)
+    viewport_adjust: dict[str, float] = field(default_factory=dict)
+    steps_meta: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def width(self) -> int:
+        return int(self.entry._shape[1])
+
+    @property
+    def height(self) -> int:
+        return int(self.entry._shape[0])
+
+    @property
+    def channels(self) -> int:
+        return 1 if len(self.entry._shape) == 2 else int(self.entry._shape[2])
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "created_at": round(self.created_at, 3),
+            "width": self.width,
+            "height": self.height,
+            "channels": self.channels,
+            "step_count": len(self.steps_meta),
+            "stf_enabled": self.stf_enabled,
+            "stf_linked": self.stf_linked,
+            "stf_params": self.stf_params,
+            "viewport_adjust": self.viewport_adjust,
+        }
+
+    def cleanup(self) -> None:
+        self.entry.cleanup()
+
+
+@dataclass
 class Document:
     """Represents an open 32-bit floating-point astrophotography image."""
 
@@ -122,12 +188,28 @@ class Document:
     stf_linked: bool = True
     stf_params: dict[str, list[float]] = field(default_factory=dict)
     mask_doc_id: str | None = None
+    mask_spec: dict[str, Any] | None = None
     mask_enabled: bool = True
     mask_inverted: bool = False
     mask_show_overlay: bool = False
     history: list[HistoryEntry] = field(default_factory=list)
     history_index: int = 0
+    snapshots: list[SnapshotBranch] = field(default_factory=list)
+    revision: int = 1
+    mask_revision: int = 0
+    source_path: str | None = None
+    raw_source_cache_path: Path | None = None
     mmap_threshold_bytes: int | None = None
+    _mask_spec_cache: tuple[str, tuple[int, int], np.ndarray] | None = field(default=None, repr=False)
+
+    def _bump_revision(self) -> None:
+        self.revision += 1
+        self._mask_spec_cache = None
+        pyramid_cache.invalidate_doc(self.id)
+
+    def bump_mask_revision(self) -> None:
+        self.mask_revision += 1
+        self._mask_spec_cache = None
 
     def _sync_mmap_cache(self) -> None:
         threshold = (
@@ -138,6 +220,9 @@ class Document:
         for idx, entry in enumerate(self.history):
             if idx != self.history_index and entry.nbytes >= threshold:
                 entry.offload_to_disk(MMAP_CACHE_DIR)
+        for snap in self.snapshots:
+            if snap.entry.nbytes >= threshold:
+                snap.entry.offload_to_disk(MMAP_CACHE_DIR)
 
     def __post_init__(self) -> None:
         self.data = np.clip(self.data.astype(np.float32, copy=False), 0.0, 1.0)
@@ -161,10 +246,30 @@ class Document:
     def channels(self) -> int:
         return 1 if self.data.ndim == 2 else int(self.data.shape[2])
 
+    @property
+    def has_active_mask(self) -> bool:
+        return bool(self.mask_enabled and (self.mask_doc_id or self.mask_spec))
+
     def refresh_auto_stf(self) -> dict[str, list[float]]:
         """Recompute Auto-STF parameters from the current image data."""
         self.stf_params = compute_auto_stf(self.data, linked=self.stf_linked)
         return self.stf_params
+
+    def resolve_parametric_mask(self) -> np.ndarray | None:
+        """Rasterize or retrieve cached 2D float32 mask for self.mask_spec."""
+        if not self.mask_spec:
+            return None
+        from backend.engine.mask import rasterize_mask_spec
+
+        spec_key = json.dumps(self.mask_spec, sort_keys=True, ensure_ascii=False)
+        shape = (self.height, self.width)
+        if self._mask_spec_cache is not None:
+            c_key, c_shape, c_arr = self._mask_spec_cache
+            if c_key == spec_key and c_shape == shape:
+                return c_arr
+        arr = rasterize_mask_spec(self.mask_spec, shape, data=self.data)
+        self._mask_spec_cache = (spec_key, shape, arr)
+        return arr
 
     def push_history(
         self,
@@ -174,6 +279,7 @@ class Document:
         op: str = "",
         mask_snapshot: np.ndarray | None = None,
         mask_inverted: bool = False,
+        mask_spec: dict[str, Any] | None = None,
     ) -> None:
         """Commit new image state and maintain bounded undo/redo history."""
         clipped = np.clip(new_data.astype(np.float32, copy=False), 0.0, 1.0)
@@ -189,6 +295,7 @@ class Document:
                 op=op,
                 mask_snapshot=mask_snapshot.copy() if mask_snapshot is not None else None,
                 mask_inverted=bool(mask_inverted),
+                mask_spec=dict(mask_spec) if mask_spec is not None else None,
             )
         )
         if len(self.history) > MAX_HISTORY:
@@ -198,23 +305,28 @@ class Document:
             self.history = self.history[overflow:]
         self.history_index = len(self.history) - 1
         self.data = clipped
+        self._bump_revision()
         self._sync_mmap_cache()
 
     def export_recipe(self) -> dict[str, Any]:
         """Export current active enabled history chain as a replayable CLI/UI recipe JSON."""
-        steps = [
-            {"op": h.op, "label": h.label, "params": h.params}
-            for h in self.history[1 : self.history_index + 1]
-            if h.op and h.enabled
-        ]
+        steps = []
+        for h in self.history[1 : self.history_index + 1]:
+            if h.op and h.enabled:
+                item: dict[str, Any] = {"op": h.op, "label": h.label, "params": h.params}
+                if h.mask_spec:
+                    item["mask_spec"] = h.mask_spec
+                    item["mask_inverted"] = h.mask_inverted
+                steps.append(item)
         return {
-            "version": "5.5",
+            "version": "9.0",
             "name": f"{self.name.rsplit('.', 1)[0]}_recipe",
             "steps": steps,
         }
 
     def replay_pipeline(self) -> None:
         """Re-execute all enabled steps from history[0] so earlier edits/toggles propagate downstream."""
+        from backend.engine.mask import rasterize_mask_spec
         from backend.registry import run_registered_process
 
         cur = self.history[0].data.copy()
@@ -222,22 +334,24 @@ class Document:
             if entry.enabled and entry.op:
                 out, _ = run_registered_process(entry.op, cur, entry.params)
                 out_f = np.clip(out.astype(np.float32, copy=False), 0.0, 1.0)
-                if (
-                    entry.mask_snapshot is not None
-                    and entry.mask_snapshot.shape[:2] == cur.shape[:2] == out_f.shape[:2]
-                ):
-                    m = entry.mask_snapshot
-                    w = m[..., np.newaxis] if (out_f.ndim == 3 and cur.ndim == 3) else m
-                    if out_f.ndim == cur.ndim:
-                        out_f = cur * (1.0 - w) + out_f * w
+                mask_arr: np.ndarray | None = None
+                if entry.mask_snapshot is not None and entry.mask_snapshot.shape[:2] == cur.shape[:2]:
+                    mask_arr = entry.mask_snapshot
+                elif entry.mask_spec is not None:
+                    mask_arr = rasterize_mask_spec(entry.mask_spec, cur.shape[:2], data=cur)
+                    if entry.mask_inverted:
+                        mask_arr = np.where(mask_arr >= 1.0, 0.0, np.where(mask_arr <= 0.0, 1.0, 1.0 - mask_arr)).astype(np.float32)
+
+                if mask_arr is not None and cur.shape[:2] == out_f.shape[:2]:
+                    out_f = _blend_exact_mask(cur, out_f, mask_arr)
                 cur = np.clip(out_f.astype(np.float32, copy=False), 0.0, 1.0)
                 entry.data = cur.copy()
             elif not entry.enabled:
                 entry.data = cur.copy()
             else:
-                # Non-registered snapshot: advance from its stored output
                 cur = entry.data.copy()
         self.data = self.history[self.history_index].data.copy()
+        self._bump_revision()
         self._sync_mmap_cache()
 
     def toggle_step(self, index: int) -> bool:
@@ -271,13 +385,79 @@ class Document:
         self.replay_pipeline()
         return True
 
+    def create_snapshot(
+        self,
+        name: str | None = None,
+        viewport_adjust: dict[str, float] | None = None,
+    ) -> SnapshotBranch:
+        """Save a non-destructive virtual copy / snapshot branch of the current state."""
+        snap_id = uuid.uuid4().hex[:8]
+        label_name = (name or "").strip() or f"快照 #{len(self.snapshots) + 1}"
+        steps_meta = [
+            {
+                "label": h.label,
+                "op": h.op,
+                "params": dict(h.params),
+                "enabled": h.enabled,
+                "mask_inverted": h.mask_inverted,
+                "mask_spec": dict(h.mask_spec) if h.mask_spec else None,
+            }
+            for h in self.history[1 : self.history_index + 1]
+        ]
+        snap_entry = HistoryEntry(label=label_name, params={}, data=self.data.copy())
+        snap = SnapshotBranch(
+            id=snap_id,
+            name=label_name,
+            created_at=time.time(),
+            entry=snap_entry,
+            stf_enabled=self.stf_enabled,
+            stf_linked=self.stf_linked,
+            stf_params={k: list(v) for k, v in (self.stf_params or {}).items()},
+            viewport_adjust=dict(viewport_adjust or {}),
+            steps_meta=steps_meta,
+        )
+        self.snapshots.append(snap)
+        self._sync_mmap_cache()
+        return snap
+
+    def get_snapshot(self, snap_id: str) -> SnapshotBranch:
+        for s in self.snapshots:
+            if s.id == snap_id:
+                return s
+        raise KeyError(f"快照不存在: {snap_id}")
+
+    def restore_snapshot(self, snap_id: str) -> SnapshotBranch:
+        """Switch current document state to the target snapshot branch."""
+        snap = self.get_snapshot(snap_id)
+        self.stf_enabled = snap.stf_enabled
+        self.stf_linked = snap.stf_linked
+        self.stf_params = {k: list(v) for k, v in snap.stf_params.items()}
+        self.push_history(
+            label=f"切换快照「{snap.name}」",
+            params={"snapshot_id": snap.id, "snapshot_name": snap.name},
+            new_data=snap.entry.data.copy(),
+            op="",
+        )
+        return snap
+
+    def delete_snapshot(self, snap_id: str) -> bool:
+        for i, s in enumerate(self.snapshots):
+            if s.id == snap_id:
+                s.cleanup()
+                del self.snapshots[i]
+                return True
+        return False
+
     def get_version_data(self, version: str = "current") -> np.ndarray:
-        """Return image array for 'current', 'previous', or 'initial'."""
+        """Return image array for 'current', 'previous', 'initial', or 'snap:<id>'."""
         if version == "initial":
             return self.history[0].data
         if version == "previous":
             idx = max(0, self.history_index - 1)
             return self.history[idx].data
+        if version.startswith("snap:"):
+            sid = version.split(":", 1)[1]
+            return self.get_snapshot(sid).entry.data
         return self.data
 
     def undo(self) -> bool:
@@ -285,6 +465,7 @@ class Document:
             return False
         self.history_index -= 1
         self.data = self.history[self.history_index].data.copy()
+        self._bump_revision()
         self._sync_mmap_cache()
         return True
 
@@ -293,6 +474,7 @@ class Document:
             return False
         self.history_index += 1
         self.data = self.history[self.history_index].data.copy()
+        self._bump_revision()
         self._sync_mmap_cache()
         return True
 
@@ -301,25 +483,66 @@ class Document:
             return False
         self.history_index = index
         self.data = self.history[index].data.copy()
+        self._bump_revision()
         return True
 
+    def cleanup_all(self) -> None:
+        for entry in self.history:
+            entry.cleanup()
+        for snap in self.snapshots:
+            snap.cleanup()
+        if self.raw_source_cache_path is not None:
+            try:
+                self.raw_source_cache_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+            self.raw_source_cache_path = None
+        pyramid_cache.invalidate_doc(self.id)
+
     def summary(self) -> dict[str, Any]:
+        keep_hdr_keys = (
+            "OBJECT",
+            "CRVAL1",
+            "CRVAL2",
+            "CD1_1",
+            "CD2_2",
+            "CTYPE1",
+            "CTYPE2",
+            "PIXSCALE",
+            "FOCALLEN",
+            "FOCAL35",
+            "XPIXSZ",
+            "EXIF_SCALE",
+            "MAKE",
+            "MODEL",
+            "INSTRUME",
+            "LENS",
+            "APERTURE",
+            "EXPTIME",
+            "EXPSHUT",
+            "ISOSPEED",
+            "RAW_MODE",
+            "BAYERPAT",
+            "CAMWB",
+        )
         return {
             "id": self.id,
             "name": self.name,
             "width": self.width,
             "height": self.height,
             "channels": self.channels,
+            "revision": self.revision,
+            "mask_revision": self.mask_revision,
             "has_wcs": ("CRVAL1" in self.header and "CRVAL2" in self.header),
-            "header": {
-                k: self.header[k]
-                for k in ("OBJECT", "CRVAL1", "CRVAL2", "CD1_1", "CD2_2", "CTYPE1", "CTYPE2", "PIXSCALE")
-                if k in self.header
-            },
+            "can_redecode_raw": bool(self.source_path or (self.raw_source_cache_path and self.raw_source_cache_path.exists())),
+            "header": {k: self.header[k] for k in keep_hdr_keys if k in self.header},
+            "exif": build_exif_card(self.header, self.width, self.height),
             "stf_enabled": self.stf_enabled,
             "stf_linked": self.stf_linked,
             "stf_params": self.stf_params,
             "mask_doc_id": self.mask_doc_id,
+            "mask_spec": self.mask_spec,
+            "has_active_mask": self.has_active_mask,
             "mask_enabled": self.mask_enabled,
             "mask_inverted": self.mask_inverted,
             "mask_show_overlay": self.mask_show_overlay,
@@ -331,9 +554,12 @@ class Document:
                     "op": h.op,
                     "params": h.params,
                     "enabled": h.enabled,
+                    "has_mask": bool(h.mask_snapshot is not None or h.mask_spec is not None),
+                    "mask_spec": h.mask_spec,
                 }
                 for i, h in enumerate(self.history)
             ],
+            "snapshots": [s.summary() for s in self.snapshots],
         }
 
 
@@ -357,11 +583,19 @@ class WorkspaceState:
                 else:
                     ram_entries += 1
                     ram_bytes += entry.nbytes
+            for snap in doc.snapshots:
+                if snap.entry.is_mmapped:
+                    mmap_entries += 1
+                    mmap_bytes += snap.entry.nbytes
+                else:
+                    ram_entries += 1
+                    ram_bytes += snap.entry.nbytes
         return {
             "mmap_entries": mmap_entries,
             "mmap_bytes": mmap_bytes,
             "ram_entries": ram_entries,
             "ram_bytes": ram_bytes,
+            "cached_frames": mmap_entries + ram_entries,
             "threshold_bytes": self.mmap_threshold_bytes,
             "cache_dir": str(MMAP_CACHE_DIR),
         }
@@ -373,8 +607,17 @@ class WorkspaceState:
         header: dict[str, Any] | None = None,
         stf_enabled: bool = True,
         stf_linked: bool = True,
+        source_path: str | None = None,
+        raw_bytes_for_redecode: bytes | None = None,
     ) -> Document:
         doc_id = uuid.uuid4().hex[:10]
+        raw_cache_path: Path | None = None
+        if raw_bytes_for_redecode is not None:
+            ext = os.path.splitext(name)[1].lower() or ".raw"
+            MMAP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            raw_cache_path = MMAP_CACHE_DIR / f"rawsrc_{doc_id}{ext}"
+            raw_cache_path.write_bytes(raw_bytes_for_redecode)
+
         doc = Document(
             id=doc_id,
             name=name,
@@ -382,6 +625,8 @@ class WorkspaceState:
             header=header or {},
             stf_enabled=stf_enabled,
             stf_linked=stf_linked,
+            source_path=source_path,
+            raw_source_cache_path=raw_cache_path,
             mmap_threshold_bytes=self.mmap_threshold_bytes,
         )
         self.documents[doc_id] = doc
@@ -397,16 +642,28 @@ class WorkspaceState:
         if doc_id not in self.documents:
             raise KeyError(f"文档不存在: {doc_id}")
         doc = self.documents.pop(doc_id)
-        for entry in doc.history:
-            entry.cleanup()
+        doc.cleanup_all()
+        from backend.engine.memory_guard import release_os_heap_arenas
+        release_os_heap_arenas()
         for other in self.documents.values():
             if other.mask_doc_id == doc_id:
                 other.mask_doc_id = None
                 other.mask_show_overlay = False
+                other.bump_mask_revision()
 
     def resolve_mask(self, doc: Document) -> np.ndarray | None:
         """Return active 2D float32 mask array matching doc's dimensions, or None."""
-        if not doc.mask_doc_id or not doc.mask_enabled:
+        if not doc.mask_enabled:
+            return None
+
+        if doc.mask_spec is not None:
+            m = doc.resolve_parametric_mask()
+            if m is not None and m.shape[:2] == (doc.height, doc.width):
+                if doc.mask_inverted:
+                    m = np.where(m >= 1.0, 0.0, np.where(m <= 0.0, 1.0, 1.0 - m)).astype(np.float32)
+                return np.clip(m, 0.0, 1.0)
+
+        if not doc.mask_doc_id:
             return None
         mask_doc = self.documents.get(doc.mask_doc_id)
         if mask_doc is None:
@@ -415,7 +672,7 @@ class WorkspaceState:
             return None
         m = to_luminance(mask_doc.data)
         if doc.mask_inverted:
-            m = 1.0 - m
+            m = np.where(m >= 1.0, 0.0, np.where(m <= 0.0, 1.0, 1.0 - m)).astype(np.float32)
         return np.clip(m, 0.0, 1.0)
 
     def apply_with_mask(
@@ -427,28 +684,35 @@ class WorkspaceState:
         respect_mask: bool = True,
         op: str = "",
     ) -> Document:
-        """Blend new_data with doc.data if a mask is active, then push to history."""
+        """Blend new_data with doc.data if a mask is active (exact 0-delta outside mask), then push to history."""
         out = np.clip(new_data.astype(np.float32, copy=False), 0.0, 1.0)
         applied_mask: np.ndarray | None = None
+        applied_spec: dict[str, Any] | None = None
+        used_inverted = False
+
         if respect_mask:
             mask = self.resolve_mask(doc)
-            if mask is not None:
-                if out.ndim == 3 and doc.data.ndim == 3:
-                    m = mask[..., np.newaxis]
-                elif out.ndim == 2 and doc.data.ndim == 2:
-                    m = mask
+            if mask is not None and out.shape[:2] == doc.data.shape[:2]:
+                out = _blend_exact_mask(doc.data, out, mask)
+                used_inverted = bool(doc.mask_inverted)
+                if doc.mask_spec is not None:
+                    kind = str(doc.mask_spec.get("type") or doc.mask_spec.get("mode") or "").lower()
+                    applied_spec = dict(doc.mask_spec)
+                    # For purely geometric masks (gradient/radial), parametric spec alone reproduces exact float32 mask!
+                    # For data-dependent semantic masks (sky_ground), also keep snapshot so downstream changes never shift horizon.
+                    if kind in ("sky_ground", "sky", "ground"):
+                        applied_mask = mask.copy()
                 else:
-                    m = None
-                if m is not None:
-                    out = doc.data * (1.0 - m) + out * m
                     applied_mask = mask.copy()
+
         doc.push_history(
             label,
             params,
             out,
             op=op,
             mask_snapshot=applied_mask,
-            mask_inverted=doc.mask_inverted if applied_mask is not None else False,
+            mask_inverted=used_inverted,
+            mask_spec=applied_spec,
         )
         return doc
 

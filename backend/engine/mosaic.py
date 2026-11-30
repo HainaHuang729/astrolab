@@ -181,7 +181,12 @@ def stitch_mosaic(
         {"filename": anchor_name, "role": "锚点面板", "stars": len(anchor_stars), "inliers": len(anchor_stars)}
     ]
 
-    for name, img in norm_panels[1:]:
+    from backend.engine.jobs import check_cancel, report_job_progress
+
+    report_job_progress(0.20, "面板星点检测与几何配准", anchor_name)
+    for p_idx, (name, img) in enumerate(norm_panels[1:], start=2):
+        check_cancel()
+        report_job_progress(0.20 + 0.30 * (p_idx / len(norm_panels)), "面板星点检测与几何配准", name)
         stars = detect_stars(img, threshold_sigma=4.8, max_stars=100)
         mat, inliers = _match_affine_to_anchor(img, anchor_stars, stars)
         transforms.append(mat)
@@ -213,7 +218,9 @@ def stitch_mosaic(
     cov_list: list[np.ndarray] = []
     wt_list: list[np.ndarray] = []
 
-    for (_, img), mat in zip(norm_panels, transforms):
+    for m_idx, ((pname, img), mat) in enumerate(zip(norm_panels, transforms), start=1):
+        check_cancel()
+        report_job_progress(0.55 + 0.35 * (m_idx / len(norm_panels)), "重投影测光匹配与羽化融合", pname)
         ph, pw = img.shape[:2]
         shifted_mat = mat.copy()
         shifted_mat[0, 2] -= min_x

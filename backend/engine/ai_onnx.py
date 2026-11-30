@@ -14,7 +14,18 @@ try:
 except Exception:  # pragma: no cover
     ort = None  # type: ignore[assignment]
 
-MODEL_DIR = Path(__file__).resolve().parents[2] / "models"
+import os
+
+def _resolve_model_dir() -> Path:
+    user_dir = os.environ.get("ASTROLAB_USER_DATA_DIR")
+    if user_dir:
+        return Path(user_dir).expanduser().resolve() / "models"
+    repo_models = Path(__file__).resolve().parents[2] / "models"
+    if os.access(repo_models if repo_models.exists() else repo_models.parent, os.W_OK):
+        return repo_models
+    return Path.home() / "Library" / "Application Support" / "AstroLab" / "models"
+
+MODEL_DIR = _resolve_model_dir()
 
 AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
     "custom": {
@@ -159,11 +170,20 @@ def tiled_blend_apply(
     w_sum = np.zeros((ph, pw), dtype=np.float64)
     tiles_run = 0
 
+    from backend.engine.jobs import check_cancel, report_job_progress
+
+    tot_tiles = max(1, len(ys) * len(xs))
     for y0 in ys:
         is_top = y0 == 0
         is_bot = y0 + ts >= ph
         wy = _tile_weight_1d(ts, ov, is_top, is_bot)
         for x0 in xs:
+            check_cancel()
+            report_job_progress(
+                0.15 + 0.75 * ((tiles_run + 1) / tot_tiles),
+                "AI 滑窗分块推理",
+                f"滑窗 {tiles_run + 1}/{tot_tiles}",
+            )
             is_left = x0 == 0
             is_right = x0 + ts >= pw
             wx = _tile_weight_1d(ts, ov, is_left, is_right)

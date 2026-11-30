@@ -91,7 +91,14 @@ def test_extract_raw_metadata_graceful_fallback():
     assert meta["CAMWB"] == "2.000,1.000,1.500"
 
 
-@pytest.mark.skipif(not SAMPLE_ARW.exists(), reason="Real Sony ARW sample not present")
+def _sample_arw_available() -> bool:
+    try:
+        return SAMPLE_ARW.is_file()
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not _sample_arw_available(), reason="Real Sony ARW sample not accessible")
 def test_real_sony_arw_linear_rgb_and_cfa_with_exif():
     raw_bytes = SAMPLE_ARW.read_bytes()
 

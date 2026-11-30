@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AstroLab 8.5 — macOS 天文摄影后期工作台</title>
+  <title>AstroLab 10.0 — macOS 天文摄影专业暗房</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -19,11 +19,17 @@
         </button>
         <div class="brand">
           <span class="brand-name">AstroLab</span>
+          <span class="brand-ver mono">10.0</span>
         </div>
         <label class="quiet-btn" title="打开 FITS / XISF / TIFF / RAW / PNG">
           打开
           <input id="file-upload-input" type="file" accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.jpg,.jpeg,.webp,.arw,.srf,.sr2,.cr2,.cr3,.crw,.nef,.nrw,.raf,.orf,.rw2,.raw,.pef,.dng,.rwl,.3fr,.fff,.iiq,.srw,.erf,.mrw,.dcr,.kdc,.mef,.mos,.x3f,.gpr" multiple hidden />
         </label>
+        <select id="raw-import-mode" class="topbar-select" title="相机 RAW 解码色彩模式">
+          <option value="astro_linear" selected>RAW:天文线性</option>
+          <option value="photo_wb">RAW:摄影色彩</option>
+          <option value="cfa">RAW:原始CFA</option>
+        </select>
         <button id="btn-load-demo" class="quiet-btn" title="生成含光害梯度与星云的 32-bit 线性测试帧">示例</button>
         <button id="btn-open-stacking" class="quiet-btn" title="打开 WBPP 3.0 校准、配准与叠加工作台">叠加</button>
       </div>
@@ -31,12 +37,14 @@
       <nav class="stage-tabs" role="tablist" aria-label="暗房阶段">
         <button id="btn-tab-develop" class="stage-tab active" data-tab="develop" role="tab" aria-selected="true" title="线性底片阶段：裁边、去光害、校色、像差复原与降噪">冲洗</button>
         <button id="btn-tab-edit" class="stage-tab" data-tab="edit" role="tab" aria-selected="false" title="非线性成片阶段：拉伸、曲线、HDR、分色、Ha 注入与混合">编辑</button>
-        <button id="btn-tab-pro" class="stage-tab" data-tab="pro" role="tab" aria-selected="false" title="全功能科研暗房：解锁全部 64 项工具、测绘与 AI">专业</button>
+        <button id="btn-tab-pro" class="stage-tab" data-tab="pro" role="tab" aria-selected="false" title="全功能科研暗房：解锁全部 65 项工具、测绘与 AI">专业</button>
       </nav>
 
       <div class="topbar-right">
         <button id="btn-undo" class="icon-pill" title="撤销 (⌘Z)" disabled aria-label="撤销">↶</button>
         <button id="btn-redo" class="icon-pill" title="重做 (⌘⇧Z)" disabled aria-label="重做">↷</button>
+        <button id="btn-quick-local-mask" class="quiet-btn btn-toggle" title="智能分区遮罩：渐变 / 径向 / 天空-地景自动分割">遮罩</button>
+        <button id="btn-open-snapshots" class="quiet-btn btn-toggle" title="多版本虚拟快照与 1:1 同步审片对比">快照</button>
         <button id="btn-split-toggle" class="quiet-btn btn-toggle" title="左右分屏对比处理前后 (或按住空格键闪烁)">对比</button>
         <button id="btn-stf-toggle" class="quiet-btn btn-toggle active" title="无损自动屏幕拉伸预览 (快捷键: A)">STF</button>
         <div class="more-menu-wrap">
@@ -50,7 +58,7 @@
             <div class="more-sep"></div>
             <button id="btn-open-mosaic" class="more-item" role="menuitem">多面板马赛克拼接</button>
             <button id="btn-open-blink" class="more-item" role="menuitem">Blink 闪烁挑片台</button>
-            <button id="btn-open-benchmark" class="more-item" role="menuitem">算法校准基准 (38 项)</button>
+            <button id="btn-open-benchmark" class="more-item" role="menuitem">算法校准基准 (44 项)</button>
             <div class="more-sep"></div>
             <button id="btn-save-project" class="more-item" role="menuitem">保存 .astrolab 工程</button>
             <label class="more-item" role="menuitem">
@@ -60,7 +68,7 @@
           </div>
         </div>
         <button id="btn-export-modal" class="btn-export-gold" disabled>导出</button>
-        <button id="btn-toggle-right" class="icon-pill" title="展开/收起图像与历史抽屉" aria-label="图像与历史抽屉">
+        <button id="btn-toggle-right" class="icon-pill" title="展开/收起图像、快照与历史抽屉" aria-label="图像与历史抽屉">
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35">
             <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
             <line x1="10.5" y1="2.5" x2="10.5" y2="13.5" />
@@ -72,9 +80,9 @@
 
     <!-- Main Canvas-First 2-Column Workbench (+ Collapsible Right Drawer) -->
     <main id="workbench" class="workbench">
-      <!-- Left Darkroom Control Panel (Fixed Histogram + Stepper + Scrollable Sliders + Sticky Footer) -->
+      <!-- Left Darkroom Control Panel (Fixed Histogram + EXIF + Stepper + Scrollable Sliders + Sticky Footer) -->
       <aside class="dock dock-left">
-        <!-- Fixed Top: Compact Histogram + Collapsible Manual STF -->
+        <!-- Fixed Top: Compact Histogram + Collapsible Manual STF + GPU Real-Time Display -->
         <details id="hist-details" class="darkroom-fold" open>
           <summary class="fold-head">
             <span>直方图</span>
@@ -121,6 +129,44 @@
               </div>
             </div>
           </details>
+          <details id="gpu-display-details" class="stf-manual-details">
+            <summary class="stf-manual-summary">GPU 实时调光 (曝光 / 白平衡 / 对比)</summary>
+            <div class="stf-manual-box">
+              <div class="stf-manual-head">
+                <span class="muted">WebGL2 零延迟着色器</span>
+                <button id="btn-gpu-adj-reset" type="button" class="mini-btn">重置</button>
+              </div>
+              <div class="stf-mini-row">
+                <label for="gpu-sl-ev">曝光</label>
+                <input id="gpu-sl-ev" type="range" min="-3.0" max="3.0" step="0.05" value="0" />
+                <span id="gpu-sl-ev-val" class="mono num-chip">+0.00</span>
+              </div>
+              <div class="stf-mini-row">
+                <label for="gpu-sl-wb-temp">色温</label>
+                <input id="gpu-sl-wb-temp" type="range" min="-1.0" max="1.0" step="0.02" value="0" />
+                <span id="gpu-sl-wb-temp-val" class="mono num-chip">0.00</span>
+              </div>
+              <div class="stf-mini-row">
+                <label for="gpu-sl-wb-tint">色调</label>
+                <input id="gpu-sl-wb-tint" type="range" min="-1.0" max="1.0" step="0.02" value="0" />
+                <span id="gpu-sl-wb-tint-val" class="mono num-chip">0.00</span>
+              </div>
+              <div class="stf-mini-row">
+                <label for="gpu-sl-contrast">对比</label>
+                <input id="gpu-sl-contrast" type="range" min="-0.5" max="0.8" step="0.02" value="0" />
+                <span id="gpu-sl-contrast-val" class="mono num-chip">0.00</span>
+              </div>
+            </div>
+          </details>
+        </details>
+
+        <!-- Camera RAW EXIF & Live Color-Mode Switcher Card (v9.0) -->
+        <details id="exif-card-details" class="darkroom-fold hidden" open>
+          <summary class="fold-head">
+            <span>相机 EXIF 与色彩模式</span>
+            <span id="exif-raw-badge" class="tier-pill mono">RAW</span>
+          </summary>
+          <div id="exif-card-body" class="exif-card-body"></div>
         </details>
 
         <!-- Tab 1: Develop Stepper (冲洗 1→4) + Compact Preset Popover -->
@@ -149,11 +195,11 @@
           <div id="edit-subtools" class="subtool-row hidden"></div>
         </div>
 
-        <!-- Tab 3: Pro (专业 - 全部 64 项工具与实时搜索) -->
+        <!-- Tab 3: Pro (专业 - 全部 65 项工具与实时搜索) -->
         <div id="tab-pro-panel" class="tab-zone hidden">
           <div class="pro-search-row">
-            <input id="process-search" type="search" placeholder="搜索全部 64 项工具 (按 / 聚焦)..." autocomplete="off" />
-            <span id="process-tier-summary" class="tier-pill mono">专业 64</span>
+            <input id="process-search" type="search" placeholder="搜索全部 65 项工具 (按 / 聚焦)..." autocomplete="off" />
+            <span id="process-tier-summary" class="tier-pill mono">专业 65</span>
           </div>
           <div id="process-explorer" class="process-tree-pro"></div>
         </div>
@@ -175,20 +221,21 @@
         </footer>
       </aside>
 
-      <!-- Center Pure Darkroom Canvas -->
+      <!-- Center Pure Darkroom Canvas (WebGL2 Half-Float + 2D Vector HUD) -->
       <section class="viewport-stage">
         <div id="canvas-doc-tabs" class="canvas-doc-tabs hidden" role="tablist" aria-label="多文档快速切换"></div>
         <div id="viewport-container" class="viewport-container">
+          <canvas id="viewport-webgl-canvas"></canvas>
           <canvas id="viewport-canvas"></canvas>
 
           <div id="viewport-empty" class="viewport-empty">
             <div class="empty-hero">
               <h2>AstroLab</h2>
-              <p>32-bit 线性深空暗房。拖入 FITS / XISF / TIFF / RAW，或加载测试星云直接开始冲洗。</p>
+              <p>32-bit 线性深空暗房。拖入 FITS / XISF / TIFF / 26 种相机 RAW，或加载测试星云开始冲洗。</p>
               <div class="empty-actions">
                 <button id="btn-empty-demo" class="btn-export-gold">加载示例星云</button>
                 <button id="btn-empty-stack" class="quiet-btn empty-outline">WBPP 叠加</button>
-                <button id="btn-empty-mode-pro" class="quiet-btn empty-outline">专业模式 (64)</button>
+                <button id="btn-empty-mode-pro" class="quiet-btn empty-outline">专业模式 (65)</button>
               </div>
             </div>
           </div>
@@ -217,6 +264,9 @@
           <div id="psf-probe-banner" class="dbe-banner hidden">
             <span>PSF 测光探针模式：点击画布上任意星点，弹出局域 Moffat FWHM / 偏心率 / HFR 与 1D 径向剖面</span>
           </div>
+          <div id="local-mask-banner" class="dbe-banner hidden">
+            <span>分区遮罩模式：拖拽绿/红手柄调整作用区与羽化过渡，红色半透明区域受保护不改变像素</span>
+          </div>
           <div id="psf-probe-card" class="psf-probe-card hidden">
             <div class="psf-probe-head">
               <span class="mono" style="font-weight:600;color:var(--accent-amber);">单星 PSF 测光探针</span>
@@ -242,7 +292,8 @@
           </div>
           <div class="probe-tools">
             <button id="btn-zoom-fit" class="hud-btn" title="适应窗口">Fit</button>
-            <button id="btn-zoom-100" class="hud-btn" title="1:1 像素视图">1:1</button>
+            <button id="btn-zoom-100" class="hud-btn" title="1:1 像素无损金字塔视图">1:1</button>
+            <button id="btn-zoom-400" class="hud-btn" title="4:1 像素微距审视">4:1</button>
             <button id="btn-loupe-toggle" class="hud-btn" title="开关鼠标跟随 4×/8× 放大镜">放大镜</button>
             <button id="btn-sync-view" class="hud-btn pro-only" title="多文档同步缩放平移">同步</button>
             <button id="btn-ruler-mode" class="hud-btn pro-only" title="WCS 角距测距尺">测距</button>
@@ -253,7 +304,7 @@
         </footer>
       </section>
 
-      <!-- Collapsible Right Drawer: Document List & History -->
+      <!-- Collapsible Right Drawer: Document List, Virtual Snapshots & History -->
       <aside class="dock dock-right-drawer">
         <section class="panel-section">
           <div class="section-header">
@@ -262,6 +313,23 @@
           </div>
           <div id="document-list" class="scroll-list compact-list">
             <div class="empty-hint">暂未打开图像</div>
+          </div>
+        </section>
+
+        <section id="snapshots-section" class="panel-section">
+          <div class="section-header">
+            <span>多版本快照对比</span>
+            <div class="header-actions" style="display:flex;gap:4px;align-items:center;">
+              <button id="btn-batch-export-snapshots" class="mini-btn" title="一键将所有虚拟快照分支打包导出为 ZIP">批量导出</button>
+              <span id="snapshot-count" class="mono muted">0</span>
+            </div>
+          </div>
+          <div class="snapshot-create-row">
+            <input id="snapshot-name-input" type="text" placeholder="分支名 (如：自然版)" />
+            <button id="btn-create-snapshot" class="mini-btn active" title="保存当前非破坏式快照分支">+保存</button>
+          </div>
+          <div id="snapshot-list" class="scroll-list compact-list">
+            <div class="empty-hint">保存「自然版 / 极限版」可 1:1 并排审片</div>
           </div>
         </section>
 
@@ -516,7 +584,7 @@
       </div>
       <div class="modal-body">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-          <button id="btn-run-benchmark" class="btn btn-amber">运行 38 项科学验证基准</button>
+          <button id="btn-run-benchmark" class="btn btn-amber">运行 44 项科学验证基准</button>
           <span id="benchmark-summary" class="mono muted">点击左侧按钮开始验证</span>
         </div>
         <div class="table-wrap" style="border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">
@@ -661,6 +729,21 @@
           <button id="btn-run-batch" class="btn btn-amber">开始批量应用</button>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Async Task Engine SSE Progress & One-Click Cancel HUD (v9.0) -->
+  <div id="job-progress-bar" class="job-hud-bar hidden" role="status" aria-live="polite">
+    <div class="job-hud-top">
+      <span class="job-spinner"></span>
+      <strong id="job-title-text" class="job-hud-title">正在后台计算</strong>
+      <span id="job-stage-text" class="job-hud-stage muted">准备中...</span>
+      <span id="job-pct-text" class="mono job-hud-pct">0%</span>
+      <span id="job-elapsed-text" class="mono muted job-hud-elapsed">0.0s</span>
+      <button id="btn-job-cancel" type="button" class="mini-btn job-cancel-btn">取消</button>
+    </div>
+    <div class="job-hud-track">
+      <div id="job-progress-fill" class="job-hud-fill" style="width:0%"></div>
     </div>
   </div>
 

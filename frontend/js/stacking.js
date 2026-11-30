@@ -1,4 +1,4 @@
-/** WBPP 2.x Stacking modal workflow controller. */
+/** WBPP 3.0 Stacking modal workflow controller with v9.0 Async SSE Progress & Cancel. */
 
 import { api } from "./api.js";
 import { showToast, store } from "./store.js";
@@ -60,7 +60,6 @@ export function initStackingModal(onDocumentsUpdated) {
     const toX = (v) => pad.l + ((v - xMin) / (xMax - xMin)) * pw;
     const toY = (v) => pad.t + ph - ((v - yMin) / (yMax - yMin)) * ph;
 
-    // Axes
     ctx.strokeStyle = "#2b3340";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -75,7 +74,6 @@ export function initStackingModal(onDocumentsUpdated) {
     ctx.fillText(`FWHM ${xMin.toFixed(1)}–${xMax.toFixed(1)}px${exclNote}`, pad.l + 4, h - 5);
     ctx.fillText("Ecc", 6, pad.t + 10);
 
-    // Threshold lines
     ctx.save();
     ctx.setLineDash([4, 3]);
     ctx.strokeStyle = "rgba(217, 93, 98, 0.75)";
@@ -95,7 +93,6 @@ export function initStackingModal(onDocumentsUpdated) {
     }
     ctx.restore();
 
-    // Points
     rows.forEach((r, idx) => {
       const cx = toX(Number(r.fwhm) || 0);
       const cy = toY(Number(r.eccentricity) || 0);
@@ -212,10 +209,13 @@ export function initStackingModal(onDocumentsUpdated) {
       fd.append("excluded_filenames", Array.from(excludedFiles).join(","));
     }
 
-    statusEl.textContent = "正在校准、筛选、配准并叠加...";
+    statusEl.textContent = "正在后台校准、筛选、配准并叠加...";
     runBtn.disabled = true;
     try {
-      const res = await api.runStackingForm(fd);
+      const autoGroup = document.getElementById("stack-auto-group")?.checked;
+      const res = autoGroup
+        ? await api.runStackingForm(fd)
+        : await api.runWithJobHUD(() => api.submitStackingUploadJob(fd), "WBPP 3.0 校准与叠加");
       renderDiagnostics(res.diagnostics);
       if (Array.isArray(res.created_documents)) {
         for (const d of res.created_documents) store.upsertDocument(d);
@@ -228,8 +228,12 @@ export function initStackingModal(onDocumentsUpdated) {
       showToast(`叠加完成，已打开 ${res.document.name}`);
       await onDocumentsUpdated(true);
     } catch (err) {
-      statusEl.textContent = "执行失败";
-      showToast(err.message, "error");
+      if (err?.cancelled) {
+        statusEl.textContent = "已取消叠加";
+      } else {
+        statusEl.textContent = "执行失败";
+        showToast(err.message, "error");
+      }
     } finally {
       runBtn.disabled = false;
     }
@@ -283,8 +287,8 @@ export function initStackingModal(onDocumentsUpdated) {
   demoBtn?.addEventListener("click", async () => {
     const params = {
       method: document.getElementById("stack-method").value,
-      sigma_low: document.getElementById("stack-sigma-low").value,
-      sigma_high: document.getElementById("stack-sigma-high").value,
+      sigma_low: parseFloat(document.getElementById("stack-sigma-low").value),
+      sigma_high: parseFloat(document.getElementById("stack-sigma-high").value),
       dark_optimization: document.getElementById("stack-dark-opt").checked,
       do_local_norm: document.getElementById("stack-local-norm").checked,
       drizzle_scale: parseInt(document.getElementById("stack-drizzle").value, 10),
@@ -293,17 +297,24 @@ export function initStackingModal(onDocumentsUpdated) {
     statusEl.textContent = "正在生成 5 帧含偏移/暗角/卫星拖尾测试集并叠加...";
     demoBtn.disabled = true;
     try {
-      const res = await api.runStackingDemo(params);
+      const res = await api.runWithJobHUD(
+        () => api.submitJob({ kind: "wbpp_demo", params, title: "WBPP 3.0 合成测试集叠加" }),
+        "WBPP 3.0 合成测试集叠加"
+      );
       renderDiagnostics(res.diagnostics);
       if (res.raw_comparison_doc) store.upsertDocument(res.raw_comparison_doc);
       store.upsertDocument(res.document);
       store.activeDocId = res.document.id;
       statusEl.textContent = "测试集叠加完成 (卫星拖尾已剔除)";
-      showToast("已生成并叠加 5 帧测试集，可切换左侧文档对比单帧与叠加结果");
+      showToast("已生成并叠加 5 帧测试集，可切换右侧文档对比单帧与叠加结果");
       await onDocumentsUpdated(true);
     } catch (err) {
-      statusEl.textContent = "执行失败";
-      showToast(err.message, "error");
+      if (err?.cancelled) {
+        statusEl.textContent = "已取消叠加";
+      } else {
+        statusEl.textContent = "执行失败";
+        showToast(err.message, "error");
+      }
     } finally {
       demoBtn.disabled = false;
     }

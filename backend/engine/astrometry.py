@@ -753,13 +753,37 @@ def solve_astrometry(
                 "catalog_objects_in_fov": len(ann["objects"]),
             }
 
-    # 1. Resolve pixel scale (arcsec/px)
+    # 1. Resolve focal length & pixel pitch from EXIF/FITS header when not manually overridden
+    eff_focal = focal_mm
+    if eff_focal is None or eff_focal <= 0:
+        if "FOCALLEN" in header:
+            try:
+                eff_focal = float(header["FOCALLEN"])
+            except (TypeError, ValueError):
+                eff_focal = None
+
+    eff_pixel = pixel_um
+    if eff_pixel is None or eff_pixel <= 0:
+        for pk in ("XPIXSZ", "PIXSIZE1", "PIXEL_UM"):
+            if pk in header:
+                try:
+                    eff_pixel = float(header[pk])
+                    break
+                except (TypeError, ValueError):
+                    pass
+
+    # Resolve pixel scale (arcsec/px)
     scale = pixel_scale_arcsec
-    if (scale is None or scale <= 0) and focal_mm and pixel_um and focal_mm > 0 and pixel_um > 0:
-        scale = 206.265 * float(pixel_um) / float(focal_mm)
+    if (scale is None or scale <= 0) and eff_focal and eff_pixel and eff_focal > 0 and eff_pixel > 0:
+        scale = 206.265 * float(eff_pixel) / float(eff_focal)
     if (scale is None or scale <= 0) and "PIXSCALE" in header:
         try:
             scale = float(header["PIXSCALE"])
+        except (TypeError, ValueError):
+            scale = None
+    if (scale is None or scale <= 0) and "EXIF_SCALE" in header:
+        try:
+            scale = float(header["EXIF_SCALE"])
         except (TypeError, ValueError):
             scale = None
     if scale is None or scale <= 0:
@@ -790,6 +814,10 @@ def solve_astrometry(
     )
     new_header = dict(header)
     new_header.update(wcs_dict)
+    if eff_focal and eff_focal > 0:
+        new_header["FOCALLEN"] = eff_focal
+    if eff_pixel and eff_pixel > 0:
+        new_header["XPIXSZ"] = eff_pixel
     if object_hint:
         new_header["OBJECT"] = object_hint
 
@@ -802,6 +830,8 @@ def solve_astrometry(
         "dec_deg": round(float(resolved_dec), 5),
         "ra_hms": format_ra(float(resolved_ra)),
         "dec_dms": format_dec(float(resolved_dec)),
+        "focal_mm_used": eff_focal,
+        "pixel_um_used": eff_pixel,
         "pixel_scale_arcsec": round(float(scale), 3),
         "fov_arcmin": [round(w * float(scale) / 60.0, 2), round(h * float(scale) / 60.0, 2)],
         "detected_stars": len(stars),

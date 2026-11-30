@@ -178,17 +178,21 @@ def compute_histogram(
     x_min: float = 0.0,
     x_max: float = 1.0,
 ) -> dict[str, Any]:
-    """Compute per-channel histogram counts and statistical summary."""
+    """Compute per-channel histogram counts and statistical summary (fast strided sampling on >2MP frames)."""
     lo = float(np.clip(x_min, 0.0, 0.999))
     hi = float(np.clip(x_max, lo + 1e-4, 1.0))
     result: dict[str, Any] = {"bins": bins, "x_min": lo, "x_max": hi, "channels": {}, "stats": {}}
-    if data.ndim == 2:
-        items = [("L", data)]
+    h, w = data.shape[:2]
+    step = max(1, min(h, w) // 1024) if (h * w > 2_000_000) else 1
+    work = data[::step, ::step] if step > 1 else data
+
+    if work.ndim == 2:
+        items = [("L", work)]
     else:
-        lum = (0.2126 * data[..., 0] + 0.7152 * data[..., 1] + 0.0722 * data[..., 2]).astype(
+        lum = (0.2126 * work[..., 0] + 0.7152 * work[..., 1] + 0.0722 * work[..., 2]).astype(
             np.float32
         )
-        items = [("R", data[..., 0]), ("G", data[..., 1]), ("B", data[..., 2]), ("L", lum)]
+        items = [("R", work[..., 0]), ("G", work[..., 1]), ("B", work[..., 2]), ("L", lum)]
 
     for name, ch in items:
         hist, _ = np.histogram(ch, bins=bins, range=(lo, hi))

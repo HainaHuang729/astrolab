@@ -4,6 +4,7 @@ export const store = {
   documents: [],
   activeDocId: null,
   activeProcessId: "gc",
+  rawImportMode: "astro_linear", // astro_linear | photo_wb | cfa
   workspaceTab: (() => {
     try {
       const saved = localStorage.getItem("astrolab_workspace_tab");
@@ -29,6 +30,21 @@ export const store = {
   previewRoiMode: false,
   previewRoi: null,
   stfChannel: "ALL",
+  displayAdjust: {
+    ev: 0.0,
+    wbTemp: 0.0,
+    wbTint: 0.0,
+    contrast: 0.0,
+  },
+  // Local parametric / semantic mask interactive state (v9.0)
+  localMaskMode: "linear_gradient", // linear_gradient | radial | sky_ground
+  localMaskEditHandles: false,
+  localGrad: { x1: 0.5, y1: 0.18, x2: 0.5, y2: 0.68, feather: 0.85 },
+  localRadial: { cx: 0.5, cy: 0.5, rx: 0.30, ry: 0.24, angle_deg: 0, feather: 0.40 },
+  localSky: { target: "sky", feather_px: 14.0, horizon_bias: 0.0 },
+  // Multi-version virtual snapshot comparison state (v9.0)
+  compareSnapshotId: null, // when set, enables Side-by-Side 1:1 Sync Snapshot review
+  activeJob: null,
   processIcons: (() => {
     try {
       return JSON.parse(localStorage.getItem("astrolab_process_icons_v65") || "[]");

@@ -99,7 +99,9 @@ def test_v85_api_routes_hub_benchmark_and_cli(tmp_path: Path, monkeypatch):
     assert fav.status_code == 200 and len(fav.content) > 64
 
     health = client.get("/api/health")
-    assert health.status_code == 200 and health.json()["version"] == "8.5.0"
+    assert health.status_code == 200
+    ver_parts = tuple(int(x) for x in str(health.json()["version"]).split(".")[:2])
+    assert ver_parts >= (8, 5)
 
     cat_res = client.get("/api/processes/catalog")
     assert cat_res.status_code == 200
@@ -173,15 +175,15 @@ def test_v85_api_routes_hub_benchmark_and_cli(tmp_path: Path, monkeypatch):
     r_dl = client.post("/api/ai/models/download", json={"model_id": OPEN_SOURCE_MODEL_HUB[1]["id"]})
     assert r_dl.status_code == 200 and r_dl.json()["model"]["size_kb"] > 0
 
-    # 38-check Benchmark API + Direct + CLI
+    # >=38-check (v9.5+ 44-check) Benchmark API + Direct + CLI
     bm = client.post("/api/benchmark/run")
-    assert bm.status_code == 200 and bm.json()["total"] == 38 and bm.json()["passed"] == 38
+    assert bm.status_code == 200 and bm.json()["total"] >= 38 and bm.json()["passed"] == bm.json()["total"]
 
     direct = run_calibration_benchmark()
-    assert direct["total"] == 38 and direct["passed"] == 38
+    assert direct["total"] >= 38 and direct["passed"] == direct["total"]
 
     res_bm = subprocess.run([CLI_BIN, "benchmark"], capture_output=True, text=True, check=True)
-    assert "38/38" in res_bm.stdout
+    assert f"{direct['passed']}/{direct['total']}" in res_bm.stdout and "100.0%" in res_bm.stdout
 
     # CLI bxt-lite, continuum, blend
     p_in = tmp_path / "rgb_cli.fits"

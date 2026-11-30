@@ -9,7 +9,18 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-DEFAULT_CATALOG_DB = Path(__file__).resolve().parents[2] / "data" / "catalog.sqlite"
+import os
+
+def _resolve_default_catalog_db() -> Path:
+    user_dir = os.environ.get("ASTROLAB_USER_DATA_DIR")
+    if user_dir:
+        return Path(user_dir).expanduser().resolve() / "data" / "catalog.sqlite"
+    repo_data = Path(__file__).resolve().parents[2] / "data"
+    if os.access(repo_data if repo_data.exists() else repo_data.parent, os.W_OK):
+        return repo_data / "catalog.sqlite"
+    return (Path.home() / "Library" / "Application Support" / "AstroLab" / "data" / "catalog.sqlite")
+
+DEFAULT_CATALOG_DB = _resolve_default_catalog_db()
 
 
 def _ang_sep_deg(ra1: float, dec1: float, ra2: float, dec2: float) -> float:

@@ -16,6 +16,9 @@ from backend.engine.advanced import apply_defect_map, debanding_reduction, detec
 from backend.engine.background import abe, auto_background_samples, dbe, gradient_correction
 from backend.engine.bxt_lite import bxt_lite_deconvolution
 from backend.engine.dehaze import linear_physical_dehaze
+from backend.engine.gpu_metal import gpu_bxt_lite_deconv, gpu_linear_dehaze
+from backend.engine.lucky_imaging import registax_wavelet_sharpen
+from backend.engine.palette_live import mix_dynamic_narrowband_doc
 from backend.engine.color import (
     background_neutralization,
     channel_match,
@@ -1126,6 +1129,92 @@ PROCESS_SPECS: list[ProcessSpec] = [
         custom_ui=True,
         params=[],
         fn=_run_pixelmath,
+    ),
+    ProcessSpec(
+        id="dynamic_palette",
+        name="Dynamic SHO / Foraxx 动态窄带混色",
+        category="背景与色彩校准",
+        stage="nonlinear",
+        tier="basic",
+        tag="动态色板",
+        tip="实时连续调节 SII / Ha / OIII 通道权重与 Foraxx 非线性幂次，支持高光软压缩与 SCNR 去绿。",
+        aliases=["foraxx_live"],
+        params=[
+            ParamSpec(
+                "mode",
+                "动态调色板模型",
+                "select",
+                "foraxx",
+                options=[
+                    {"value": "foraxx", "label": "Dynamic Foraxx (自适应金青红)"},
+                    {"value": "sho", "label": "SHO (经典哈勃色板)"},
+                    {"value": "hoo", "label": "HOO (双窄带红青)"},
+                    {"value": "hso", "label": "HSO (氢硫氧)"},
+                ],
+            ),
+            ParamSpec("sii_weight", "SII (或 R) 增益", "float", 1.15, 0.2, 2.5, 0.05),
+            ParamSpec("ha_weight", "Ha (或 G) 增益", "float", 1.00, 0.2, 2.5, 0.05),
+            ParamSpec("oiii_weight", "OIII (或 B) 增益", "float", 1.25, 0.2, 2.5, 0.05),
+            ParamSpec("foraxx_power", "Foraxx 非线性动态指数", "float", 1.00, 0.3, 2.5, 0.05),
+            ParamSpec("scnr_green", "SCNR 绿偏抑制", "float", 0.35, 0.0, 1.0, 0.05),
+            ParamSpec("highlight_compress", "亮核防过曝软压缩", "float", 0.25, 0.0, 0.9, 0.05),
+        ],
+        fn=lambda d, p: mix_dynamic_narrowband_doc(d, **p),
+    ),
+    ProcessSpec(
+        id="planetary_wavelet",
+        name="RegiStax 行星四层小波锐化",
+        category="降噪、星云分离与锐化",
+        stage="nonlinear",
+        tier="basic",
+        tag="行星小波",
+        tip="4 尺度二进高斯小波细节增益 + 首层噪声门限抑制 + RGB 大气色散自动亚像素微调，专为木星/土星/月面设计。",
+        aliases=["registax_wavelet"],
+        params=[
+            ParamSpec("g1", "第 1 层微细节增益 (0.9px)", "float", 1.85, 0.8, 3.5, 0.05),
+            ParamSpec("g2", "第 2 层细纹理增益 (1.8px)", "float", 1.45, 0.8, 3.0, 0.05),
+            ParamSpec("g3", "第 3 层中尺度云带 (3.6px)", "float", 1.18, 0.8, 2.5, 0.05),
+            ParamSpec("g4", "第 4 层大尺度反差 (7.2px)", "float", 1.02, 0.8, 2.0, 0.05),
+            ParamSpec("denoise_sigma", "首层高频抑噪门限 (σ)", "float", 0.65, 0.0, 2.5, 0.05),
+            ParamSpec("rgb_align", "自动对齐 RGB 大气色散", "bool", True),
+        ],
+        fn=lambda d, p: registax_wavelet_sharpen(
+            d,
+            gains=(p["g1"], p["g2"], p["g3"], p["g4"]),
+            denoise_sigma=p["denoise_sigma"],
+            rgb_align=p["rgb_align"],
+        ),
+    ),
+    ProcessSpec(
+        id="gpu_dehaze_fast",
+        name="LinearDehaze (Apple Silicon 极速金字塔)",
+        category="背景与色彩校准",
+        stage="linear",
+        tier="pro",
+        tag="GPU去雾",
+        tip="Apple Silicon Metal / 分条 NEON SIMD 多尺度快速导向滤波物理去雾，42MP 大画幅秒级完成且亮星零光晕。",
+        params=[
+            ParamSpec("strength", "物理去雾强度", "float", 0.85, 0.1, 0.96, 0.02),
+            ParamSpec("t_min", "最小透射率保护", "float", 0.20, 0.08, 0.50, 0.01),
+            ParamSpec("subsample", "金字塔加速倍率", "int", 4, 1, 8, 1),
+        ],
+        fn=lambda d, p: gpu_linear_dehaze(d, **p),
+    ),
+    ProcessSpec(
+        id="gpu_bxt_fast",
+        name="BXT-Lite (Apple Silicon 极速反卷积)",
+        category="降噪、星云分离与锐化",
+        stage="linear",
+        tier="pro",
+        tag="GPU反卷积",
+        tip="Apple Silicon Metal FFT / 分离核 SIMD 阻尼 Richardson-Lucy 光学反卷积，4K 图像亚秒级完成。",
+        params=[
+            ParamSpec("psf_sigma", "光学 PSF 半径 (px)", "float", 1.8, 0.6, 4.0, 0.1),
+            ParamSpec("iterations", "阻尼迭代次数", "int", 6, 2, 20, 1),
+            ParamSpec("damping", "防黑环阻尼系数", "float", 0.08, 0.0, 0.30, 0.01),
+            ParamSpec("luminance_only", "仅锐化亮度通道", "bool", True),
+        ],
+        fn=lambda d, p: gpu_bxt_lite_deconv(d, **p),
     ),
     ProcessSpec(
         id="stf_bake",

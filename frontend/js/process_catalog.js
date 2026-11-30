@@ -19,6 +19,7 @@ export const DEVELOP_STEPS = [
     tools: [
       { id: "gc", label: "GC 自动去光害" },
       { id: "linear_dehaze", label: "物理去雾 Dehaze" },
+      { id: "local_mask", label: "分区遮罩" },
     ],
     matchOps: ["gradient_correction", "gc", "abe", "dbe", "mgc", "linear_dehaze", "dehaze"],
     matchLabels: ["去光害", "背景提取", "GC", "MGC", "ABE", "DBE", "去雾", "Dehaze"],
@@ -67,6 +68,7 @@ export const EDIT_STEPS = [
       { id: "curves", label: "Curves 曲线" },
       { id: "hdrmt", label: "HDR 压光" },
       { id: "lhe", label: "局部对比 LHE" },
+      { id: "local_mask", label: "分区遮罩" },
     ],
     matchOps: ["curves", "hdrmt", "lhe", "exp_transform"],
     matchLabels: ["Curves", "曲线", "HDR", "LHE", "指数"],
@@ -162,6 +164,7 @@ export const PROCESS_CATEGORIES = [
     items: [
       { id: "gc", name: "GC 多尺度去光害", tag: "去光害", tier: "basic", stage: "linear", wfGroup: "gc", keywords: "gradient background light pollution" },
       { id: "linear_dehaze", name: "LinearDehaze 线性物理去雾", tag: "去雾", tier: "basic", stage: "linear", wfGroup: "gc", keywords: "dehaze haze fog atmospheric dcp transmission vignette" },
+      { id: "gpu_dehaze_fast", name: "LinearDehaze (GPU 极速金字塔)", tag: "GPU去雾", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "gpu metal neon fast guided dehaze 42mp" },
       { id: "spcc", name: "SPCC 光谱色彩校准", tag: "校色", tier: "basic", stage: "linear", wfGroup: "spcc", keywords: "color calibration white balance g2v" },
       { id: "scnr", name: "SCNR 去绿噪", tag: "去绿", tier: "basic", stage: "nonlinear", wfGroup: "spcc", keywords: "green cast removal" },
       { id: "mgc", name: "MGC 参考巡天去光害", tag: "巡天", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "hips dss2 panstarrs ifn gradient" },
@@ -179,6 +182,8 @@ export const PROCESS_CATEGORIES = [
     title: "③ 像差复原、降噪与分离",
     items: [
       { id: "bxt_lite", name: "BXT-Lite 像差复原锐化", tag: "像差", tier: "basic", stage: "linear", wfGroup: "bxt_lite", keywords: "blurxterminator psf coma trailing sharpen" },
+      { id: "planetary_wavelet", name: "RegiStax 行星四层小波锐化", tag: "行星小波", tier: "basic", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "planetary lunar solar wavelet registax sharpen" },
+      { id: "gpu_bxt_fast", name: "BXT-Lite (Apple Silicon 极速)", tag: "GPU反卷积", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "gpu metal mlx fft deconvolution 4k" },
       { id: "mlt", name: "MLT 多尺度小波降噪", tag: "小波", tier: "basic", stage: "linear", wfGroup: "bxt_lite", keywords: "wavelet denoise smooth" },
       { id: "star_sep", name: "星点/星云分离与回填", tag: "星云", tier: "basic", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "starless stars separate screen" },
       { id: "star_reduce", name: "星点缩星 (StarReduce)", tag: "缩星", tier: "basic", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "shrink star reduction" },
@@ -219,6 +224,7 @@ export const PROCESS_CATEGORIES = [
       { id: "selective_color", name: "SelectiveColor 分色精调", tag: "分色", tier: "basic", stage: "nonlinear", wfGroup: "curves", keywords: "cmy hsl reds cyans selective" },
       { id: "continuum_blend", name: "Ha 连续谱扣除与注入", tag: "Ha", tier: "basic", stage: "linear", wfGroup: "curves", keywords: "continuum subtraction halpha hb blend" },
       { id: "image_blend", name: "ImageBlend 多图层混合", tag: "混合", tier: "basic", stage: "utility", wfGroup: "curves", keywords: "screen soft light overlay blend layers" },
+      { id: "dynamic_palette", name: "Dynamic Foraxx/SHO 窄带混色", tag: "动态色板", tier: "basic", stage: "nonlinear", wfGroup: "curves", keywords: "foraxx sho hoo hso dynamic narrowband live" },
       { id: "nbn", name: "NBN 窄带调色板", tag: "SHO", tier: "pro", stage: "nonlinear", wfGroup: "curves", keywords: "hoo sho hso foraxx palette" },
       { id: "correct_magenta_stars", name: "品红星点校正", tag: "去品红", tier: "pro", stage: "nonlinear", wfGroup: "curves", keywords: "magenta stars narrowband" },
       { id: "channels", name: "通道拆分 / LRGB 合成", tag: "通道", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "rgb lab hsv split combine lrgb" },
@@ -228,6 +234,7 @@ export const PROCESS_CATEGORIES = [
     id: "pro_lab",
     title: "⑥ 蒙版、测绘、多帧与 AI",
     items: [
+      { id: "local_mask", name: "智能分区遮罩 (渐变/径向/天空)", tag: "分区遮罩", tier: "basic", stage: "utility", wfGroup: "curves", keywords: "local mask gradient radial sky ground horizon dehaze" },
       { id: "mask", name: "蒙版与 GAME 椭圆选区", tag: "蒙版", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "starmask range colormask game mask" },
       { id: "pixelmath", name: "PixelMath 像素公式", tag: "公式", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "expression ast math" },
       { id: "clone_stamp", name: "CloneStamp 32-bit 修补", tag: "修补", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "clone stamp paint dust satellite" },
@@ -237,6 +244,8 @@ export const PROCESS_CATEGORIES = [
       { id: "star_align", name: "StarAlignment 跨夜配准", tag: "配准", tier: "pro", stage: "linear", wfGroup: "stacking", keywords: "register align tps multi-night" },
       { id: "nsg", name: "NSG 测光梯度对齐", tag: "NSG", tier: "pro", stage: "linear", wfGroup: "stacking", keywords: "normalized scale gradient photometry" },
       { id: "hdr_comp", name: "HDRComposition 多曝光融合", tag: "多曝光", tier: "pro", stage: "linear", wfGroup: "stacking", keywords: "hdr core multi exposure" },
+      { id: "lucky_imaging", name: "行星幸运成像 AP 叠加 (.SER)", tag: "幸运成像", tier: "basic", stage: "linear", wfGroup: "stacking", keywords: "lucky imaging planetary lunar solar ser avi autostakkert ap grid" },
+      { id: "starscape_stack", name: "星野地景双栈融合", tag: "星野双栈", tier: "basic", stage: "linear", wfGroup: "stacking", keywords: "starscape milky way landscape horizon dual stack sequator" },
       { id: "comet_align", name: "CometAlignment 彗星分离", tag: "彗星", tier: "pro", stage: "linear", wfGroup: "stacking", keywords: "comet stars separate" },
       { id: "dynamic_align", name: "DynamicAlignment 控制点配准", tag: "控点", tier: "pro", stage: "utility", wfGroup: "stacking", keywords: "control points homography" },
       { id: "invert", name: "Invert 图像反相", tag: "反相", tier: "pro", stage: "utility", wfGroup: "curves", keywords: "invert negative ifn" },

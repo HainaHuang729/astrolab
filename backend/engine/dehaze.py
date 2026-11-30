@@ -108,6 +108,9 @@ def linear_physical_dehaze(
     det_boost = float(np.clip(detail_boost, 0.0, 1.0))
     halo_s = float(np.clip(halo_suppress, 0.0, 1.0))
 
+    from backend.engine.jobs import check_cancel, report_job_progress
+
+    report_job_progress(0.15, "曝光与暗角归一化", f"{w}x{h}")
     stride = max(1, max(h, w) // 800)
 
     # 1. Optional Auto White Balance (useful for un-balanced linear RAW frames)
@@ -157,6 +160,7 @@ def linear_physical_dehaze(
     lum_pre = 0.2126 * img[:, :, 0] + 0.7152 * img[:, :, 1] + 0.0722 * img[:, :, 2]
     std_pre = float(np.std(lum_pre[::stride, ::stride]))
 
+    report_job_progress(0.45, "暗通道大气散射与导向滤波反演", "DCP + GuidedFilter")
     # 4. Zero-Halo Depth-Scale Atmospheric Scattering Inversion (DCP + Morph Cleanup + Fast Guided Filter)
     airlight = np.median(img[::stride, ::stride].reshape(-1, 3), axis=0)
     t_map: np.ndarray | None = None
@@ -218,6 +222,8 @@ def linear_physical_dehaze(
         lifted = np.arcsinh(img * alpha) / np.arcsinh(alpha)
         img = np.clip((1.0 - sh_lift * 0.65) * img + (sh_lift * 0.65) * lifted, 0.0, 1.0)
 
+    check_cancel()
+    report_job_progress(0.80, "局部抗噪微反差与线性合成", "YCrCb + Arcsinh")
     # 6. Noise-Aware Luminance Micro-Contrast & Deep-Haze Chroma Smoothing (float32 YCrCb)
     if det_boost > 1e-4 or (t_map is not None and t_min_obs < 0.45):
         srgb_f = linear_to_srgb_float(img)

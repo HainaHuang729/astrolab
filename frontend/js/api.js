@@ -1,4 +1,4 @@
-/** REST API client for AstroLab backend. */
+/** REST & SSE API client for AstroLab v9.0 backend. */
 
 async function requestJSON(url, options = {}) {
   const res = await fetch(url, options);
@@ -24,11 +24,19 @@ async function requestJSON(url, options = {}) {
 export const api = {
   listDocuments: () => requestJSON("/api/documents"),
 
-  uploadDocument: (file) => {
+  uploadDocument: (file, rawMode = "astro_linear") => {
     const fd = new FormData();
     fd.append("file", file);
+    fd.append("raw_mode", rawMode);
     return requestJSON("/api/documents/upload", { method: "POST", body: fd });
   },
+
+  switchRawMode: (docId, rawMode) =>
+    requestJSON(`/api/documents/${docId}/raw-mode`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raw_mode: rawMode }),
+    }),
 
   createDemoDocument: () =>
     requestJSON("/api/documents/demo", { method: "POST" }),
@@ -38,6 +46,8 @@ export const api = {
   getDocumentQuality: (docId) => requestJSON(`/api/documents/${docId}/quality`),
 
   getDocumentRecipe: (docId) => requestJSON(`/api/documents/${docId}/recipe`),
+
+  getRecipe: (docId) => requestJSON(`/api/documents/${docId}/recipe`),
 
   deleteDocument: (docId) =>
     requestJSON(`/api/documents/${docId}`, { method: "DELETE" }),
@@ -84,10 +94,200 @@ export const api = {
     requestJSON(`/api/documents/${docId}/stf/apply`, { method: "POST" }),
 
   previewUrl: (docId, version = "current", nonce = Date.now()) =>
-    `/api/documents/${docId}/preview?version=${version}&t=${nonce}`,
+    `/api/documents/${docId}/preview?version=${encodeURIComponent(version)}&t=${nonce}`,
 
   exportUrl: (docId, fmt, applyStf, iccProfile = "srgb") =>
     `/api/documents/${docId}/export?fmt=${encodeURIComponent(fmt)}&apply_stf=${applyStf ? "true" : "false"}&icc_profile=${encodeURIComponent(iccProfile)}`,
+
+  // --- Virtual Snapshots & Batch Export (v9.0) ---
+
+  listSnapshots: (docId) => requestJSON(`/api/documents/${docId}/snapshots`),
+
+  createSnapshot: (docId, name, viewportAdjust = null) =>
+    requestJSON(`/api/documents/${docId}/snapshots`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, viewport_adjust: viewportAdjust }),
+    }),
+
+  restoreSnapshot: (docId, snapId) =>
+    requestJSON(`/api/documents/${docId}/snapshots/${encodeURIComponent(snapId)}/restore`, {
+      method: "POST",
+    }),
+
+  forkSnapshot: (docId, snapId) =>
+    requestJSON(`/api/documents/${docId}/snapshots/${encodeURIComponent(snapId)}/fork`, {
+      method: "POST",
+    }),
+
+  deleteSnapshot: (docId, snapId) =>
+    requestJSON(`/api/documents/${docId}/snapshots/${encodeURIComponent(snapId)}`, {
+      method: "DELETE",
+    }),
+
+  batchExportSnapshotsBlob: async (docId, payload) => {
+    const res = await fetch(`/api/documents/${docId}/snapshots/batch-export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let detail = `批量导出失败 (${res.status})`;
+      try {
+        const j = await res.json();
+        if (j?.detail) detail = j.detail;
+      } catch (_) {}
+      throw new Error(detail);
+    }
+    return res.blob();
+  },
+
+  // --- Async Job Queue & SSE Real-Time Progress (v9.0) ---
+
+  submitJob: (payload) =>
+    requestJSON("/api/jobs/submit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  submitStackingUploadJob: (formData) =>
+    requestJSON("/api/jobs/stacking-upload", {
+      method: "POST",
+      body: formData,
+    }),
+
+  getJob: (jobId) => requestJSON(`/api/jobs/${encodeURIComponent(jobId)}`),
+
+  cancelJob: (jobId) =>
+    requestJSON(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+    }),
+
+  jobDownloadUrl: (jobId) => `/api/jobs/${encodeURIComponent(jobId)}/download`,
+
+  watchJobSSE: (jobId, onUpdate) =>
+    new Promise((resolve, reject) => {
+      const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+      let settled = false;
+      const finish = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        es.close();
+        fn(arg);
+      };
+
+      const handlePayload = (e) => {
+        try {
+          const data = JSON.parse(e.data);
+          if (onUpdate) onUpdate(data);
+          if (data.status === "completed") {
+            finish(resolve, data);
+          } else if (data.status === "cancelled") {
+            const err = new Error("任务已取消");
+            err.cancelled = true;
+            finish(reject, err);
+          } else if (data.status === "failed") {
+            finish(reject, new Error(data.error || "后台任务执行失败"));
+          }
+        } catch (_) {}
+      };
+
+      for (const evName of ["queued", "progress", "completed", "cancelled", "error"]) {
+        es.addEventListener(evName, handlePayload);
+      }
+      es.onerror = async () => {
+        if (settled) return;
+        try {
+          const st = await requestJSON(`/api/jobs/${encodeURIComponent(jobId)}`);
+          if (onUpdate) onUpdate(st);
+          if (st.status === "completed") finish(resolve, st);
+          else if (st.status === "cancelled") {
+            const err = new Error("任务已取消");
+            err.cancelled = true;
+            finish(reject, err);
+          } else if (st.status === "failed") {
+            finish(reject, new Error(st.error || "后台任务执行失败"));
+          }
+        } catch (pollErr) {
+          finish(reject, pollErr);
+        }
+      };
+    }),
+
+  runWithJobHUD: async (submitFn, fallbackTitle = "后台任务") => {
+    const bar = document.getElementById("job-progress-bar");
+    const titleEl = document.getElementById("job-title-text");
+    const stageEl = document.getElementById("job-stage-text");
+    const pctEl = document.getElementById("job-pct-text");
+    const elapsedEl = document.getElementById("job-elapsed-text");
+    const fillEl = document.getElementById("job-progress-fill");
+    const cancelBtn = document.getElementById("btn-job-cancel");
+
+    const snap = await submitFn();
+    const jobId = snap.job_id || snap.id;
+    const t0 = performance.now();
+
+    const syncHud = (data) => {
+      if (!bar) return;
+      bar.classList.remove("hidden");
+      const pct = Math.max(0, Math.min(100, Math.round((Number(data.progress) || 0) * 100)));
+      if (titleEl) titleEl.textContent = data.title || fallbackTitle;
+      if (stageEl) {
+        stageEl.textContent = data.detail ? `${data.stage || "处理中"} · ${data.detail}` : (data.stage || "处理中...");
+      }
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (fillEl) fillEl.style.width = `${pct}%`;
+      if (elapsedEl) {
+        const elSec = data.elapsed_s != null ? Number(data.elapsed_s) : (performance.now() - t0) / 1000.0;
+        elapsedEl.textContent = `${elSec.toFixed(1)}s`;
+      }
+    };
+
+    syncHud(snap);
+    if (cancelBtn) {
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = "取消";
+      cancelBtn.onclick = async () => {
+        cancelBtn.disabled = true;
+        cancelBtn.textContent = "取消中...";
+        try {
+          await requestJSON(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+        } catch (_) {}
+      };
+    }
+
+    const tick = setInterval(() => {
+      if (elapsedEl) {
+        elapsedEl.textContent = `${((performance.now() - t0) / 1000.0).toFixed(1)}s`;
+      }
+    }, 100);
+
+    try {
+      const done = await api.watchJobSSE(jobId, syncHud);
+      const out = done.result ? { ...done.result, _jobId: jobId, _jobSnap: done } : { _jobId: jobId, _jobSnap: done };
+      return out;
+    } finally {
+      clearInterval(tick);
+      if (bar) bar.classList.add("hidden");
+      if (cancelBtn) cancelBtn.onclick = null;
+    }
+  },
+
+  // --- Local Parametric / Semantic Masks & Standard Processes ---
+
+  attachLocalMask: (docId, spec, inverted = false, showOverlay = true, enabled = true) =>
+    requestJSON("/api/processes/mask/local", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        doc_id: docId,
+        spec,
+        enabled,
+        inverted,
+        show_overlay: showOverlay,
+      }),
+    }),
 
   runProcess: (endpoint, payload) =>
     requestJSON(`/api/processes/${endpoint}`, {
@@ -303,11 +503,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  openLocalFile: (path) =>
+  openLocalFile: (path, rawMode = "astro_linear") =>
     requestJSON("/api/documents/open-local", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({ path, raw_mode: rawMode }),
     }),
 
   scanLocalDir: (directory) =>
@@ -390,6 +590,36 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
+
+  luckyStackUpload: (formData) =>
+    requestJSON("/api/v95/lucky/stack", { method: "POST", body: formData }),
+
+  luckyStackDemo: (keepFraction = 0.30, apSize = 40) =>
+    requestJSON(`/api/v95/lucky/demo?keep_fraction=${keepFraction}&ap_size=${apSize}`, { method: "POST" }),
+
+  starscapeStackUpload: (formData) =>
+    requestJSON("/api/v95/starscape/dual-stack", { method: "POST", body: formData }),
+
+  starscapeStackDocs: (payload) =>
+    requestJSON("/api/v95/starscape/from-docs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  starscapeStackDemo: () =>
+    requestJSON("/api/v95/starscape/demo", { method: "POST" }),
+
+  listGaiaPacks: () => requestJSON("/api/v95/gaia-packs"),
+
+  installGaiaPack: (packId, starCount = 1200) =>
+    requestJSON("/api/v95/gaia-packs/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pack_id: packId, star_count: starCount }),
+    }),
+
+  getGpuV10Info: () => requestJSON("/api/v10/gpu/info"),
 
   runStackingForm: (formData) =>
     requestJSON("/api/stacking/run", { method: "POST", body: formData }),

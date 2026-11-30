@@ -635,6 +635,7 @@ html, body {
   background: var(--bg-surface);
   color: var(--accent-amber);
   border-color: transparent;
+  font-weight: 500;
 }
 
 .preset-trigger:hover {
@@ -644,15 +645,15 @@ html, body {
 
 .preset-popover {
   position: absolute;
-  top: 26px;
-  right: 0;
+  top: 34px;
+  left: 0;
   width: 284px;
   background: var(--bg-well);
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   padding: 6px;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
-  z-index: 45;
+  z-index: 60;
 }
 
 .preset-pop-label {

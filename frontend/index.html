@@ -32,6 +32,13 @@
         </select>
         <button id="btn-load-demo" class="quiet-btn" title="生成含光害梯度与星云的 32-bit 线性测试帧">示例</button>
         <button id="btn-open-stacking" class="quiet-btn" title="打开 WBPP 3.0 校准、配准与叠加工作台">叠加</button>
+        <div class="preset-menu-wrap">
+          <button id="btn-preset-popover" type="button" class="quiet-btn preset-trigger" aria-haspopup="true" aria-expanded="false" title="一键运行整套智能后期管线">⚡ 一键处理 ▾</button>
+          <div id="preset-popover" class="preset-popover hidden">
+            <div class="preset-pop-label">点击直接跑完对应管线（任意阶段可用）</div>
+            <div id="preset-grid" class="preset-grid"></div>
+          </div>
+        </div>
       </div>
 
       <nav class="stage-tabs" role="tablist" aria-label="暗房阶段">
@@ -169,17 +176,10 @@
           <div id="exif-card-body" class="exif-card-body"></div>
         </details>
 
-        <!-- Tab 1: Develop Stepper (冲洗 1→4) + Compact Preset Popover -->
+        <!-- Tab 1: Develop Stepper (冲洗 1→4) -->
         <div id="tab-develop-panel" class="tab-zone">
           <div class="stepper-head">
             <span class="stepper-title">线性冲洗动线</span>
-            <div class="preset-menu-wrap">
-              <button id="btn-preset-popover" type="button" class="mini-btn preset-trigger" aria-expanded="false">⚡ 一键预设 ▾</button>
-              <div id="preset-popover" class="preset-popover hidden">
-                <div class="preset-pop-label">点击直接跑完对应管线</div>
-                <div id="preset-grid" class="preset-grid"></div>
-              </div>
-            </div>
           </div>
           <div id="develop-stepper" class="stepper-row"></div>
           <div id="develop-subtools" class="subtool-row hidden"></div>

@@ -123,14 +123,127 @@ def _estimate_psf_minor_sigma(psf: np.ndarray) -> float:
     return float(np.clip(math.sqrt(lam_min), 0.75, 2.5))
 
 
+def _rotate_psf(psf: np.ndarray, angle_deg: float) -> np.ndarray:
+    """Rotate a normalized 2D PSF patch around its center for radial optical symmetry."""
+    ph, pw = psf.shape[:2]
+    mat = cv2.getRotationMatrix2D(((pw - 1) * 0.5, (ph - 1) * 0.5), float(angle_deg), 1.0)
+    rot = cv2.warpAffine(
+        psf.astype(np.float32),
+        mat,
+        (pw, ph),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+    rot = np.maximum(rot, 0.0)
+    s = float(np.sum(rot))
+    return (rot / max(s, 1e-8)).astype(np.float32)
+
+
+def _interpolate_radial_psf_grid(
+    lum: np.ndarray,
+    stars: list[dict[str, float]],
+    global_psf: np.ndarray,
+    g: int,
+    psf_radius: int,
+) -> list[list[np.ndarray]]:
+    """Build spatially continuous PSF field using local stars + radial optical symmetry fallback."""
+    h, w = lum.shape[:2]
+    tile_h = max(32, math.ceil(h / g))
+    tile_w = max(32, math.ceil(w / g))
+    cx_img, cy_img = w * 0.5, h * 0.5
+
+    raw_grid: list[list[np.ndarray | None]] = [[None for _ in range(g)] for _ in range(g)]
+    sampled_cells: list[tuple[float, float, float, np.ndarray]] = []  # (r_norm, theta_deg, gy/gx, psf)
+
+    for gy in range(g):
+        y0, y1 = gy * tile_h, min(h, (gy + 1) * tile_h)
+        cy = 0.5 * (y0 + y1)
+        for gx in range(g):
+            x0, x1 = gx * tile_w, min(w, (gx + 1) * tile_w)
+            cx = 0.5 * (x0 + x1)
+            local_stars = [
+                s for s in stars if x0 - 14 <= s["x"] <= x1 + 14 and y0 - 14 <= s["y"] <= y1 + 14
+            ]
+            min_per_cell = 1 if len(stars) < 18 else 2
+            local_psf = (
+                _extract_empirical_psf_patch(lum, local_stars, radius=psf_radius)
+                if len(local_stars) >= min_per_cell
+                else None
+            )
+            raw_grid[gy][gx] = local_psf
+            if local_psf is not None:
+                dx = cx - cx_img
+                dy = cy - cy_img
+                r_norm = math.hypot(dx / max(cx_img, 1.0), dy / max(cy_img, 1.0))
+                theta_deg = math.degrees(math.atan2(dy, dx))
+                sampled_cells.append((r_norm, theta_deg, 1.0, local_psf))
+
+    # Fill sparse cells via radial-symmetry rotation from nearest radial-distance sampled cell,
+    # then apply gentle 3x3 neighbor smoothing for continuous transition across the sensor.
+    filled: list[list[np.ndarray]] = []
+    for gy in range(g):
+        y0, y1 = gy * tile_h, min(h, (gy + 1) * tile_h)
+        cy = 0.5 * (y0 + y1)
+        row: list[np.ndarray] = []
+        for gx in range(g):
+            p = raw_grid[gy][gx]
+            if p is not None:
+                row.append(p)
+                continue
+            if not sampled_cells:
+                row.append(global_psf)
+                continue
+            x0, x1 = gx * tile_w, min(w, (gx + 1) * tile_w)
+            cx = 0.5 * (x0 + x1)
+            dx, dy = cx - cx_img, cy - cy_img
+            r_tgt = math.hypot(dx / max(cx_img, 1.0), dy / max(cy_img, 1.0))
+            th_tgt = math.degrees(math.atan2(dy, dx))
+
+            # Radial inverse-distance weighted blend of rotated PSFs
+            acc = np.zeros_like(global_psf, dtype=np.float64)
+            w_tot = 0.0
+            for r_src, th_src, _, psf_src in sampled_cells:
+                dr = abs(r_tgt - r_src)
+                wt = 1.0 / (0.05 + dr * dr)
+                d_ang = th_tgt - th_src if (r_tgt > 0.15 and r_src > 0.15) else 0.0
+                rot_p = _rotate_psf(psf_src, -d_ang) if abs(d_ang) > 2.0 else psf_src
+                acc += rot_p.astype(np.float64) * wt
+                w_tot += wt
+            p_interp = (acc / max(w_tot, 1e-8)).astype(np.float32)
+            p_interp /= max(float(np.sum(p_interp)), 1e-8)
+            row.append(p_interp)
+        filled.append(row)
+
+    if g >= 3:
+        # Light spatial continuity blend across adjacent grid cells (prevents abrupt corner jumps)
+        smooth_grid: list[list[np.ndarray]] = []
+        for gy in range(g):
+            srow: list[np.ndarray] = []
+            for gx in range(g):
+                acc = filled[gy][gx].astype(np.float64) * 0.72
+                wt = 0.72
+                for ny, nx in ((gy - 1, gx), (gy + 1, gx), (gy, gx - 1), (gy, gx + 1)):
+                    if 0 <= ny < g and 0 <= nx < g:
+                        acc += filled[ny][nx].astype(np.float64) * 0.07
+                        wt += 0.07
+                p_sm = (acc / wt).astype(np.float32)
+                p_sm /= max(float(np.sum(p_sm)), 1e-8)
+                srow.append(p_sm)
+            smooth_grid.append(srow)
+        return smooth_grid
+    return filled
+
+
 def _regularized_rl_2d(
     plane: np.ndarray,
     psf: np.ndarray,
     iterations: int = 12,
     reg_weight: float = 0.0012,
     deringing: float = 0.012,
+    sparsity_weight: float = 0.025,
 ) -> np.ndarray:
-    """Wiener optical-aberration inverse toward round diffraction target + noise-gated RL polish."""
+    """Wiener optical-aberration inverse toward round diffraction target + sparse Huber/RL polish."""
     img = plane.astype(np.float32, copy=False)
     h, w = img.shape[:2]
 
@@ -174,19 +287,25 @@ def _regularized_rl_2d(
         ).astype(np.float32)
     est = np.clip(est, 0.0, 1.0).astype(np.float32)
 
-    # 2. Gentle symmetric RL polish to tighten peaks cleanly
+    # 2. Gentle symmetric RL polish with L0/Huber star-wing sparsity prior to suppress dark ringing
     polish_iters = max(1, min(6, int(iterations) // 3))
     psf_sym = target_round
     psf_sym_flip = psf_sym[::-1, ::-1]
     local_min = cv2.erode(img, np.ones((3, 3), dtype=np.uint8))
     eps = 1e-6
     cur = np.maximum(est, eps)
+    sp_w = float(np.clip(sparsity_weight, 0.0, 0.15))
     for _ in range(polish_iters):
         conv = cv2.filter2D(cur, -1, psf_sym, borderType=cv2.BORDER_REFLECT)
         corr = cv2.filter2D(np.maximum(est, eps) / np.maximum(conv, eps), -1, psf_sym_flip, borderType=cv2.BORDER_REFLECT)
         upd = cur * corr
+        if sp_w > 0.0:
+            # Huber-like soft shrinkage on faint residual halo above background, preserving bright cores
+            above_bg = np.maximum(upd - med_bg, 0.0)
+            shrink = np.where(above_bg < 4.0 * mad_bg, above_bg * (1.0 - sp_w), above_bg)
+            upd = med_bg + shrink
         cur = cur * (1.0 - sig_gate) + upd * sig_gate
-        cur = np.maximum(cur, np.maximum(0.0, local_min - deringing))
+        cur = np.maximum(cur, np.maximum(0.0, local_min - deringing * 0.75))
         cur = np.clip(cur, 0.0, 1.0)
     return cur.astype(np.float32)
 
@@ -294,25 +413,7 @@ def bxt_lite_deconvolution(
         global_psf = _pad_or_crop_psf(_gaussian_psf(1.5), psf_size)
 
     g = max(1, min(4, int(grid_n)))
-    tile_h = max(32, math.ceil(h / g))
-    tile_w = max(32, math.ceil(w / g))
-
-    psf_grid: list[list[np.ndarray]] = []
-    for gy in range(g):
-        row_psfs: list[np.ndarray] = []
-        y0, y1 = gy * tile_h, min(h, (gy + 1) * tile_h)
-        for gx in range(g):
-            x0, x1 = gx * tile_w, min(w, (gx + 1) * tile_w)
-            local_stars = [
-                s for s in stars if x0 - 12 <= s["x"] <= x1 + 12 and y0 - 12 <= s["y"] <= y1 + 12
-            ]
-            local_psf = (
-                _extract_empirical_psf_patch(lum, local_stars, radius=psf_radius)
-                if len(local_stars) >= 2
-                else None
-            )
-            row_psfs.append(local_psf if local_psf is not None else global_psf)
-        psf_grid.append(row_psfs)
+    psf_grid = _interpolate_radial_psf_grid(lum, stars, global_psf, g=g, psf_radius=psf_radius)
 
     iters = max(4, min(28, int(iterations)))
     # Step B: Spatial empirical 2D PSF aberration restoration

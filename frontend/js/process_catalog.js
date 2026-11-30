@@ -154,6 +154,7 @@ export const PROCESS_CATEGORIES = [
       { id: "geometry", name: "几何裁剪与旋转", tag: "裁剪", tier: "basic", stage: "utility", wfGroup: "gc", keywords: "rotate flip bin crop" },
       { id: "debayer", name: "Bayer 拜耳解马赛克", tag: "CFA", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "rggb bayer osc raw" },
       { id: "debanding", name: "CMOS 条纹去噪", tag: "条纹", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "canon banding horizontal vertical" },
+      { id: "fft_notch", name: "FFT 频域周期条纹消除", tag: "频域", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "fft notch periodic pattern interference banding" },
       { id: "linear_defect", name: "LinearDefect 坏列修复", tag: "坏列", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "defect column row hot" },
       { id: "cosmetic_correction", name: "坏点与热噪修复", tag: "热噪", tier: "pro", stage: "linear", wfGroup: "gc", keywords: "cosmetic hot cold pixel" },
     ],

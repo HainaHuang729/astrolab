@@ -16,6 +16,7 @@ from backend.engine.advanced import apply_defect_map, debanding_reduction, detec
 from backend.engine.background import abe, auto_background_samples, dbe, gradient_correction
 from backend.engine.bxt_lite import bxt_lite_deconvolution
 from backend.engine.dehaze import linear_physical_dehaze
+from backend.engine.fft_filter import fft_notch_filter
 from backend.engine.gpu_metal import gpu_bxt_lite_deconv, gpu_linear_dehaze
 from backend.engine.lucky_imaging import registax_wavelet_sharpen
 from backend.engine.palette_live import mix_dynamic_narrowband_doc
@@ -156,6 +157,10 @@ def _run_bxt_lite(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict
 
 def _run_linear_dehaze(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
     return linear_physical_dehaze(data, **p)
+
+
+def _run_fft_notch(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
+    return fft_notch_filter(data, **p)
 
 
 def _run_auto_crop(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
@@ -1011,6 +1016,24 @@ PROCESS_SPECS: list[ProcessSpec] = [
         tip="32-bit 浮点反相 (1 - x)，常用于负片检视暗弱 IFN 分子云或星系外流。",
         params=[],
         fn=lambda d, p: (invert_image(d), {}),
+    ),
+    ProcessSpec(
+        id="fft_notch",
+        name="FFT 频域周期条纹消除",
+        category="预处理与坏点",
+        stage="linear",
+        tier="pro",
+        tag="频域滤波",
+        tip="基于 2D rfft2 对数功率谱自动检测周期性异常频峰（交流电水波纹/CMOS 规则干扰/条纹），执行共轭对称高斯陷波消除。",
+        aliases=["fft", "notch", "periodic_noise"],
+        params=[
+            ParamSpec("auto_detect", "自动检测周期频峰", "bool", True),
+            ParamSpec("threshold_sigma", "频峰检出阈值 (σ)", "float", 5.5, 2.5, 12.0, 0.5),
+            ParamSpec("notch_radius", "陷波高斯半径 (px)", "float", 4.0, 1.5, 16.0, 0.5),
+            ParamSpec("dc_protect_radius", "低频直流保护半径", "int", 12, 4, 48, 2),
+            ParamSpec("strength", "抑制强度", "float", 1.0, 0.1, 1.0, 0.05),
+        ],
+        fn=_run_fft_notch,
     ),
     ProcessSpec(
         id="bxt_lite",

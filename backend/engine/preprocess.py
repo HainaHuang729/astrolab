@@ -857,6 +857,7 @@ def run_wbpp_pipeline(
     sigma_low: float = 2.8,
     sigma_high: float = 2.8,
     weight_formula: str | None = None,
+    drop_size: float = 1.0,
 ) -> tuple[np.ndarray, list[dict[str, Any]]]:
     """Execute full WBPP 3.0: Calibration -> Cosmetic -> Debayer / CFA Drizzle -> SubframeSelector -> Alignment -> LocalNorm -> Integration/Drizzle."""
     if not light_items:
@@ -871,6 +872,7 @@ def run_wbpp_pipeline(
 
     report_job_progress(0.15, "合成主校准场并校准单帧", f"共 {len(light_items)} 帧")
     use_cfa_drizzle = bool(cfa_drizzle and debayer_pattern and int(drizzle_scale) >= 2)
+    use_drop_shrink = int(drizzle_scale) >= 2 and drop_size < 0.99
     calibrated: list[tuple[str, np.ndarray]] = []
     raw_cfa_list: list[np.ndarray] = []
     for f_i, (fname, frame) in enumerate(light_items):
@@ -918,6 +920,7 @@ def run_wbpp_pipeline(
     ref_stars = frame_stars[ref_idx]
 
     aligned_frames: list[np.ndarray] = []
+    drop_frames: list[tuple[np.ndarray, tuple[float, float], float]] = []
     accepted_cfa: list[np.ndarray] = []
     accepted_mats: list[np.ndarray] = []
     accepted_weights: list[float] = []
@@ -991,7 +994,19 @@ def run_wbpp_pipeline(
             if use_cfa_drizzle and idx < len(raw_cfa_list):
                 accepted_cfa.append(raw_cfa_list[idx])
                 accepted_mats.append(mat)
-            accepted_weights.append(q_score if use_quality_weights else 1.0)
+            weight = q_score if use_quality_weights else 1.0
+            accepted_weights.append(weight)
+            if use_drop_shrink and not use_cfa_drizzle:
+                # Drizzle translated samples on the finer grid before resampling.
+                # Rotation, distortion and local normalization use the aligned data.
+                if not distortion_correction and not do_local_norm and img.shape == ref_img.shape and np.allclose(mat[:, :2], mat_id[:, :2]):
+                    entry = (img, (float(mat[0, 2]), float(mat[1, 2])), weight)
+                else:
+                    entry = (frame_out, (0.0, 0.0), weight)
+                if idx == ref_idx:
+                    drop_frames.insert(0, entry)
+                else:
+                    drop_frames.append(entry)
 
         diagnostics.append(
             {
@@ -1028,6 +1043,15 @@ def run_wbpp_pipeline(
             scale=int(drizzle_scale),
             weights=norm_weights if use_quality_weights else None,
         )
+    elif drop_frames:
+        frames, shifts, weights = zip(*drop_frames)
+        master, drizzle_info = drizzle_integrate_drop_shrink(
+            list(frames), shifts=list(shifts), scale=int(drizzle_scale), drop_size=drop_size,
+            weights=list(weights),
+        )
+        for diagnostic in diagnostics:
+            if diagnostic["status"] == "OK":
+                diagnostic.update(drizzle_info)
     elif int(drizzle_scale) > 1:
         master = drizzle_integrate(
             aligned_frames,
@@ -1253,10 +1277,16 @@ def drizzle_integrate_drop_shrink(
     shifts: list[tuple[float, float]] | None = None,
     scale: int = 2,
     drop_size: float = 0.7,
+    weights: list[float] | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """True Fruchterman-Hook sub-pixel Drizzle integration with configurable drop shrink."""
-    if len(frames) < 2:
-        raise ValueError("Drop-Shrink Drizzle 至少需要 2 帧")
+    if not frames:
+        raise ValueError("Drop-Shrink Drizzle 至少需要 1 帧")
+    frame_weights = np.ones(len(frames)) if weights is None else np.asarray(weights, dtype=np.float64)
+    if len(frame_weights) != len(frames) or not np.isfinite(frame_weights).all() or np.any(frame_weights < 0):
+        raise ValueError("Drop-Shrink Drizzle 需要每帧一个有限、非负的权重")
+    max_weight = float(frame_weights.max())
+    frame_weights = frame_weights / max_weight if max_weight > 0 else np.ones(len(frames))
 
     sc = max(2, min(3, int(scale)))
     drop = float(np.clip(drop_size, 0.35, 1.0))
@@ -1284,7 +1314,7 @@ def drizzle_integrate_drop_shrink(
     drop_w = drop * sc
     half_d = 0.5 * drop_w
 
-    for arr, (dx, dy) in zip(frames, shifts_list):
+    for arr, (dx, dy), weight in zip(frames, shifts_list, frame_weights):
         f_arr = np.clip(arr.astype(np.float64, copy=False), 0.0, 1.0)
         # Drop interval center for input pixel idx=0 is (0.5 + dx)*sc; shift relative to grid scale*x
         cx0 = (0.5 + dx) * sc
@@ -1308,7 +1338,7 @@ def drizzle_integrate_drop_shrink(
                 ov_x = min(float(k_x + 1), cx0 + half_d) - max(float(k_x), cx0 - half_d)
                 if ov_x <= 1e-6:
                     continue
-                area_w = ov_x * ov_y
+                area_w = ov_x * ov_y * weight
                 ix_s = max(0, int(math.ceil(-k_x / sc)))
                 ix_e = min(w, int(math.floor((out_w - 1 - k_x) / sc)) + 1)
                 if ix_s >= ix_e:

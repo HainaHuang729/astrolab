@@ -177,7 +177,7 @@ def linear_physical_dehaze(
         k_air = cv2.getStructuringElement(cv2.MORPH_RECT, (p_air, p_air))
         dark_air = cv2.erode(dark_small_px, k_air)
 
-        n_top = max(32, int(dark_air.size * 0.0015))
+        n_top = min(dark_air.size, max(32, int(dark_air.size * 0.0015)))
         flat_idx = np.argpartition(dark_air.ravel(), -n_top)[-n_top:]
         air_est = np.median(small.reshape(-1, 3)[flat_idx], axis=0).astype(np.float32)
         if preserve_sky_tone:

@@ -7,7 +7,7 @@ on:
 
 jobs:
   release-check:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout AstroLab
         uses: actions/checkout@v4

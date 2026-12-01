@@ -14,7 +14,6 @@ from backend.engine.io_handler import (
     load_image_bytes,
 )
 from backend.engine.preprocess import (
-    drizzle_integrate_drop_shrink,
     run_wbpp_grouped_pipeline,
     run_wbpp_pipeline,
 )
@@ -219,37 +218,24 @@ def run_wbpp_local(req: LocalWBPPRequest) -> dict[str, Any]:
     flat_entries = _load_dir_entries(req.flats_dir, raw_cfa=use_cfa)
     bias_entries = _load_dir_entries(req.biases_dir, raw_cfa=use_cfa)
 
-    if req.drizzle_scale >= 2 and req.drop_size < 0.99 and not dark_entries and not flat_entries:
-        master, d_info = drizzle_integrate_drop_shrink(
-            [arr for _, arr, _ in light_entries],
-            scale=req.drizzle_scale,
-            drop_size=req.drop_size,
-        )
-        diag = [{"filename": fn, "status": "OK", **d_info} for fn, _, _ in light_entries]
-    else:
-        master, diag = run_wbpp_pipeline(
-            light_items=[(fn, arr) for fn, arr, _ in light_entries],
-            darks=[arr for _, arr, _ in dark_entries] or None,
-            flats=[arr for _, arr, _ in flat_entries] or None,
-            biases=[arr for _, arr, _ in bias_entries] or None,
-            debayer_pattern=pattern,
-            cfa_drizzle=req.cfa_drizzle,
-            distortion_correction=req.distortion_correction,
-            dark_optimization=req.dark_optimization,
-            do_local_norm=req.do_local_norm,
-            drizzle_scale=req.drizzle_scale,
-            use_quality_weights=req.use_quality_weights,
-            integration_method=req.integration_method,
-            sigma_low=req.sigma_low,
-            sigma_high=req.sigma_high,
-            weight_formula=req.weight_formula,
-        )
-        if req.drizzle_scale >= 2 and req.drop_size < 0.99:
-            master, _ = drizzle_integrate_drop_shrink(
-                [arr for _, arr, _ in light_entries],
-                scale=req.drizzle_scale,
-                drop_size=req.drop_size,
-            )
+    master, diag = run_wbpp_pipeline(
+        light_items=[(fn, arr) for fn, arr, _ in light_entries],
+        darks=[arr for _, arr, _ in dark_entries] or None,
+        flats=[arr for _, arr, _ in flat_entries] or None,
+        biases=[arr for _, arr, _ in bias_entries] or None,
+        debayer_pattern=pattern,
+        cfa_drizzle=req.cfa_drizzle,
+        distortion_correction=req.distortion_correction,
+        dark_optimization=req.dark_optimization,
+        do_local_norm=req.do_local_norm,
+        drizzle_scale=req.drizzle_scale,
+        use_quality_weights=req.use_quality_weights,
+        integration_method=req.integration_method,
+        sigma_low=req.sigma_low,
+        sigma_high=req.sigma_high,
+        weight_formula=req.weight_formula,
+        drop_size=req.drop_size,
+    )
 
     doc = workspace.create_document(
         name=req.output_name or "Local_Master_Light.fits",

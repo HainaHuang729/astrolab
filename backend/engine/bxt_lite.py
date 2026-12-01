@@ -140,27 +140,29 @@ def _rotate_psf(psf: np.ndarray, angle_deg: float) -> np.ndarray:
     return (rot / max(s, 1e-8)).astype(np.float32)
 
 
+def _tile_bounds(length: int, grid_n: int) -> list[tuple[int, int]]:
+    step = max(32, math.ceil(length / grid_n))
+    return [(start, min(start + step, length)) for start in range(0, length, step)]
+
+
 def _interpolate_radial_psf_grid(
     lum: np.ndarray,
     stars: list[dict[str, float]],
     global_psf: np.ndarray,
-    g: int,
+    rows: list[tuple[int, int]],
+    cols: list[tuple[int, int]],
     psf_radius: int,
 ) -> list[list[np.ndarray]]:
     """Build spatially continuous PSF field using local stars + radial optical symmetry fallback."""
     h, w = lum.shape[:2]
-    tile_h = max(32, math.ceil(h / g))
-    tile_w = max(32, math.ceil(w / g))
     cx_img, cy_img = w * 0.5, h * 0.5
 
-    raw_grid: list[list[np.ndarray | None]] = [[None for _ in range(g)] for _ in range(g)]
+    raw_grid: list[list[np.ndarray | None]] = [[None for _ in cols] for _ in rows]
     sampled_cells: list[tuple[float, float, float, np.ndarray]] = []  # (r_norm, theta_deg, gy/gx, psf)
 
-    for gy in range(g):
-        y0, y1 = gy * tile_h, min(h, (gy + 1) * tile_h)
+    for gy, (y0, y1) in enumerate(rows):
         cy = 0.5 * (y0 + y1)
-        for gx in range(g):
-            x0, x1 = gx * tile_w, min(w, (gx + 1) * tile_w)
+        for gx, (x0, x1) in enumerate(cols):
             cx = 0.5 * (x0 + x1)
             local_stars = [
                 s for s in stars if x0 - 14 <= s["x"] <= x1 + 14 and y0 - 14 <= s["y"] <= y1 + 14
@@ -182,11 +184,10 @@ def _interpolate_radial_psf_grid(
     # Fill sparse cells via radial-symmetry rotation from nearest radial-distance sampled cell,
     # then apply gentle 3x3 neighbor smoothing for continuous transition across the sensor.
     filled: list[list[np.ndarray]] = []
-    for gy in range(g):
-        y0, y1 = gy * tile_h, min(h, (gy + 1) * tile_h)
+    for gy, (y0, y1) in enumerate(rows):
         cy = 0.5 * (y0 + y1)
         row: list[np.ndarray] = []
-        for gx in range(g):
+        for gx, (x0, x1) in enumerate(cols):
             p = raw_grid[gy][gx]
             if p is not None:
                 row.append(p)
@@ -194,7 +195,6 @@ def _interpolate_radial_psf_grid(
             if not sampled_cells:
                 row.append(global_psf)
                 continue
-            x0, x1 = gx * tile_w, min(w, (gx + 1) * tile_w)
             cx = 0.5 * (x0 + x1)
             dx, dy = cx - cx_img, cy - cy_img
             r_tgt = math.hypot(dx / max(cx_img, 1.0), dy / max(cy_img, 1.0))
@@ -215,16 +215,16 @@ def _interpolate_radial_psf_grid(
             row.append(p_interp)
         filled.append(row)
 
-    if g >= 3:
+    if max(len(rows), len(cols)) >= 3:
         # Light spatial continuity blend across adjacent grid cells (prevents abrupt corner jumps)
         smooth_grid: list[list[np.ndarray]] = []
-        for gy in range(g):
+        for gy in range(len(rows)):
             srow: list[np.ndarray] = []
-            for gx in range(g):
+            for gx in range(len(cols)):
                 acc = filled[gy][gx].astype(np.float64) * 0.72
                 wt = 0.72
                 for ny, nx in ((gy - 1, gx), (gy + 1, gx), (gy, gx - 1), (gy, gx + 1)):
-                    if 0 <= ny < g and 0 <= nx < g:
+                    if 0 <= ny < len(rows) and 0 <= nx < len(cols):
                         acc += filled[ny][nx].astype(np.float64) * 0.07
                         wt += 0.07
                 p_sm = (acc / wt).astype(np.float32)
@@ -313,30 +313,27 @@ def _regularized_rl_2d(
 def _tiled_spatial_psf_deconv_plane(
     plane: np.ndarray,
     psf_grid: list[list[np.ndarray]],
-    grid_n: int,
+    rows: list[tuple[int, int]],
+    cols: list[tuple[int, int]],
     iterations: int,
     reg_weight: float = 0.0012,
 ) -> np.ndarray:
     h, w = plane.shape[:2]
-    if grid_n <= 1:
+    if len(rows) == len(cols) == 1:
         return _regularized_rl_2d(plane, psf_grid[0][0], iterations=iterations, reg_weight=reg_weight)
 
     pad = 16
-    tile_h = max(32, math.ceil(h / grid_n))
-    tile_w = max(32, math.ceil(w / grid_n))
     acc = np.zeros((h, w), dtype=np.float64)
     w_sum = np.zeros((h, w), dtype=np.float64)
 
     from backend.engine.jobs import check_cancel, report_job_progress
 
-    tot_tiles = max(1, grid_n * grid_n)
+    tot_tiles = len(rows) * len(cols)
     done_tiles = 0
-    for gy in range(grid_n):
-        y0 = gy * tile_h
-        y1 = min(h, (gy + 1) * tile_h) if gy < grid_n - 1 else h
+    for gy, (y0, y1) in enumerate(rows):
         py0 = max(0, y0 - pad)
         py1 = min(h, y1 + pad)
-        for gx in range(grid_n):
+        for gx, (x0, x1) in enumerate(cols):
             check_cancel()
             done_tiles += 1
             report_job_progress(
@@ -344,8 +341,6 @@ def _tiled_spatial_psf_deconv_plane(
                 "分块物理 PSF 反卷积复原",
                 f"区块 {done_tiles}/{tot_tiles}",
             )
-            x0 = gx * tile_w
-            x1 = min(w, (gx + 1) * tile_w) if gx < grid_n - 1 else w
             px0 = max(0, x0 - pad)
             px1 = min(w, x1 + pad)
 
@@ -413,14 +408,15 @@ def bxt_lite_deconvolution(
         global_psf = _pad_or_crop_psf(_gaussian_psf(1.5), psf_size)
 
     g = max(1, min(4, int(grid_n)))
-    psf_grid = _interpolate_radial_psf_grid(lum, stars, global_psf, g=g, psf_radius=psf_radius)
+    rows, cols = _tile_bounds(h, g), _tile_bounds(w, g)
+    psf_grid = _interpolate_radial_psf_grid(lum, stars, global_psf, rows, cols, psf_radius)
 
     iters = max(4, min(28, int(iterations)))
     # Step B: Spatial empirical 2D PSF aberration restoration
     if work.ndim == 2:
-        repaired = _tiled_spatial_psf_deconv_plane(work, psf_grid, g, iterations=iters)
+        repaired = _tiled_spatial_psf_deconv_plane(work, psf_grid, rows, cols, iterations=iters)
     else:
-        repaired_lum = _tiled_spatial_psf_deconv_plane(lum, psf_grid, g, iterations=iters)
+        repaired_lum = _tiled_spatial_psf_deconv_plane(lum, psf_grid, rows, cols, iterations=iters)
         ratio = np.clip(repaired_lum / np.maximum(lum, 1e-5), 0.20, 4.5).astype(np.float32)
         repaired = np.clip(work * ratio[..., np.newaxis], 0.0, 1.0).astype(np.float32)
 

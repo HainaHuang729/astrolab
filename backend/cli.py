@@ -37,6 +37,8 @@ from backend.engine.preprocess import (
     run_wbpp_pipeline,
     star_align_standalone,
 )
+from backend.engine.photometry import render_light_curve_png, run_differential_photometry_sequence
+from backend.engine.plugin_sandbox import discover_and_register_plugins
 from backend.engine.stf import compute_auto_stf
 from backend.registry import PROCESS_SPECS, get_process
 
@@ -721,7 +723,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_run.set_defaults(func=cmd_run_op)
 
-    p_bm = sub.add_parser("benchmark", help="运行 38 项科学真值验证基准")
+    p_bm = sub.add_parser("benchmark", help="运行 52 项科学真值验证基准")
     p_bm.add_argument("-o", "--out", help="输出 JSON 报告路径")
     p_bm.set_defaults(func=cmd_benchmark)
 
@@ -894,10 +896,62 @@ def build_parser() -> argparse.ArgumentParser:
     p_bl.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_bl.set_defaults(func=cmd_blend)
 
+    p_plg = sub.add_parser("plugins", help="扫描并管理 ~/.astrolab/plugins 安全沙盒插件")
+    p_plg.add_argument("--dir", default=None, help="自定义插件目录路径")
+    p_plg.add_argument("--reload", action="store_true", help="强制重新校验并加载全部插件")
+    p_plg.set_defaults(
+        func=lambda a: (
+            print(json.dumps(discover_and_register_plugins(a.dir, force_reload=bool(a.reload)), ensure_ascii=False, indent=2))
+            or 0
+        )
+    )
+
+    p_phot = sub.add_parser("photometry", help="跨帧差分孔径时间序列测光与 AAVSO/CSV 光变曲线导出")
+    p_phot.add_argument("files", nargs="*", help="时间序列图像文件列表（留空并加 --demo 运行 40 帧合成凌星基准）")
+    p_phot.add_argument("--demo", action="store_true", help="运行内置 40 帧视宁度/薄云凌星测光演示")
+    p_phot.add_argument("--target", default="48,48", help="目标变星坐标 x,y")
+    p_phot.add_argument("--comps", nargs="+", default=["20,22", "76,24", "24,74"], help="参考星坐标列表 x,y")
+    p_phot.add_argument("--name", default="TARGET-VAR", help="AAVSO 目标星名称")
+    p_phot.add_argument("--csv", default=None, help="导出 CSV 路径")
+    p_phot.add_argument("--aavso", default=None, help="导出 AAVSO Extended 路径")
+    p_phot.add_argument("--plot", default=None, help="导出 PNG 光变曲线图路径")
+    p_phot.set_defaults(func=_cmd_photometry)
+
     return parser
 
 
+def _cmd_photometry(args: argparse.Namespace) -> int:
+    if args.demo:
+        from backend.api.v115_routes import run_demo_exoplanet_transit_endpoint
+        res = run_demo_exoplanet_transit_endpoint(40)
+    else:
+        paths = _expand_inputs(args.files)
+        if len(paths) < 2:
+            print("错误: 差分测光至少需要 2 帧图像（或使用 --demo）", file=sys.stderr)
+            return 1
+        frames = [_load_file(p)[0] for p in paths]
+        txy = _parse_xy(args.target) or (48.0, 48.0)
+        cxys = [_parse_xy(c) or (20.0, 20.0) for c in args.comps]
+        res = run_differential_photometry_sequence(frames, target_xy=txy, comp_xys=cxys, target_name=args.name)
+    if args.csv:
+        Path(args.csv).write_text(res["csv"], encoding="utf-8")
+    if args.aavso:
+        Path(args.aavso).write_text(res["aavso"], encoding="utf-8")
+    if args.plot:
+        Path(args.plot).write_bytes(render_light_curve_png(res))
+    print(
+        f"差分测光完成 ({res['n_frames']} 帧, 参考星={res['n_comp_stars']}, "
+        f"中位星等={res['mag_median']}, 变幅={res['mag_ptp']} mag"
+        + (f", 真值RMS={res['rms_error_mag']} mag)" if 'rms_error_mag' in res else ")")
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    try:
+        discover_and_register_plugins(force_reload=False)
+    except Exception:
+        pass
     parser = build_parser()
     args = parser.parse_args(argv)
     return int(args.func(args))

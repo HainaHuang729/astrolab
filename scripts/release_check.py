@@ -102,6 +102,9 @@ def _run_playwright_or_dom_gate() -> dict[str, Any]:
         "/js/viewport.js",
         "/api/v95/gaia-packs",
         "/api/v10/gpu/info",
+        "/api/v105/ai/manifests",
+        "/api/v110/xpsd/profiles",
+        "/api/v115/plugins",
     ):
         resp = client.get(route)
         if resp.status_code != 200:
@@ -137,14 +140,14 @@ def main() -> int:
             print(p_res.stdout, flush=True)
             print(p_res.stderr, flush=True)
 
-    print("▶ [Gate 2/6] Running 44 scientific ground-truth calibration benchmarks...", flush=True)
+    print("▶ [Gate 2/6] Running 52 scientific ground-truth calibration benchmarks...", flush=True)
     from backend.engine.benchmark import run_calibration_benchmark
 
     b_res = run_calibration_benchmark()
     gates.append(
         {
-            "gate": "2. 44 项科学真值基准",
-            "passed": bool(b_res["overall_pass"] and b_res["total"] == 44),
+            "gate": "2. 52 项科学真值基准",
+            "passed": bool(b_res["overall_pass"] and b_res["total"] == 52),
             "summary": f"{b_res['passed']} / {b_res['total']} PASS ({b_res['total_ms']} ms)",
         }
     )
@@ -208,7 +211,7 @@ def main() -> int:
         mark = "PASS" if g["passed"] else "FAIL"
         print(f"[{mark}] {g['gate']}: {g['summary']}", flush=True)
     print("=" * 72, flush=True)
-    print(f"AstroLab v10.0 Release Gate: {'ALL GREEN' if all_green else 'FAILED'} in {elapsed_total}s", flush=True)
+    print(f"AstroLab v11.5 Release Gate: {'ALL GREEN' if all_green else 'FAILED'} in {elapsed_total}s", flush=True)
     return 0 if all_green else 1
 
 

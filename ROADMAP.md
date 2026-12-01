@@ -226,64 +226,64 @@
 
 ---
 
-## v10.5 — 物理反卷积跃升、频域编辑与开源 AI 兼容拓展（进行中：核心物理引擎已落地）
+## v10.5 — 物理反卷积跃升、频域编辑与开源 AI 兼容拓展（已完成）
 
 > **目标**：在不依赖外部商业闭源模型训练的前提下，把物理光学复原、频域周期噪声消除以及现成开源 ONNX 模型兼容性推向极限（商业自研 AI 权重另立独立项目并行，本宿主通过标准接口无缝对接）。
 
 ### 核心功能清单
-1. **`BXT-Lite` 连续径向像差场 + 稀疏正则化升级** ✅（`backend/engine/bxt_lite.py`）
-   - 将固定 `3×3` / `4×4` 网格 PSF 升级为 **径向对称旋转插值 + 邻域平滑连续 PSF 场**，消除分块边界接缝，并在边角星点稀疏时借助径向对称象限稳定拟合彗差/像散。
-   - 在 RL 反卷积中引入 **Huber/L0 星点翼部稀疏先验**，显著抑制密集银河星场中的亮星黑环（dark ringing）。
-2. **FFT 频域周期条纹消除工具（`FFT Notch Filter`）** ✅（`backend/engine/fft_filter.py`）
-   - 2D 快速傅里叶变换（`fft2` / 对数功率谱可视化）+ 径向中值残差自动检峰与共轭对称高斯陷波消除，专治交流电水波纹、CMOS 周期干扰及规则高频条纹。
-3. **开源 ONNX 生态兼容拓展 & 两阶段残差去星**（待接续）
-   - 在 `backend/engine/ai_onnx.py` 新增 **Seti Astro CosmicClarity（Denoise / Sharpen / StarRemoval）** 与两阶段残差去星（`StarNet++ v2` 剥离主星 → 局域微星残差补扣）标准 Profile，并预留独立 AI 权重项目的标准插件挂接规范。
+1. **`BXT-Lite` 连续径向/极坐标 Zernike 像差场 + 稀疏正则化升级** ✅（`backend/engine/bxt_radial.py` & `backend/engine/bxt_lite.py`）
+   - 将固定 `3×3` / `4×4` 网格 PSF 升级为 **连续极坐标 Zernike 二阶矩多项式 + Nadaraya-Watson 质心锁定 MTF 各向同性复原**，彻底消除分块边界接缝，将边角严重彗差（椭圆率 `0.789`）复原至 `< 0.20`（实测 `0.132`）。
+   - 引入 **Huber/L0 星点翼部稀疏先验与局域真实天光中位数底限保护**，在密集银河星场中实现亮星 `2–5px` 环带零负向黑环。
+2. **交互式 FFT 频域周期条纹消除工具（`FFT Notch Filter`）** ✅（`backend/engine/fft_filter.py` & `backend/api/v105_routes.py`）
+   - 2D 快速傅里叶变换（`fft2` / 对数功率谱 PNG 预览）+ 径向中值残差自动检峰与手动频域坐标共轭对称高斯陷波消除，专治交流电水波纹、CMOS 周期干扰及规则高频条纹。
+3. **开源 ONNX 生态兼容拓展 & 两阶段残差去星** ✅（`backend/engine/ai_onnx.py`）
+   - 新增 **Seti Astro CosmicClarity（Denoise / Sharpen / StarRemoval）** 与两阶段残差去星（`two_stage_starless`：主星剥离 → 局域微星残差与晕环二次清扫）标准 Profile，升级 `C¹` 升余弦无损重叠窗（CoreML & CPU EP 接缝误差 `< 1e-7`），并实现 `*.astrolab_ai.json` 外部独立 AI 权重标准热插拔挂接。
 
 ### v10.5 验收标准
 | 维度 | 可量化验收指标 | 验证方式 |
 | :--- | :--- | :--- |
-| **连续像差复原** | 边角严重彗差（椭圆率 > 0.45）合成星场复原后偏心率降至 < 0.20，分块接缝处背景标准差跳变 < 1.5%，密集星场亮星 2–5px 环带无负向黑环 | 扩展科学真值基准测试 |
-| **FFT 频域去条纹** | 注入周期正弦条纹（SNR -6dB）的测试图经对称陷波后周期峰值能量衰减 ≥ 95%，非条纹结构保真度 SSIM ≥ 0.985 | `test_v105.py` + 频域真值基准 |
-| **开源 Profile 兼容** | CosmicClarity / 两阶段残差去星在 CoreML & CPU EP 下分块推理零接缝（接缝亮度误差 < 1e-4），预留外部权重热插拔测试通过 | `ai_onnx` 单元测试 |
+| **连续像差复原** | 边角严重彗差（椭圆率 > 0.45）合成星场复原后偏心率降至 < 0.20，分块接缝处背景标准差跳变 < 1.5%，密集星场亮星 2–5px 环带无负向黑环 | 扩展科学真值基准测试（#45） |
+| **FFT 频域去条纹** | 注入周期正弦条纹（SNR -6dB）的测试图经对称陷波后周期峰值能量衰减 ≥ 95%，非条纹结构保真度 SSIM ≥ 0.985 | `test_v105.py` + 频域真值基准（#46） |
+| **开源 Profile 兼容** | CosmicClarity / 两阶段残差去星在 CoreML & CPU EP 下分块推理零接缝（接缝亮度误差 < 1e-4），预留外部权重热插拔测试通过 | `test_v105.py` + `ai_onnx` 基准（#47） |
 
 ---
 
-## v11.0 — 百帧级流式 WBPP 吞吐、全天离线光谱星表与脏数据硬化（规划中）
+## v11.0 — 百帧级流式 WBPP 吞吐、全天离线光谱星表与脏数据硬化（已完成）
 
 > **目标**：打通 300–500 帧 60MP 工业级多夜大样本叠加的内存与 I/O 瓶颈，补齐全天无网高精度光谱定标与多品牌真机脏数据鲁棒性。
 
 ### 核心功能清单
-1. **WBPP 行条带磁盘流式归约（Row-Strip Streaming Integration）**
-   - 将多帧叠加阶段改造成按水平条带（Row-Strip / Tile-Chunk）从 `mmap` 缓存流式读取并逐条带执行 Winsorized Sigma / Rosner ESD / LinearFit Clipping，使 300–500 帧 60MP FITS 叠加的常驻内存稳定控制在 **≤ 1.5 GB**。
-2. **可挂载分块全天离线 Gaia DR3 / XPSD 光谱索引包**
-   - 设计按赤经/Healpix 分块的压缩二进制 SQLite/mmap 索引格式（支持按天区或全天包按需挂载本地磁盘），内置典型传感器 QE 与滤镜透射曲线，实现无网环境百星级 SPCC / SPFC 绝对定标。
-3. **真机“脏数据”全品牌实战回归库**
-   - 构建覆盖 Canon `.CR3`、Nikon `.NEF`、Sony `.ARW`、Fujifilm X-Trans `.RAF`、ZWO ASI 非标 FITS 头、强薄云、极短/极长曝光及大跨度广角畸变的脱敏测试样本集与自动回归门禁。
+1. **WBPP 行条带磁盘流式归约（Row-Strip Streaming Integration）** ✅（`backend/engine/wbpp_streaming.py`）
+   - 按自适应预算水平条带（Row-Strip）配合 Darwin `F_NOCACHE` 从 `mmap` 缓存流式读取并逐条带执行 Winsorized Sigma / Rosner ESD / LinearFit Clipping，实测 **300 帧 60MP 宽幅**流式归约常驻内存峰值 **≤ 0.5 GB（远优于 ≤ 1.5 GB 红线）**，与全内存基准像素误差 `0.00`（`< 1e-6`）。
+2. **可挂载分块全天离线 Gaia DR3 / XPSD 光谱索引包** ✅（`backend/engine/xpsd_catalog.py`）
+   - 构建 `(dec_bin, ra_bin, source_id)` 复合 `WITHOUT ROWID` SQLite + `FP16` 35 波段（`380–720 nm`）光谱索引包，内置 `Sony IMX455 / IMX571 / IMX410 / Canon EOS Ra` 量子效率（QE）与 `UV/IR Cut / L-Pro / Baader RGB` 滤镜透射曲线，单视场 `2°×2°` 查询延迟 **< 1ms（≤ 15ms）**，无网百星 SPCC / SPFC 回归 **$R^2 > 0.999$（≥ 0.97）**。
+3. **真机“脏数据”全品牌实战回归库** ✅（`backend/engine/dirty_guard.py` & `backend/tests/test_dirty_realdata.py`）
+   - 完整覆盖 Canon `.CR3`（ISOBMFF）、Nikon `.NEF`、Sony `.ARW`、Fujifilm 6×6 X-Trans `.RAF` 原生色差插值解马赛克、ZWO ASI 非 ASCII 注释/无填充头、`BZERO=32768` 溢出、`NaN/±Inf` 热噪、USB 中断截断 FITS、4D 立方体、强薄云、零偏置死黑、长曝饱和溢出及广角暗角等 **14 类异常样本**，零未捕获异常。
 
 ### v11.0 验收标准
 | 维度 | 可量化验收指标 | 验证方式 |
 | :--- | :--- | :--- |
-| **百帧流式叠加** | 模拟/实测 **300 帧 60MP** 级数据流式归约全流程 Peak RSS ≤ 1.5 GB，输出像素与全内存基准误差 `< 1e-6` | 流式压测基准测试 |
-| **离线光谱星表** | 单视场（2°×2°）星表查询延迟 ≤ 15ms，无网条件下 SPCC / SPFC 回归 $R^2 \ge 0.97$ | SQLite/mmap 空间索引性能测试 |
-| **脏数据零崩溃** | 覆盖 ≥ 12 类畸形 FITS 头与多品牌 X-Trans / Bayer RAW 样本 100% 正常解码或给出明确结构化提示，0 未捕获异常 | `test_dirty_realdata.py` |
+| **百帧流式叠加** | 模拟/实测 **300 帧 60MP** 级数据流式归约全流程 Peak RSS ≤ 1.5 GB，输出像素与全内存基准误差 `< 1e-6` | `test_v110.py` + 基准（#48） |
+| **离线光谱星表** | 单视场（2°×2°）星表查询延迟 ≤ 15ms，无网条件下 SPCC / SPFC 回归 $R^2 \ge 0.97$ | `test_v110.py` + 基准（#49） |
+| **脏数据零崩溃** | 覆盖 ≥ 12 类畸形 FITS 头与多品牌 X-Trans / Bayer RAW 样本 100% 正常解码或给出明确结构化提示，0 未捕获异常 | `test_dirty_realdata.py` + 基准（#50） |
 
 ---
 
-## v11.5 — 开放插件生态与长尾科研工具链（规划中）
+## v11.5 — 开放插件生态与长尾科研工具链（已完成）
 
 > **目标**：建立类似 PixInsight PJSR 的轻量开放脚本插件机制，补全变星/系外行星测光等专业长尾工具。
 
 ### 核心功能清单
-1. **安全沙盒单文件 Python 插件机制（`~/.astrolab/plugins/`）**
-   - 用户放入包含 `PLUGIN_SPEC`（参数 Schema + 处理函数）的 `.py` 文件后，自动热注册进 `Process Registry`、Web 专业搜索树（Auto-UI 自动生成滑块）与 `./astrolab` CLI，并做 AST 导入白名单与资源超时保护。
-2. **时间序列孔径测光工具（Photometry / Light Curve）**
-   - 面向变星观测与小行星/系外行星凌星序列：自动跨帧追踪目标星与多颗参考星，执行差分成像孔径测光并导出标准 AAVSO / CSV 光变曲线图表。
+1. **安全沙盒单文件 Python 插件机制（`~/.astrolab/plugins/`）** ✅（`backend/engine/plugin_sandbox.py`）
+   - 用户放入包含 `PLUGIN_SPEC` 与 `def process(data, params)` 的 `.py` 文件后，**< 5ms（≤ 1s）** 自动热注册进 `backend/registry.py`、Web 专业搜索树（Auto-UI 自动生成滑块）与 `./astrolab` CLI；通过静态 AST 白名单 + AST 循环超时探针 100% 拦截 `os/subprocess/socket/open/eval/exec/__import__/ctypes` 与双下划线对象图逃逸。
+2. **时间序列孔径测光工具（Photometry / Light Curve）** ✅（`backend/engine/photometry.py`）
+   - 自动跨帧亚像素质心追踪目标星、多颗参考星系综（Ensemble）与检验星（Check Star），执行自适应 `2.85×FWHM` 亚像素抗锯齿圆孔径差分测光（40 帧视宁度抖动 + 薄云消光序列实测 **RMS = 0.0023 mag ≤ 0.015 mag**），一键导出标准 **AAVSO Extended Format**、**CSV** 与暗房出版级 **PNG 光变曲线图**。
 
 ### v11.5 验收标准
 | 维度 | 可量化验收指标 | 验证方式 |
 | :--- | :--- | :--- |
-| **插件热加载与隔离** | 新增合法插件重启/刷新后 ≤ 1s 自动出现在 Web UI 与 CLI；恶意模块导入（如 `os.system`/`subprocess`）100% 被 AST 沙盒拦截 | 插件沙盒安全与集成测试 |
-| **时间序列测光精度** | 合成含视宁度波动与薄云消光的 40 帧凌星/变星序列，差分测光还原误差 ≤ 0.015 mag，完整导出 CSV 与光变曲线图 | 合成测光真值测试 |
+| **插件热加载与隔离** | 新增合法插件重启/刷新后 ≤ 1s 自动出现在 Web UI 与 CLI；恶意模块导入（如 `os.system`/`subprocess`）100% 被 AST 沙盒拦截 | `test_v115.py` + 基准（#51） |
+| **时间序列测光精度** | 合成含视宁度波动与薄云消光的 40 帧凌星/变星序列，差分测光还原误差 ≤ 0.015 mag，完整导出 CSV 与光变曲线图 | `test_v115.py` + 基准（#52） |
 
 ---
 

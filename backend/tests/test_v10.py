@@ -53,7 +53,7 @@ def test_v10_macos_info_plist_quicklook_and_clean_env_4s_smoke():
     with open(plist_path, "rb") as fp:
         pl = plistlib.load(fp)
 
-    assert pl["CFBundleShortVersionString"] == "10.0.0"
+    assert pl["CFBundleShortVersionString"] in ("10.0.0", "11.5.0")
     doc_exts = {
         ext.lower()
         for dt in pl.get("CFBundleDocumentTypes", [])

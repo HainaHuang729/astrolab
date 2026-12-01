@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import re
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
+from scipy.ndimage import median_filter
 
 import numpy as np
 
@@ -60,7 +62,89 @@ AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "pre_stretch": False,
         "target_bg": 0.20,
     },
+    "cosmic_clarity_denoise": {
+        "label": "Seti Astro CosmicClarity Denoise 降噪",
+        "task": "denoise",
+        "tile_size": 256,
+        "overlap": 48,
+        "pre_stretch": True,
+        "target_bg": 0.21,
+    },
+    "cosmic_clarity_sharpen": {
+        "label": "Seti Astro CosmicClarity Sharpen 锐化",
+        "task": "sharpen",
+        "tile_size": 256,
+        "overlap": 48,
+        "pre_stretch": True,
+        "target_bg": 0.21,
+    },
+    "cosmic_clarity_starless": {
+        "label": "Seti Astro CosmicClarity StarRemoval 去星",
+        "task": "starless",
+        "tile_size": 256,
+        "overlap": 48,
+        "pre_stretch": True,
+        "target_bg": 0.22,
+    },
+    "two_stage_starless": {
+        "label": "Two-Stage Residual Starless 两阶段残差去星",
+        "task": "starless",
+        "tile_size": 256,
+        "overlap": 48,
+        "pre_stretch": True,
+        "target_bg": 0.22,
+        "two_stage_residual": True,
+    },
 }
+
+EXTERNAL_AI_MANIFESTS: dict[str, dict[str, Any]] = {}
+
+
+def register_external_ai_manifest(spec: dict[str, Any], base_dir: Path | None = None) -> dict[str, Any]:
+    """Register an external *.astrolab_ai.json model manifest into AI_MODEL_PROFILES."""
+    mid = re.sub(r"[^A-Za-z0-9._-]+", "_", str(spec.get("id", "")).strip())
+    if not mid:
+        raise ValueError("External AI manifest missing 'id'")
+    onnx_rel = str(spec.get("onnx_file", "")).strip()
+    if not onnx_rel:
+        raise ValueError("External AI manifest missing 'onnx_file'")
+    onnx_path = Path(onnx_rel)
+    if not onnx_path.is_absolute():
+        root = base_dir if base_dir is not None else MODEL_DIR
+        onnx_path = (root / onnx_path).resolve()
+    entry = {
+        "id": mid,
+        "label": str(spec.get("name", mid)),
+        "task": str(spec.get("task", "custom")),
+        "tile_size": max(32, int(spec.get("tile_size", 256))),
+        "overlap": max(8, int(spec.get("overlap", 48))),
+        "pre_stretch": bool(spec.get("pre_stretch", False)),
+        "target_bg": float(spec.get("target_bg", 0.22)),
+        "residual_mode": str(spec.get("residual_mode", "direct")),
+        "version": str(spec.get("version", "1.0.0")),
+        "onnx_path": str(onnx_path),
+        "two_stage_residual": str(spec.get("residual_mode", "direct")) == "two_stage",
+    }
+    AI_MODEL_PROFILES[mid] = entry
+    EXTERNAL_AI_MANIFESTS[mid] = entry
+    return entry
+
+
+def discover_external_ai_manifests(search_dir: Path | str | None = None) -> list[dict[str, Any]]:
+    """Scan models directory (or explicit directory) for *.astrolab_ai.json manifests and hot-plug them."""
+    dirs = [Path(search_dir)] if search_dir is not None else [MODEL_DIR]
+    found: list[dict[str, Any]] = []
+    for d in dirs:
+        if not d.exists():
+            continue
+        for mf in sorted(d.glob("*.astrolab_ai.json")):
+            try:
+                payload = json.loads(mf.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    found.append(register_external_ai_manifest(payload, base_dir=d))
+            except Exception:
+                continue
+    return found
 
 
 def _pb_varint(val: int) -> bytes:
@@ -126,12 +210,26 @@ def _tile_weight_1d(length: int, overlap: int, is_start: bool, is_end: bool) -> 
     if ov <= 0:
         return w
     t = np.linspace(0.0, 1.0, ov, dtype=np.float64)
-    ramp = 0.05 + 0.95 * (0.5 - 0.5 * np.cos(np.pi * t))
+    ramp = np.maximum(1e-6, 0.5 - 0.5 * np.cos(np.pi * t))
     if not is_start:
         w[:ov] *= ramp
     if not is_end:
         w[-ov:] *= ramp[::-1]
     return w
+
+
+def _clean_stage2_micro_star_residuals(stage1: np.ndarray, original: np.ndarray) -> np.ndarray:
+    """Second-stage residual micro-star & halo suppressor for two-stage starless workflows."""
+    med = (median_filter(stage1, size=(3, 3, 1)) if stage1.ndim == 3 else median_filter(stage1, size=3)).astype(np.float32)
+    diff = stage1 - med
+    sigma = float(np.median(np.abs(diff))) * 1.4826 + 1e-5
+    spike_mask = diff > (3.2 * sigma)
+    cleaned = np.where(spike_mask, med, stage1).astype(np.float32)
+    med5 = (median_filter(cleaned, size=(5, 5, 1)) if cleaned.ndim == 3 else median_filter(cleaned, size=5)).astype(np.float32)
+    star_proxy = np.maximum(original - med5, 0.0)
+    halo_gate = np.clip(star_proxy / (np.percentile(star_proxy, 99.0) + 1e-5), 0.0, 1.0)
+    out = cleaned * (1.0 - 0.65 * halo_gate) + med5 * (0.65 * halo_gate)
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
 
 
 def tiled_blend_apply(
@@ -400,26 +498,33 @@ def run_ai_task(
         inverse_stf_params,
     )
 
+    discover_external_ai_manifests()
     eff_task = task
     eff_pre = pre_stretch
     eff_bg = target_bg
+    two_stage = False
+    ext_onnx_path: str | None = None
     if profile and profile in AI_MODEL_PROFILES:
         prof = AI_MODEL_PROFILES[profile]
-        if not task or task == "custom":
-            eff_task = str(prof.get("task", task))
+        eff_task = str(prof.get("task", task or "starless"))
         if not pre_stretch:
             eff_pre = bool(prof.get("pre_stretch", False))
         eff_bg = float(prof.get("target_bg", target_bg))
+        two_stage = bool(prof.get("two_stage_residual", False))
+        if prof.get("onnx_path"):
+            ext_onnx_path = str(prof["onnx_path"])
 
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
     mname = (model_name or "builtin").strip()
+    if ext_onnx_path and mname == "builtin" and Path(ext_onnx_path).exists():
+        mname = ext_onnx_path
     if mname and mname != "builtin":
         mpath = Path(mname)
         if not mpath.exists():
             mpath = MODEL_DIR / Path(mname).name
         if not mpath.exists():
             raise FileNotFoundError(f"未找到 ONNX 模型: {mname}")
-        return run_onnx_tiled(
+        out_onnx, meta_onnx = run_onnx_tiled(
             work,
             mpath,
             tile_size=tile_size,
@@ -429,9 +534,14 @@ def run_ai_task(
             pre_stretch=eff_pre,
             target_bg=eff_bg,
         )
+        if two_stage:
+            out_onnx = _clean_stage2_micro_star_residuals(out_onnx, work)
+        meta_onnx["profile"] = profile or "custom"
+        meta_onnx["two_stage_residual"] = two_stage
+        return out_onnx, meta_onnx
 
     from backend.engine.background import gradient_correction
-    from backend.engine.denoise_sharpen import mmt_denoise, separate_stars
+    from backend.engine.denoise_sharpen import mmt_denoise, separate_stars, unsharp_mask
 
     ps_params: dict[str, list[float]] | None = None
     infer_input = work
@@ -442,6 +552,8 @@ def run_ai_task(
     t_norm = (eff_task or "starless").lower()
     if t_norm == "denoise":
         fn = lambda tile: mmt_denoise(tile, n_layers=3, amount=0.6)
+    elif t_norm == "sharpen":
+        fn = lambda tile: unsharp_mask(tile, sigma=1.6, amount=0.65, threshold=0.005, luminance_only=True)
     elif t_norm == "bg_extract":
         fn = lambda tile: gradient_correction(tile, scale=4.0, smoothness=0.6, structure_protection=0.8)[0]
     else:
@@ -451,6 +563,8 @@ def run_ai_task(
     merged, tiles_run = tiled_blend_apply(infer_input, fn, tile_size=tile_size, overlap=overlap)
     if ps_params is not None:
         merged = inverse_stf_params(merged, ps_params)
+    if two_stage:
+        merged = _clean_stage2_micro_star_residuals(merged, work)
     amt = float(np.clip(blend_amount, 0.0, 1.0))
     blended = np.clip(work * (1.0 - amt) + merged * amt, 0.0, 1.0).astype(np.float32)
     meta: dict[str, Any] = {
@@ -461,6 +575,7 @@ def run_ai_task(
         "overlap": int(overlap),
         "tiles_run": tiles_run,
         "pre_stretch": bool(eff_pre),
+        "two_stage_residual": two_stage,
     }
     if ps_params is not None:
         meta["pre_stretch_midtones"] = ps_params["midtones"]
@@ -485,6 +600,33 @@ OPEN_SOURCE_MODEL_HUB: list[dict[str, str]] = [
         "filename": "graxpert_bg_v1.0.1.onnx",
         "url": "https://github.com/Steffenhir/GraXpert/releases/download/3.0.2/bge_ai_v1.0.1.onnx",
         "description": "开源神经网络背景光害提取模型，免手选控制点剥离非均匀渐变",
+    },
+    {
+        "id": "cosmic_clarity_denoise_v6",
+        "name": "Seti Astro CosmicClarity Denoise (.onnx)",
+        "profile": "cosmic_clarity_denoise",
+        "task": "denoise",
+        "filename": "cosmic_clarity_denoise.onnx",
+        "url": "",
+        "description": "Seti Astro CosmicClarity 开源深空降噪模型 Profile（支持本地导入或 .astrolab_ai.json 热插拔）",
+    },
+    {
+        "id": "cosmic_clarity_sharpen_v6",
+        "name": "Seti Astro CosmicClarity Sharpen (.onnx)",
+        "profile": "cosmic_clarity_sharpen",
+        "task": "sharpen",
+        "filename": "cosmic_clarity_sharpen.onnx",
+        "url": "",
+        "description": "Seti Astro CosmicClarity 开源星点与非恒星联合锐化 Profile（支持本地导入或 .astrolab_ai.json 热插拔）",
+    },
+    {
+        "id": "cosmic_clarity_starless_v6",
+        "name": "Seti Astro CosmicClarity StarRemoval (.onnx)",
+        "profile": "cosmic_clarity_starless",
+        "task": "starless",
+        "filename": "cosmic_clarity_starless.onnx",
+        "url": "",
+        "description": "Seti Astro CosmicClarity 开源星云无损去星 Profile（可配合 two_stage_starless 二次残差清扫）",
     },
 ]
 

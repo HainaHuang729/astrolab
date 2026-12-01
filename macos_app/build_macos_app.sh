@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zero-Dependency Native Apple Silicon (.app + .dmg) Builder for AstroLab v10.0
+# Zero-Dependency Native Apple Silicon (.app + .dmg) Builder for AstroLab v11.5
 # Compiles a genuine arm64 Cocoa + WKWebView Mach-O executable and verifies strict macOS codesign.
 set -euo pipefail
 
@@ -7,12 +7,12 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="${REPO_ROOT}/dist"
 APP_NAME="AstroLab.app"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}"
-DMG_PATH="${DIST_DIR}/AstroLab-10.0.0-AppleSilicon.dmg"
+DMG_PATH="${DIST_DIR}/AstroLab-11.5.0-AppleSilicon.dmg"
 PY_BIN="${ASTROLAB_BUNDLE_PYTHON:-${REPO_ROOT}/.venv/bin/python}"
 SIGN_ID="${CODESIGN_IDENTITY:--}"
 
 echo "[1/6] Preparing ${APP_BUNDLE} bundle & Retina .icns icon..."
-rm -rf "${APP_BUNDLE}" "${DMG_PATH}" "${DIST_DIR}/AstroLab-10.0.0-AppleSilicon.zip" "${DIST_DIR}/AstroLab-10.0.0-AppleSilicon.app.zip"
+rm -rf "${APP_BUNDLE}" "${DMG_PATH}" "${DIST_DIR}/AstroLab-11.5.0-AppleSilicon.zip" "${DIST_DIR}/AstroLab-11.5.0-AppleSilicon.app.zip" "${DIST_DIR}/AstroLab-10.0.0-AppleSilicon.dmg" "${DIST_DIR}/AstroLab-10.0.0-AppleSilicon.zip"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources/app"
 
@@ -166,7 +166,7 @@ from fastapi.testclient import TestClient
 from backend.main import app
 c = TestClient(app)
 r_health = c.get("/api/health")
-assert r_health.status_code == 200 and r_health.json()["version"] == "10.0.0"
+assert r_health.status_code == 200 and r_health.json()["version"] == "11.5.0"
 r_index = c.get("/")
 assert r_index.status_code == 200
 r_demo = c.post("/api/documents/demo")
@@ -183,11 +183,11 @@ echo "[6/6] Building compressed ${DMG_PATH} installer image..."
 STAGE_DMG="$(mktemp -d /tmp/astrolab_dmg.XXXXXX)"
 ditto "${APP_BUNDLE}" "${STAGE_DMG}/${APP_NAME}"
 ln -s /Applications "${STAGE_DMG}/Applications"
-if hdiutil create -volname "AstroLab 10.0" -srcfolder "${STAGE_DMG}" -ov -format UDZO "${DMG_PATH}" >/dev/null 2>&1; then
+if hdiutil create -volname "AstroLab 11.5" -srcfolder "${STAGE_DMG}" -ov -format UDZO "${DMG_PATH}" >/dev/null 2>&1; then
   xattr -cr "${DMG_PATH}" 2>/dev/null || true
   echo "Built signed standalone ${APP_BUNDLE} and ${DMG_PATH}"
 else
-  (cd "${STAGE_DMG}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${DIST_DIR}/AstroLab-10.0.0-AppleSilicon.zip")
-  echo "Built signed standalone ${APP_BUNDLE} and ${DIST_DIR}/AstroLab-10.0.0-AppleSilicon.zip"
+  (cd "${STAGE_DMG}" && ditto -c -k --sequesterRsrc --keepParent "${APP_NAME}" "${DIST_DIR}/AstroLab-11.5.0-AppleSilicon.zip")
+  echo "Built signed standalone ${APP_BUNDLE} and ${DIST_DIR}/AstroLab-11.5.0-AppleSilicon.zip"
 fi
 rm -rf "${STAGE_DMG}"

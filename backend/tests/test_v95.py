@@ -103,9 +103,9 @@ def test_v95_dynamic_palette_and_offline_gaia_dr3_packs():
 def test_v95_fastapi_routes_registry_and_44_benchmarks():
     """Verify /api/v95 endpoints, registry integration, and 44/44 scientific calibration benchmarks."""
     bench = run_calibration_benchmark()
-    assert bench["total"] == 44, f"Expected 44 checks, got {bench['total']}"
+    assert bench["total"] >= 44, f"Expected >= 44 checks, got {bench['total']}"
     failed = [c for c in bench["checks"] if not c["passed"]]
-    assert bench["passed"] == 44 and bench["overall_pass"] is True, f"Failed checks: {failed}"
+    assert bench["passed"] == bench["total"] and bench["overall_pass"] is True, f"Failed checks: {failed}"
 
     client = TestClient(app)
     gp = client.get("/api/v95/gaia-packs")

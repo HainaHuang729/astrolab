@@ -15,6 +15,7 @@ import numpy as np
 from backend.engine.advanced import apply_defect_map, debanding_reduction, detect_linear_defects
 from backend.engine.background import abe, auto_background_samples, dbe, gradient_correction
 from backend.engine.bxt_lite import bxt_lite_deconvolution
+from backend.engine.bxt_radial import bxt_radial_continuous_deconvolution
 from backend.engine.dehaze import linear_physical_dehaze
 from backend.engine.fft_filter import fft_notch_filter
 from backend.engine.gpu_metal import gpu_bxt_lite_deconv, gpu_linear_dehaze
@@ -1055,6 +1056,26 @@ PROCESS_SPECS: list[ProcessSpec] = [
         fn=_run_bxt_lite,
     ),
     ProcessSpec(
+        id="bxt_radial",
+        name="BXT-Lite 连续极坐标 Zernike 复原",
+        category="降噪、星云分离与锐化",
+        stage="linear",
+        tier="pro",
+        tag="连续像差场",
+        tip="v10.5 连续极坐标 Zernike 二阶矩 PSF 多项式 + Nadaraya-Watson 质心锁定 + L0/Huber 防黑环稀疏反卷积，消除分块接缝与严重边角彗差。",
+        params=[
+            ParamSpec("correct_only", "仅修复边角彗差 (Correct Only)", "bool", False),
+            ParamSpec("sharpen_stars", "星点各向同性收紧", "float", 0.50, 0.0, 1.0, 0.05),
+            ParamSpec("adjust_halos", "星芒光晕抑制", "float", 0.25, -0.5, 1.0, 0.05),
+            ParamSpec("sharpen_nonstellar", "星云非恒星细节锐化", "float", 0.40, 0.0, 1.0, 0.05),
+            ParamSpec("l0_sparsity", "L0/Huber 稀疏防黑环强度", "float", 0.010, 0.0, 0.05, 0.002),
+            ParamSpec("radial_nodes", "连续径向环模态阶数", "int", 4, 3, 5, 1),
+            ParamSpec("iterations", "抛光迭代次数", "int", 12, 4, 24, 2),
+            ParamSpec("align_channels", "先对齐 RGB 大气色散", "bool", True),
+        ],
+        fn=lambda d, p: bxt_radial_continuous_deconvolution(d, **p),
+    ),
+    ProcessSpec(
         id="linear_dehaze",
         name="LinearDehaze 线性物理去雾",
         category="背景与色彩校准",
@@ -1259,15 +1280,26 @@ for _spec in PROCESS_SPECS:
         PROCESS_REGISTRY[_alias] = _spec
 
 
+def _auto_sync_user_plugins() -> None:
+    try:
+        from backend.engine.plugin_sandbox import discover_and_register_plugins
+        discover_and_register_plugins(force_reload=False)
+    except Exception:
+        pass
+
+
 def get_process(op_id: str) -> ProcessSpec:
     key = op_id.lower().strip()
+    if key not in PROCESS_REGISTRY:
+        _auto_sync_user_plugins()
     if key not in PROCESS_REGISTRY:
         raise ValueError(f"未知的处理操作: {op_id}")
     return PROCESS_REGISTRY[key]
 
 
 def list_catalog() -> list[dict[str, Any]]:
-    """Return deduplicated list of registered ProcessSpecs."""
+    """Return deduplicated list of registered ProcessSpecs (including hot-reloaded ~/.astrolab/plugins)."""
+    _auto_sync_user_plugins()
     return [spec.to_dict() for spec in PROCESS_SPECS]
 
 

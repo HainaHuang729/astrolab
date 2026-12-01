@@ -43,7 +43,7 @@ export const DEVELOP_STEPS = [
       { id: "bxt_lite", label: "BXT 像差复原" },
       { id: "mlt", label: "MLT 小波降噪" },
     ],
-    matchOps: ["bxt_lite", "mlt", "mmt", "tgv_denoise", "multiscale_tgv", "dynamic_psf_deconv"],
+    matchOps: ["bxt_lite", "bxt_radial", "mlt", "mmt", "tgv_denoise", "multiscale_tgv", "dynamic_psf_deconv"],
     matchLabels: ["BXT", "MLT", "MMT", "TGV", "反卷积", "降噪"],
   },
 ];
@@ -183,6 +183,7 @@ export const PROCESS_CATEGORIES = [
     title: "③ 像差复原、降噪与分离",
     items: [
       { id: "bxt_lite", name: "BXT-Lite 像差复原锐化", tag: "像差", tier: "basic", stage: "linear", wfGroup: "bxt_lite", keywords: "blurxterminator psf coma trailing sharpen" },
+      { id: "bxt_radial", name: "BXT-Lite 连续极坐标 Zernike 复原", tag: "连续像差场", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "zernike radial coma l0 huber continuous bxt" },
       { id: "planetary_wavelet", name: "RegiStax 行星四层小波锐化", tag: "行星小波", tier: "basic", stage: "nonlinear", wfGroup: "bxt_lite", keywords: "planetary lunar solar wavelet registax sharpen" },
       { id: "gpu_bxt_fast", name: "BXT-Lite (Apple Silicon 极速)", tag: "GPU反卷积", tier: "pro", stage: "linear", wfGroup: "bxt_lite", keywords: "gpu metal mlx fft deconvolution 4k" },
       { id: "mlt", name: "MLT 多尺度小波降噪", tag: "小波", tier: "basic", stage: "linear", wfGroup: "bxt_lite", keywords: "wavelet denoise smooth" },

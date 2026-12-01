@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a bug, UI glitch, or crash in AstroLab
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: AstroLab Version
+      description: e.g. v11.5.0 DMG or main branch commit
+      placeholder: v11.5.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS & Hardware
+      description: e.g. macOS 15.4 Apple M3 Max, 36GB RAM
+      placeholder: macOS Apple Silicon / Linux / Windows
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: How can we reproduce the issue?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console / Terminal Output
+      render: shell

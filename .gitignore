@@ -12,3 +12,4 @@ dist/
 *.app/
 data/*.sqlite*
 exports/
+samples_cache/

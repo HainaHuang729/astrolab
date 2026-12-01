@@ -1,77 +1,91 @@
-# AstroLab — 32-bit Linear Astrophotography Studio for macOS (v11.5)
+# AstroLab — 32-bit Linear Astrophotography & RAW Darkroom
 
-> **Apple Silicon 原生级全流程 32-bit 浮点线性天文摄影专业暗房、科研测光与开放插件工作台（WebGL2 Studio + Standalone macOS `.app/.dmg` + Batch CLI）**  
-> 全面覆盖**深空长曝光、行星/月面/太阳高速幸运成像（`.SER` AP 网格叠加）、静态地景银河星野双栈、变星/系外行星差分孔径测光与全品牌真机相机 RAW（含 Fujifilm 6×6 X-Trans）**全题材（**73+ 项内置工具 + `~/.astrolab/plugins/` 热插拔生态**），内置 **连续极坐标 Zernike `BXT-Lite` 反卷积**、**2D FFT 频域对称陷波去条纹**、**300 帧 60MP 行条带磁盘流式 WBPP（Peak RSS ≤ 1.5 GB）**、**全天分块离线 Gaia DR3 / XPSD 光谱索引包**、**Apple Silicon Metal / MLX / NEON 加速算子**、**零依赖 macOS 独立原生包（`AstroLab.app`）** 以及 **52 项**已知物理真值反演定量校准基准（`52 / 52 PASS`）。
+> **中文** | **[English](README_EN.md)**  
+> **开源协议**: [MIT License](LICENSE) · **版本**: `v11.5.0` · **平台**: macOS Apple Silicon (`.dmg` 原生包) / Linux & Windows (Web 源码模式)
 
-## v10.5 → v11.5 核心演进亮点
+**AstroLab** 是一款全流程 **32-bit 浮点线性** 天文摄影后期与相机 RAW 暗房工作台：集成了 **WBPP 3.0 多夜校准叠加、SPCC/SPFC 光谱定标、物理像差复原 (`BXT-Lite`)、2D FFT 周期条纹消除、线性物理去雾 (`LinearDehaze`)、行星 `.SER` 幸运成像、星野地景双栈** 以及 **WebGL2 `RGBA16F` 零延迟实时视口**。
 
-1. **物理反卷积跃升、频域编辑与开源 AI 热插拔（v10.5）**
-   - **`BXT-Lite` 连续极坐标 Zernike 像差场 + L0/Huber 防黑环稀疏复原（`backend/engine/bxt_radial.py`）**：采用 KD-Tree 孤立星核曲率拟合 + Nadaraya-Watson 质心锁定连续极坐标模态 + MTF 各向同性包络逆算，边角严重彗差（椭圆率 `0.789`）复原至 **`0.132`（< 0.20）**，全视场零分块接缝且密集星场亮星 `2–5px` 环带零负向黑环。
-   - **2D FFT 频域周期条纹消除（`backend/engine/fft_filter.py`）**：对数功率谱可视化 + 自动/交互共轭对称高斯陷波，SNR `-6 dB` 周期干扰能量衰减 **≥ 95%**，非条纹星云结构保真 **`SSIM ≥ 0.985`**。
-   - **开源 ONNX 生态与外部权重热插拔（`backend/engine/ai_onnx.py`）**：内置 Seti Astro `CosmicClarity`（Denoise / Sharpen / StarRemoval）与 `two_stage_starless` 两阶段残差去星 Profile，`C¹` 升余弦分块接缝误差 **`< 1e-7`**，支持 `*.astrolab_ai.json` 外部模型包热插拔。
+![AstroLab Darkroom UI](docs/images/astrolab_darkroom_ui.png)
 
-2. **百帧 60MP 流式 WBPP、全天离线 XPSD 光谱包与脏数据硬化（v11.0）**
-   - **WBPP 行条带磁盘流式归约（`backend/engine/wbpp_streaming.py`）**：按水平条带从 `mmap`（配合 macOS `F_NOCACHE`）流式执行 Winsorized Sigma / Rosner ESD / LinearFit Clipping，**300 帧 60MP 级数据叠加 Peak RSS ≤ 0.5 GB（红线 ≤ 1.5 GB）**，与全内存基准像素误差 **`< 1e-6`**。
-   - **可挂载分块全天离线 Gaia DR3 / XPSD 光谱索引包（`backend/engine/xpsd_catalog.py`）**：内置 `Sony IMX455 / IMX571 / IMX410 / Canon EOS Ra` QE 与滤镜透射曲线，单视场 `2°×2°` 检索 **< 1ms（≤ 15ms）**，无网百星 SPCC / SPFC 定标 **$R^2 > 0.999$（≥ 0.97）**。
-   - **14 类真机“脏数据”全品牌硬化（`backend/engine/dirty_guard.py`）**：覆盖 Canon `.CR3`、Nikon `.NEF`、Sony `.ARW`、Fujifilm 6×6 X-Trans `.RAF` 原生解马赛克、ZWO 非 ASCII 头、`BZERO=32768`、`NaN/±Inf`、USB 中断截断 FITS、强薄云、零偏置死黑及长曝溢出，**0 未捕获异常**。
+---
 
-3. **AST 安全沙盒插件生态与时间序列孔径测光（v11.5）**
-   - **安全沙盒单文件 Python 插件（`~/.astrolab/plugins/`，`backend/engine/plugin_sandbox.py`）**：放入带 `PLUGIN_SPEC` 的 `.py` 文件即在 **< 5ms（≤ 1s）** 自动注册进 `Process Registry`、Web Auto-UI 滑块面板与 `./astrolab` CLI；静态 AST 白名单 + 循环超时探针 **100% 拦截** `os/subprocess/socket/open/eval/exec/__import__/ctypes` 及双下划线逃逸。
-   - **时间序列差分孔径测光（`backend/engine/photometry.py`）**：跨帧亚像素质心追踪目标变星、参考星系综与检验星，自适应 `2.85×FWHM` 孔径抵消视宁度抖动与薄云消光（40 帧凌星序列 **RMS = 0.0023 mag ≤ 0.015 mag**），一键导出 **AAVSO Extended Format**、**CSV** 与 **PNG 光变曲线图**。
+## 实拍效果：`LinearDehaze` 线性物理去雾（Sony A7R II 42MP `.ARW` 100% 局部对比）
 
-## 快速启动与打包 (macOS Apple Silicon)
+在未做 Gamma 压缩的 32-bit 线性光强空间执行暗通道先验 + 快速导向滤波大气散射反演，从重度海雾中无光晕还原远方青州航道桥主塔、澳门天际线与降落中的波音 747 货机：
+
+![LinearDehaze 100% Comparison](docs/images/dehaze_comparison.jpg)
+
+---
+
+## 快速安装与上手（30 秒开用）
+
+### 方式一：macOS Apple Silicon 独立安装包（推荐）
+1. 前往 [**GitHub Releases**](https://github.com/HainaHuang729/astrolab/releases) 下载 `AstroLab-11.5.0-AppleSilicon.dmg`。
+2. 打开 `.dmg`，将 **`AstroLab.app`** 拖入 `应用程序 (Applications)` 文件夹。
+3. **首次打开解除 macOS Gatekeeper 拦截**（因采用免费 Ad-hoc 签名，首次启动会提示“无法验证开发者”）：
+   - **方法 A**：在 `应用程序` 中 **按住 `Control` 点击（或右键点击）`AstroLab.app` → 打开 → 再次点击“打开”**（仅需一次）。
+   - **方法 B**：或在终端执行一行命令：
+     ```bash
+     xattr -cr /Applications/AstroLab.app && open /Applications/AstroLab.app
+     ```
+
+### 方式二：源码启动（macOS / Linux / Windows）
+```bash
+git clone https://github.com/HainaHuang729/astrolab.git
+cd astrolab
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+./run.sh
+# 浏览器打开 http://127.0.0.1:8766
+```
+
+---
+
+## 三分钟出片指南
+
+### 场景 A：深空 FITS / XISF 全链路后期
+1. **叠加校准**：点击顶栏 **`叠加`** 打开 WBPP 3.0，导入亮场 / 暗场 / 偏置 / 平场（支持 macOS 目录零拷贝直读及 `.SER` / `CFA Drizzle` / 多滤镜自动分组）。
+2. **线性冲洗（顶栏 `冲洗` 标签）**：
+   - `1 裁边`（`AutoCrop` 自动净切黑边）→ `2 去光害`（`GC` 多尺度 / `MGC` 巡天参考）→ `3 校色`（`SPCC` / `SPFC` + `SCNR`）→ `4 复原降噪`（连续径向 `BXT-Lite` 像差复原 + `MLT` / `MultiscaleTGV`）。
+   - 也可直接点击顶栏 **`⚡ 一键处理 ▾`** 跑完「宽带星云 / 窄带 SHO / 星系细节」预设。
+3. **非线性精修（顶栏 `编辑` 标签）**：`MAS` 自适应拉伸 / `GHS` → `Curves` 曲线 / `HDRMT` / `LHE` → `SelectiveColor` 分色 → 星云分离与 `Ha` 连续谱净注入。
+4. **导出**：点击右上角金色 **`导出`**，支持 16/32-bit TIFF、FITS、XISF 与 `Display P3 / AdobeRGB / sRGB` ICC 嵌入。
+
+### 场景 B：相机 RAW（`.ARW / .CR3 / .NEF / .RAF / .DNG / .ORF`）信息提取
+1. 在顶栏左上角选择解码模式：**`RAW:天文线性`**（纯线性无白平衡）、**`RAW:摄影色彩`**（保留相机白平衡）或 **`RAW:原始CFA`**。
+2. 左侧自动解析相机 `EXIF`（机型 / 镜头 / 焦距 / 光圈 / 快门 / ISO / Bayer 阵列）。
+3. 进入 **`冲洗 → 2 去光害 → 物理去雾 Dehaze`**，在线性空间一键拉回欠曝高光、补偿暗角并穿透灰雾。
+
+---
+
+## 核心能力矩阵（`v11.5.0`）
+
+| 模块 | 核心特性 |
+| :--- | :--- |
+| **线性 I/O 与硬件加速** | FITS / XISF / 16·32-bit TIFF / 26 种相机 RAW（含 6×6 X-Trans）；Apple Silicon NEON/SIMD 加速（42MP Dehaze `~0.29s`，4K BXT `~0.30s`）；`mmap` 内存红线（3×42MP 峰值 `< 1 GB`） |
+| **深空校准与叠加** | 300 帧 60MP 行条带磁盘流式 WBPP、Winsorized Sigma / Rosner ESD / LinearFit Clipping、`NSG` 测光梯度对齐、2× Drop-Shrink & CFA Drizzle |
+| **天文测绘与星表** | 无提示 Quad-Hash + TAN-SIP 盲解星、WCS 矢量星图叠加与铭牌烧录、可挂载离线 `Gaia DR3 / XPSD` 35 波段光谱索引、时间序列差分孔径测光（AAVSO / CSV / PNG） |
+| **复原、频域与扩展** | 连续径向 `BXT-Lite`、2D FFT 周期条纹陷波消除、开放安全沙盒插件目录（`~/.astrolab/plugins/*.py`）、Local ONNX/CoreML 开源模型宿主（StarNet++ v2 / GraXpert / CosmicClarity） |
+| **多题材全覆盖** | 行星/月面 `.SER` 幸运成像（AP 网格叠加 + 小波锐化）、银河星野地景双栈、泊松无缝马赛克、多暴露 HDR、彗星分离 |
+
+---
+
+## CLI 批处理与自检门禁
 
 ```bash
-cd astrolab
-
-# 1. 开发模式一键启动 WebGL2 暗房工作台 (http://127.0.0.1:8766)
-./run.sh
-
-# 2. 运行 v11.5 六大发布门禁一键全检 (pytest + 52/52 科学基准 + GPU/内存红线 + 冒烟 + UI)
+# 运行全部 6 大发布门禁 (100 pytest + 52 科学基准 + GPU/内存红线 + 独立包冒烟 + UI 契约)
 make release-check
 
-# 3. 构建签名版零依赖独立应用 dist/AstroLab.app 与安装包
-make macos-app
-```
+# 多品牌真机 RAW & 深空 FITS 端到端压测
+.venv/bin/python scripts/realworld_stress_test.py
 
-## CLI 批处理与科研工具链 (`./astrolab` & `Makefile`)
-
-```bash
-# 运行全量 pytest 测试套件 (v1.0 -> v11.5 共 20 套测试集)
-make test
-
-# 运行全部 52 项物理真值反演与科学校准验证基准 (52 / 52 PASS)
+# 命令行一键出图与批处理
+./astrolab auto input.fits -o output.fits --preset broadband_nebula
+./astrolab bxt-lite target.fits -o target_bxt.fits
 ./astrolab benchmark
-
-# 扫描/重载 ~/.astrolab/plugins 安全沙盒插件并直接执行插件算子
-./astrolab plugins --reload
-./astrolab list-ops
-
-# 运行 40 帧系外行星凌星差分孔径测光并导出 AAVSO / CSV / PNG 光变曲线
-./astrolab photometry --demo --csv transit.csv --aavso transit_aavso.txt --plot transit.png
-
-# 运行连续极坐标 Zernike BXT-Lite 反卷积与 2D FFT 频域陷波去条纹
-./astrolab run bxt_radial target.fits -p sharpen_stars=0.5 -o target_bxt_radial.fits
-./astrolab run fft_notch striped.fits -p auto_detect=true -o clean_fft.fits
 ```
 
-## 仓库结构（Architecture）
+---
 
-```text
-astrolab/
-├── Makefile                  # 一键门禁与构建 (run / test / benchmark / perf-gate / macos-app / release-check)
-├── astrolab                  # CLI 批处理入口脚本 (含 plugins / photometry / benchmark 等子命令)
-├── run.sh                    # macOS 一键启动脚本
-├── README.md & ROADMAP.md    # 项目文档与 v1.0 → v11.5 完整路线图与量化验收标准
-├── macos_app/                # 零依赖 macOS 原生 .app / .dmg 打包器 (v11.5.0)、Info.plist 与 QuickLook
-├── scripts/
-│   ├── release_check.py          # v11.5 六合一自动化发布门禁校验器 (52/52 基准)
-│   └── verify_v10_playwright.mjs # Playwright 1280×800 & 1440×900 零溢出与 WebGL2 性能门禁
-├── backend/
-│   ├── main.py               # FastAPI 应用入口 (v11.5.0)
-│   ├── registry.py           # 标准化 Process Registry（单一真值源 + 插件自动热同步）
-│   ├── api/                  # REST & SSE 路由 (含 v95 / v10 / v105 / v110 / v115_routes)
-│   ├── engine/               # 32-bit 核心引擎 (bxt_radial, fft_filter, wbpp_streaming, xpsd_catalog, dirty_guard, plugin_sandbox, photometry 等)
-│   └── tests/                # 20 套 pytest 全阶段量化验收测试 (test_all -> test_v115 & test_dirty_realdata)
-└── frontend/                 # WebGL2 RGBA16F 暗房工作台前端 (v11.5)
-```
+## 致谢与社区参与
+欢迎通过 [Issues](https://github.com/HainaHuang729/astrolab/issues) 提交 Bug 或各品牌相机 RAW / 非标 FITS 兼容样本，贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。

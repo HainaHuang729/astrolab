@@ -1,0 +1,31 @@
+name: Camera RAW / FITS Compatibility
+description: Report a camera RAW (.ARW/.CR3/.NEF/.RAF/.DNG) or FITS/XISF file that fails to decode or calibrate
+title: "[Sample]: "
+labels: ["compatibility", "io"]
+body:
+  - type: input
+    id: camera
+    attributes:
+      label: Camera / Telescope / Software Source
+      description: e.g. Fujifilm X-T5 (.RAF), ZWO ASI2600MC (N.I.N.A. FITS)
+    validations:
+      required: true
+  - type: dropdown
+    id: decode_mode
+    attributes:
+      label: Decode Mode / Entry Point
+      options:
+        - RAW:天文线性 (astro_linear)
+        - RAW:摄影色彩 (photo_wb)
+        - RAW:原始CFA (cfa)
+        - FITS / XISF
+        - WBPP Stacking
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Error Message or Sample Link
+      description: Paste any error toast/traceback and, if possible, a link to a sample frame.
+    validations:
+      required: true

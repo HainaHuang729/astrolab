@@ -10,7 +10,7 @@ def _expand_inputs(items: list[str]) -> list[Path]
 
 > Expand files, directories, and glob patterns into sorted unique image paths.
 
-[Source](../../../../backend/cli.py#L52-L72)
+[Source](../../../../backend/cli.py#L53-L73)
 
 ## `_load_file`
 
@@ -24,7 +24,7 @@ Implementation excerpt
 return load_image_bytes(path.name, path.read_bytes())
 ~~~
 
-[Source](../../../../backend/cli.py#L75-L76)
+[Source](../../../../backend/cli.py#L76-L77)
 
 ## `_write_new_file`
 
@@ -42,7 +42,7 @@ try:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L79-L86)
+[Source](../../../../backend/cli.py#L80-L87)
 
 ## `_check_output_paths`
 
@@ -52,7 +52,7 @@ def _check_output_paths(outputs: list[tuple[Path, Path]]) -> bool
 
 > Reject conflicts for the entire batch before creating any outputs.
 
-[Source](../../../../backend/cli.py#L89-L111)
+[Source](../../../../backend/cli.py#L90-L112)
 
 ## `_check_output_paths.comparison_key`
 
@@ -69,7 +69,7 @@ if sys.platform == "darwin":
 return os.path.normcase(resolved)
 ~~~
 
-[Source](../../../../backend/cli.py#L91-L95)
+[Source](../../../../backend/cli.py#L92-L96)
 
 ## `_save_file`
 
@@ -87,7 +87,7 @@ stf_params = compute_auto_stf(data, linked=linked_stf) if apply_stf else None
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L114-L144)
+[Source](../../../../backend/cli.py#L115-L145)
 
 ## `cmd_info`
 
@@ -105,7 +105,7 @@ ch = 1 if data.ndim == 2 else data.shape[2]
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L147-L162)
+[Source](../../../../backend/cli.py#L148-L163)
 
 ## `cmd_inspect`
 
@@ -123,7 +123,7 @@ if not files:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L165-L199)
+[Source](../../../../backend/cli.py#L166-L200)
 
 ## `cmd_stack`
 
@@ -141,7 +141,7 @@ if not light_paths:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L202-L259)
+[Source](../../../../backend/cli.py#L203-L260)
 
 ## `cmd_stack.stage_frames`
 
@@ -155,7 +155,7 @@ Implementation excerpt
 return [path for _, path, _ in staging.stage(((p.name, p) for p in paths), raw_cfa=pattern is not None)]
 ~~~
 
-[Source](../../../../backend/cli.py#L211-L212)
+[Source](../../../../backend/cli.py#L212-L213)
 
 ## `_batch_run_steps`
 
@@ -173,7 +173,7 @@ if not files:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L262-L294)
+[Source](../../../../backend/cli.py#L263-L295)
 
 ## `cmd_auto`
 
@@ -191,7 +191,7 @@ if preset is None:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L297-L302)
+[Source](../../../../backend/cli.py#L298-L303)
 
 ## `cmd_process`
 
@@ -209,7 +209,7 @@ if not isinstance(steps, list) or not steps:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L305-L311)
+[Source](../../../../backend/cli.py#L306-L312)
 
 ## `cmd_convert`
 
@@ -227,7 +227,7 @@ if not files:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L314-L346)
+[Source](../../../../backend/cli.py#L315-L347)
 
 ## `cmd_serve`
 
@@ -245,7 +245,7 @@ if args.no_browser:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L349-L356)
+[Source](../../../../backend/cli.py#L350-L357)
 
 ## `cmd_list_ops`
 
@@ -263,7 +263,7 @@ for spec in PROCESS_SPECS:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L359-L365)
+[Source](../../../../backend/cli.py#L360-L366)
 
 ## `cmd_run_op`
 
@@ -281,7 +281,7 @@ for kv in args.param or []:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L368-L383)
+[Source](../../../../backend/cli.py#L369-L384)
 
 ## `cmd_benchmark`
 
@@ -299,7 +299,7 @@ print(f"{'检查项':34s} {'状态':6s} {'实测结果':34s} {'判定标准'}")
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L386-L400)
+[Source](../../../../backend/cli.py#L387-L401)
 
 ## `cmd_solve`
 
@@ -317,7 +317,7 @@ new_hdr, info = solve_astrometry(
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L403-L427)
+[Source](../../../../backend/cli.py#L404-L428)
 
 ## `cmd_mosaic`
 
@@ -335,7 +335,7 @@ if len(panel_paths) < 2:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L430-L449)
+[Source](../../../../backend/cli.py#L431-L450)
 
 ## `_parse_xy`
 
@@ -353,7 +353,7 @@ if len(parts) != 2:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L452-L458)
+[Source](../../../../backend/cli.py#L453-L459)
 
 ## `cmd_hdr`
 
@@ -371,7 +371,7 @@ if len(paths) < 2:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L461-L474)
+[Source](../../../../backend/cli.py#L462-L475)
 
 ## `cmd_comet`
 
@@ -389,7 +389,7 @@ if len(paths) < 3:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L477-L496)
+[Source](../../../../backend/cli.py#L478-L497)
 
 ## `cmd_deband`
 
@@ -407,7 +407,7 @@ out, info = debanding_reduction(
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L499-L512)
+[Source](../../../../backend/cli.py#L500-L513)
 
 ## `cmd_diagnose`
 
@@ -425,7 +425,7 @@ print(
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L515-L531)
+[Source](../../../../backend/cli.py#L516-L532)
 
 ## `cmd_ai_run`
 
@@ -443,7 +443,7 @@ out, info = run_ai_task(
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L534-L549)
+[Source](../../../../backend/cli.py#L535-L550)
 
 ## `cmd_catalog`
 
@@ -461,7 +461,7 @@ if act == "stats":
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L552-L574)
+[Source](../../../../backend/cli.py#L553-L575)
 
 ## `cmd_accel`
 
@@ -477,7 +477,7 @@ print(json.dumps(info, ensure_ascii=False, indent=2))
 return 0
 ~~~
 
-[Source](../../../../backend/cli.py#L577-L580)
+[Source](../../../../backend/cli.py#L578-L581)
 
 ## `cmd_build_app`
 
@@ -493,7 +493,7 @@ print(f"macOS 应用已生成: {info['app_path']}")
 return 0
 ~~~
 
-[Source](../../../../backend/cli.py#L583-L586)
+[Source](../../../../backend/cli.py#L584-L587)
 
 ## `cmd_spfc`
 
@@ -511,7 +511,7 @@ out, info = spfc_calibrate(
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L589-L605)
+[Source](../../../../backend/cli.py#L590-L606)
 
 ## `cmd_mgc`
 
@@ -529,7 +529,7 @@ if args.ref:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L608-L632)
+[Source](../../../../backend/cli.py#L609-L633)
 
 ## `cmd_bxt_lite`
 
@@ -547,7 +547,7 @@ out, info = bxt_lite_deconvolution(
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L635-L652)
+[Source](../../../../backend/cli.py#L636-L653)
 
 ## `cmd_continuum`
 
@@ -565,7 +565,7 @@ out, _, info = continuum_subtract_blend(
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L655-L667)
+[Source](../../../../backend/cli.py#L656-L668)
 
 ## `cmd_blend`
 
@@ -583,7 +583,7 @@ saved = _save_file(out, hdr, Path(args.output), fmt=args.format)
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L670-L676)
+[Source](../../../../backend/cli.py#L671-L677)
 
 ## `cmd_align`
 
@@ -601,7 +601,7 @@ saved = _save_file(aligned, ref_hdr, Path(args.output), fmt=args.format)
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L679-L688)
+[Source](../../../../backend/cli.py#L680-L689)
 
 ## `cmd_nsg`
 
@@ -619,7 +619,7 @@ saved = _save_file(out, tgt_hdr, Path(args.output), fmt=args.format)
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L691-L697)
+[Source](../../../../backend/cli.py#L692-L698)
 
 ## `cmd_drizzle`
 
@@ -637,7 +637,7 @@ if len(paths) < 2:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L700-L712)
+[Source](../../../../backend/cli.py#L701-L713)
 
 ## `build_parser`
 
@@ -655,7 +655,7 @@ parser = argparse.ArgumentParser(
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L715-L996)
+[Source](../../../../backend/cli.py#L716-L1001)
 
 ## `_cmd_photometry`
 
@@ -673,7 +673,7 @@ else:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L999-L1035)
+[Source](../../../../backend/cli.py#L1004-L1045)
 
 ## `main`
 
@@ -691,4 +691,4 @@ except Exception:
 …
 ~~~
 
-[Source](../../../../backend/cli.py#L1038-L1045) · [Call site in test_delivery_regressions.py](../../../../backend/tests/test_delivery_regressions.py#L146)
+[Source](../../../../backend/cli.py#L1048-L1059) · [Call site in test_delivery_regressions.py](../../../../backend/tests/test_delivery_regressions.py#L146)

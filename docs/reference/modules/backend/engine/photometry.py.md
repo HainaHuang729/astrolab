@@ -53,12 +53,12 @@ def observation_metadata( headers: Sequence[dict[str, Any]], times_jd: Sequence[
 ## `run_differential_photometry_sequence`
 
 ```python
-def run_differential_photometry_sequence( frames: Sequence[np.ndarray], target_xy: tuple[float, float], comp_xys: Sequence[tuple[float, float]], comp_mags: Sequence[float] | None = None, check_xy: tuple[float, float] | None = None, times_jd: Sequence[float] | None = None, ap_radius: float | None = None, fwhm_scale: float = 2.85, sky_in_factor: float = 1.80, sky_out_factor: float = 2.65, target_name: str = "TARGET-VAR", filter_band: str = "V", obscode: str = "ALAB", ) -> dict[str, Any]
+def run_differential_photometry_sequence( frames: Sequence[np.ndarray], target_xy: tuple[float, float], comp_xys: Sequence[tuple[float, float]], comp_mags: Sequence[float] | None = None, check_xy: tuple[float, float] | None = None, times_jd: Sequence[float] | None = None, ap_radius: float | None = None, fwhm_scale: float = 2.85, sky_in_factor: float = 1.80, sky_out_factor: float = 2.65, target_name: str | None = None, filter_band: str = "V", obscode: str | None = None, chart: str | None = None, comp_label: str | None = None, check_label: str | None = None, ) -> dict[str, Any]
 ```
 
 > Execute cross-frame tracked ensemble differential photometry across a sequence of exposures.
 
-[Source](../../../../../backend/engine/photometry.py#L177-L293) · [Call site in test_v115.py](../../../../../backend/tests/test_v115.py#L166)
+[Source](../../../../../backend/engine/photometry.py#L177-L318) · [Call site in test_v115.py](../../../../../backend/tests/test_v115.py#L166)
 
 ## `export_light_curve_csv`
 
@@ -68,17 +68,17 @@ def export_light_curve_csv(points: Sequence[dict[str, Any]], filter_band: str | 
 
 > Export differential photometry table to standard CSV.
 
-[Source](../../../../../backend/engine/photometry.py#L296-L308)
+[Source](../../../../../backend/engine/photometry.py#L321-L335)
 
 ## `export_light_curve_aavso`
 
 ```python
-def export_light_curve_aavso( points: Sequence[dict[str, Any]], target_name: str = "TARGET-VAR", filter_band: str = "V", obscode: str = "ALAB", comp_label: str = "ENSEMBLE", check_label: str = "CHECK1", ) -> str
+def export_light_curve_aavso( points: Sequence[dict[str, Any]], target_name: str | None = None, filter_band: str = "V", obscode: str | None = None, comp_label: str | None = None, check_label: str | None = None, chart: str | None = None, ) -> str
 ```
 
-> Export light curve in official AAVSO Extended Format specification.
+> Write standardized AAVSO measurements with observer-supplied identifiers.
 
-[Source](../../../../../backend/engine/photometry.py#L311-L337)
+[Source](../../../../../backend/engine/photometry.py#L338-L381)
 
 ## `render_light_curve_png`
 
@@ -88,4 +88,4 @@ def render_light_curve_png( result: dict[str, Any], width: int = 840, height: in
 
 > Render dark-room publication light-curve chart (inverted astronomical magnitude axis + error bars).
 
-[Source](../../../../../backend/engine/photometry.py#L340-L396) · [Call site in test_v115.py](../../../../../backend/tests/test_v115.py#L191)
+[Source](../../../../../backend/engine/photometry.py#L384-L440) · [Call site in test_v115.py](../../../../../backend/tests/test_v115.py#L191)

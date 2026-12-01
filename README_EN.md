@@ -77,3 +77,5 @@ The photometry CLI reads FITS timestamps and filter metadata. Use `--times-jd` f
 
 ## Contributing & License
 Released under the [MIT License](LICENSE). Contributions and real camera RAW/FITS compatibility samples are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+WBPP reports incompatible calibration dimensions or channels. Photometry without catalog magnitudes produces a differential CSV. Standardized AAVSO output requires a catalog zero point and observing metadata. [Calibration and photometry examples](docs/examples/README.md#校准帧与测光零点的可复现实例)

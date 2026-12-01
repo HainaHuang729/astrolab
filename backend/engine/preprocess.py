@@ -53,6 +53,10 @@ def _optimize_dark_scale(base_light: np.ndarray, dark_signal: np.ndarray) -> flo
     return float(opt.x) if opt.success else 1.0
 
 
+class CalibrationShapeError(ValueError):
+    """A supplied calibration frame and the light use different pixel grids."""
+
+
 def calibrate_light(
     light: np.ndarray,
     master_bias: np.ndarray | None = None,
@@ -61,13 +65,21 @@ def calibrate_light(
     master_flat_dark: np.ndarray | None = None,
     dark_optimization: bool = False,
     pedestal: float = 0.0,
+    *,
+    light_name: str = "Light",
 ) -> np.ndarray:
     """Calibrate light frame with Bias, Dark (optional thermal scaling), Flat/FlatDark, and output pedestal."""
+    for role, master in (("Dark", master_dark), ("Bias", master_bias),
+                         ("Flat", master_flat), ("FlatDark", master_flat_dark)):
+        if master is not None and master.shape != light.shape:
+            raise CalibrationShapeError(
+                f"{light_name} {light.shape} 与 {role} 校准帧 {master.shape} 的尺寸或通道不匹配"
+            )
     work = light.astype(np.float32, copy=True)
 
-    if master_dark is not None and master_dark.shape == work.shape:
+    if master_dark is not None:
         if dark_optimization:
-            if master_bias is not None and master_bias.shape == work.shape:
+            if master_bias is not None:
                 work = work - master_bias
                 dark_sig = master_dark - master_bias
             else:
@@ -76,14 +88,14 @@ def calibrate_light(
             work = work - k * dark_sig
         else:
             work = work - master_dark
-    elif master_bias is not None and master_bias.shape == work.shape:
+    elif master_bias is not None:
         work = work - master_bias
 
-    if master_flat is not None and master_flat.shape == work.shape:
+    if master_flat is not None:
         flat_corr = master_flat.astype(np.float32, copy=True)
-        if master_flat_dark is not None and master_flat_dark.shape == flat_corr.shape:
+        if master_flat_dark is not None:
             flat_corr = np.maximum(flat_corr - master_flat_dark, 1e-4)
-        elif master_bias is not None and master_bias.shape == flat_corr.shape:
+        elif master_bias is not None:
             flat_corr = np.maximum(flat_corr - master_bias, 1e-4)
 
         if flat_corr.ndim == 2:
@@ -911,7 +923,7 @@ def run_wbpp_pipeline(
             fname,
         )
         cal = calibrate_light(
-            read_wbpp_frame(source),
+            read_wbpp_frame(source), light_name=fname,
             master_bias=master_bias,
             master_dark=master_dark,
             master_flat=master_flat,

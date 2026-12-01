@@ -185,9 +185,12 @@ def run_differential_photometry_sequence(
     fwhm_scale: float = 2.85,
     sky_in_factor: float = 1.80,
     sky_out_factor: float = 2.65,
-    target_name: str = "TARGET-VAR",
+    target_name: str | None = None,
     filter_band: str = "V",
-    obscode: str = "ALAB",
+    obscode: str | None = None,
+    chart: str | None = None,
+    comp_label: str | None = None,
+    check_label: str | None = None,
 ) -> dict[str, Any]:
     """Execute cross-frame tracked ensemble differential photometry across a sequence of exposures."""
     if not frames:
@@ -195,14 +198,20 @@ def run_differential_photometry_sequence(
     if not comp_xys:
         raise ValueError("差分孔径测光至少需要 1 颗参考星 (Comparison Star)")
 
+    if check_xy is not None and (check_xy == target_xy or check_xy in comp_xys):
+        raise ValueError("检验星应独立于目标星和参考星")
     n_frames = len(frames)
     n_comp = len(comp_xys)
-    c_mags = [float(m) for m in comp_mags] if comp_mags is not None else [12.0] * n_comp
-    if len(c_mags) != n_comp or not all(math.isfinite(m) for m in c_mags):
-        raise ValueError("每颗参考星必须对应一个有效星等")
-    # Ensemble zero-point magnitude corresponding to sum of reference fluxes
-    ens_ref_flux_norm = sum(10.0 ** (-0.4 * m) for m in c_mags)
-    m_ens_zero = -2.5 * math.log10(max(ens_ref_flux_norm, 1e-30))
+    # Without catalog magnitudes the only measurable quantity is the flux ratio.
+    m_ens_zero = 0.0
+    if comp_mags is not None:
+        c_mags = [float(m) for m in comp_mags]
+        if len(c_mags) != n_comp or not all(math.isfinite(m) for m in c_mags):
+            raise ValueError("每颗参考星必须对应一个有效星等")
+        # Factor out the brightest star to avoid overflow in the flux sum.
+        brightest = min(c_mags)
+        m_ens_zero = brightest - 2.5 * math.log10(sum(10 ** (-0.4 * (m - brightest)) for m in c_mags))
+    magnitude_type = "standardized" if comp_mags is not None else "differential"
 
     if times_jd is None:
         raise ValueError("每帧必须提供观测 UTC JD")
@@ -252,10 +261,12 @@ def run_differential_photometry_sequence(
         mag_err = 1.0857362 * math.sqrt(max(rel_var, 1e-12))
 
         check_mag: float | None = None
+        instrumental_check_mag = None
         if check_xy is not None:
             cur_kx, cur_ky, _ = track_centroid_subpixel(plane, cur_kx, cur_ky)
             k_phot = measure_aperture_flux(plane, cur_kx, cur_ky, ap_radius=r_ap, sky_in=r_in, sky_out=r_out)
             k_flux = max(k_phot["flux"], 1e-9)
+            instrumental_check_mag = -2.5 * math.log10(k_flux)
             check_mag = round(-2.5 * math.log10(k_flux / max(ens_flux, 1e-12)) + m_ens_zero, 5)
 
         cloud_trans = ens_flux / max(ens_flux_0, 1e-9)
@@ -265,8 +276,11 @@ def run_differential_photometry_sequence(
                 "jd": round(jds[idx], 6),
                 "rel_hours": round((jds[idx] - jd0) * 24.0, 5),
                 "mag": round(diff_mag, 5),
+                "magnitude_type": magnitude_type,
                 "mag_err": round(mag_err, 5),
                 "check_mag": check_mag,
+                "instrumental_check_mag": instrumental_check_mag,
+                "instrumental_comp_mag": -2.5 * math.log10(ens_flux) if n_comp == 1 else None,
                 "fwhm_px": round(med_fwhm, 3),
                 "aperture_px": round(r_ap, 2),
                 "cloud_transmission": round(cloud_trans, 4),
@@ -278,10 +292,19 @@ def run_differential_photometry_sequence(
 
     mags = [p["mag"] for p in points]
     csv_text = export_light_curve_csv(points, filter_band=filter_band)
-    aavso_text = export_light_curve_aavso(points, target_name=target_name, filter_band=filter_band, obscode=obscode)
+    aavso_text = None
+    try:
+        aavso_text = export_light_curve_aavso(
+            points, target_name=target_name, filter_band=filter_band, obscode=obscode,
+            chart=chart, comp_label="ENSEMBLE" if n_comp > 1 else comp_label, check_label=check_label,
+        )
+        export_error = None
+    except ValueError as exc:
+        # CSV and plots remain available even when a submission has incomplete metadata.
+        export_error = str(exc)
 
     return {
-        "target_name": target_name,
+        "target_name": target_name or "TARGET",
         "filter_band": filter_band,
         "n_frames": n_frames,
         "n_comp_stars": n_comp,
@@ -290,6 +313,8 @@ def run_differential_photometry_sequence(
         "points": points,
         "csv": csv_text,
         "aavso": aavso_text,
+        "aavso_unavailable_reason": export_error,
+        "magnitude_type": magnitude_type,
     }
 
 
@@ -298,25 +323,41 @@ def export_light_curve_csv(points: Sequence[dict[str, Any]], filter_band: str | 
     lines = ["JD,RelHours,Mag,MagErr,CheckMag,FWHM_px,Aperture_px,CloudTransmission,SNR"]
     if filter_band is not None:
         lines[0] += ",Filter"
+    lines[0] += ",MagnitudeType"
     for p in points:
         km = "" if p.get("check_mag") is None else f"{p['check_mag']:.5f}"
         lines.append(
             f"{p['jd']:.6f},{p['rel_hours']:.5f},{p['mag']:.5f},{p['mag_err']:.5f},"
             f"{km},{p['fwhm_px']:.3f},{p['aperture_px']:.2f},{p['cloud_transmission']:.4f},{p['snr']:.2f}"
             + (f",{filter_band}" if filter_band is not None else "")
+            + f",{p.get('magnitude_type', 'unknown')}"
         )
     return "\n".join(lines) + "\n"
 
 
 def export_light_curve_aavso(
     points: Sequence[dict[str, Any]],
-    target_name: str = "TARGET-VAR",
+    target_name: str | None = None,
     filter_band: str = "V",
-    obscode: str = "ALAB",
-    comp_label: str = "ENSEMBLE",
-    check_label: str = "CHECK1",
+    obscode: str | None = None,
+    comp_label: str | None = None,
+    check_label: str | None = None,
+    chart: str | None = None,
 ) -> str:
-    """Export light curve in official AAVSO Extended Format specification."""
+    """Write standardized AAVSO measurements with observer-supplied identifiers."""
+    if not points or any(p.get("magnitude_type") != "standardized" for p in points):
+        raise ValueError("AAVSO 标准星等需要参考星表星等 (--comp-mags)。差分结果可导出 CSV。")
+    if not all((target_name, obscode, chart, comp_label)):
+        raise ValueError("AAVSO 需要目标名称 (--name)、观测者代码 (--obscode)、星表编号 (--chart) 和参考星标识 (--comp-label)。")
+    measured_check = all(p.get("check_mag") is not None for p in points)
+    if (comp_label == "ENSEMBLE" or check_label) and not measured_check:
+        raise ValueError("AAVSO 集合测光需独立检验星坐标 (--check) 和标识 (--check-label)。")
+    if measured_check and not check_label:
+        raise ValueError("请提供实测检验星的标识 (--check-label)。")
+    check_label = check_label or "na"
+    for value in (target_name, filter_band, obscode, chart, comp_label, check_label):
+        if not value.strip() or any(c in value for c in ",\r\n"):
+            raise ValueError("AAVSO 标识不能为空或含分隔符、换行。")
     header = [
         "#TYPE=EXTENDED",
         f"#OBSCODE={obscode}",
@@ -328,11 +369,14 @@ def export_light_curve_aavso(
     ]
     rows = []
     for p in points:
-        kmag = f"{p['check_mag']:.4f}" if p.get("check_mag") is not None else "na"
+        check = p.get("check_mag" if comp_label == "ENSEMBLE" else "instrumental_check_mag")
+        kmag = f"{check:.4f}" if check is not None else "na"
+        comp = p.get("instrumental_comp_mag")
+        cmag = f"{comp:.4f}" if comp is not None else "na"
         note = f"FWHM={p['fwhm_px']:.2f}px;TRANS={p['cloud_transmission']:.3f}"
         rows.append(
             f"{target_name},{p['jd']:.6f},{p['mag']:.4f},{p['mag_err']:.4f},{filter_band},"
-            f"NO,STD,{comp_label},na,{check_label},{kmag},na,1,X115,{note}"
+            f"NO,STD,{comp_label},{cmag},{check_label},{kmag},na,na,{chart},{note}"
         )
     return "\n".join(header + rows) + "\n"
 

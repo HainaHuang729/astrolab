@@ -164,7 +164,9 @@ def test_photometry_cli_preserves_real_times_and_filter(tmp_path, capsys):
     later.write_bytes(fits_bytes(frame, **{"DATE-OBS": "2026-09-01T12:07:00", "EXPTIME": 20.0, "FILTER": "R"}))
     earlier.write_bytes(fits_bytes(frame, **{"MJD-AVG": Time("2026-09-01T12:00:10").mjd, "FILTER": "R"}))
     table, report = tmp_path / "curve.csv", tmp_path / "aavso.txt"
-    assert cli(["photometry", str(later), str(earlier), "--csv", str(table), "--aavso", str(report)]) == 0
+    assert cli(["photometry", str(later), str(earlier), "--comps", "20,22", "--comp-mags", "10",
+                "--name", "SYNTHETIC", "--obscode", "TEST", "--chart", "SYNTHETIC", "--comp-label", "C1",
+                "--csv", str(table), "--aavso", str(report)]) == 0
     with table.open() as stream:
         rows = list(csv.DictReader(stream))
     expected = Time(["2026-09-01T12:00:10", "2026-09-01T12:07:10"]).jd
@@ -287,3 +289,59 @@ def test_ser_qa_sends_original_16bit_pixels_to_the_upload_pipeline(tmp_path, mon
     monkeypatch.setattr(v95_routes, "run_lucky_imaging_pipeline", verify_uploaded_frames)
     result = check_planetary_video(source, expected_ser_depth=16)
     assert result["source_pixel_depth"] == 16 and result["shape"] == [80, 96]
+
+def test_photometry_calibration_and_report_metadata(tmp_path, client, capsys):
+    from examples.measurement_inputs import write_inputs
+
+    write_inputs(tmp_path)
+    frames = [tmp_path / f"stars{i}.fits" for i in range(2)]
+    args = ["photometry", *(str(f) for f in frames), "--target", "20,45", "--comps", "70,45"]
+    table, report = tmp_path / "curve.csv", tmp_path / "report.txt"
+    assert cli(args + ["--csv", str(table)]) == 0
+    with table.open() as stream:
+        row = next(csv.DictReader(stream))
+    assert row["MagnitudeType"] == "differential" and float(row["Mag"]) == pytest.approx(0, abs=1e-4)
+    assert cli(args + ["--aavso", str(report)]) == 1
+    assert "--comp-mags" in capsys.readouterr().err
+    assert not report.exists()
+
+    doc_ids = [upload(client, f.name, f.read_bytes()) for f in frames]
+    response = client.post("/api/v115/photometry/run-docs", json={
+        "doc_ids": doc_ids, "target_xy": [20, 45], "comp_xys": [[70, 45]],
+    })
+    assert response.is_success, response.text
+    assert response.json()["magnitude_type"] == "differential"
+    assert response.json()["aavso"] is None
+
+    assert cli(args + ["--comp-mags", "10", "--comp-label", "C1", "--chart", "TESTCHART",
+                       "--obscode", "TEST", "--name", "SYNTHETIC", "--aavso", str(report)]) == 0
+    measurement = [row.split(",") for row in report.read_text().splitlines() if not row.startswith("#")][0]
+    assert measurement[2] == "10.0000" and measurement[6:8] == ["STD", "C1"]
+    assert measurement[9:11] == ["na", "na"]
+    assert measurement[13] == "TESTCHART"
+
+
+def test_stack_rejects_mismatched_calibration_frames(tmp_path, capsys, client):
+    from examples.measurement_inputs import write_inputs
+
+    write_inputs(tmp_path)
+    stack = ["stack", "--lights", str(tmp_path / "light.fits"), "--no-align", "--no-cosmetic",
+             "--method", "average", "--equal-weights"]
+    master = tmp_path / "master.fits"
+    assert cli(stack + ["--darks", str(tmp_path / "dark.fits"), "-o", str(master)]) == 0
+    np.testing.assert_allclose(fits.getdata(master), 0.375)
+    for role in ("--darks", "--biases", "--flats", "--flat-darks"):
+        target = tmp_path / f"invalid-{role}.fits"
+        assert cli(stack + [role, str(tmp_path / "other-dark.fits"), "-o", str(target)]) == 1
+        message = capsys.readouterr().err
+        assert "light.fits" in message and "(32, 32)" in message and "(16, 16)" in message
+        assert not target.exists()
+
+
+    lights, darks = tmp_path / "lights", tmp_path / "darks"
+    lights.mkdir()
+    darks.mkdir()
+    (lights / "light.fits").write_bytes((tmp_path / "light.fits").read_bytes())
+    (darks / "dark.fits").write_bytes((tmp_path / "other-dark.fits").read_bytes())
+    response = client.post("/api/stacking/wbpp-local", json={"lights_dir": str(lights), "darks_dir": str(darks)})
+    assert response.status_code == 422 and "Dark" in response.json()["detail"]

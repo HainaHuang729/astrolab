@@ -18,7 +18,7 @@ for file in files or []:
 …
 ~~~
 
-[Source](../../../../../backend/api/stacking.py#L28-L39)
+[Source](../../../../../backend/api/stacking.py#L29-L40)
 
 ## `_decode_uploads`
 
@@ -33,7 +33,7 @@ paths = await spool_wbpp_uploads(files, staging.root)
 return await run_in_threadpool(staging.stage, paths, raw_cfa=raw_cfa)
 ~~~
 
-[Source](../../../../../backend/api/stacking.py#L42-L48)
+[Source](../../../../../backend/api/stacking.py#L43-L49)
 
 ## `run_stacking`
 
@@ -51,7 +51,7 @@ try:
 …
 ~~~
 
-[Source](../../../../../backend/api/stacking.py#L52-L188)
+[Source](../../../../../backend/api/stacking.py#L53-L189)
 
 ## `_directory_paths`
 
@@ -69,7 +69,7 @@ if not path.is_dir():
 …
 ~~~
 
-[Source](../../../../../backend/api/stacking.py#L211-L220)
+[Source](../../../../../backend/api/stacking.py#L212-L221)
 
 ## `run_wbpp_local`
 
@@ -79,7 +79,7 @@ def run_wbpp_local(req: LocalWBPPRequest) -> dict[str, Any]
 
 > Run WBPP directly from local macOS disk directories without browser file uploads.
 
-[Source](../../../../../backend/api/stacking.py#L224-L265)
+[Source](../../../../../backend/api/stacking.py#L225-L269)
 
 ## `run_stacking_demo`
 
@@ -89,4 +89,4 @@ def run_stacking_demo( integration_method: str = "winsorized_sigma", sigma_low: 
 
 > Generate a synthetic 5-light + calibration dataset (with satellite trail) and stack it.
 
-[Source](../../../../../backend/api/stacking.py#L269-L324)
+[Source](../../../../../backend/api/stacking.py#L273-L328)

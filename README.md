@@ -94,3 +94,5 @@ WBPP 将中间帧暂存到磁盘。流程采用共同的 FITS 像素缩放，主
 
 ## 致谢与社区参与
 欢迎通过 [Issues](https://github.com/HainaHuang729/astrolab/issues) 提交 Bug 或各品牌相机 RAW / 非标 FITS 兼容样本，贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+WBPP 会在主校准帧的尺寸或通道不匹配时报错。没有参考星表星等时，测光导出相对星等 CSV。生成标准 AAVSO 报告请指定星表零点和观测元数据。 [校准与测光示例](docs/examples/README.md#校准帧与测光零点的可复现实例)

@@ -32,6 +32,7 @@ from backend.engine.mgc import (
 from backend.engine.mosaic import stitch_mosaic
 from backend.engine.pipeline import AUTO_PRESETS, execute_recipe
 from backend.engine.preprocess import (
+    CalibrationShapeError,
     drizzle_integrate_drop_shrink,
     measure_subframe_quality,
     normalized_scale_gradient,
@@ -986,8 +987,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_phot.add_argument("--times-jd", nargs="+", type=float, help="按输入顺序指定各帧曝光中点的 UTC JD")
     p_phot.add_argument("--filter", dest="filter_band", help="覆盖 FITS FILTER 波段")
     p_phot.add_argument("--comp-mags", nargs="+", type=float, help="按参考星顺序指定星等")
-    p_phot.add_argument("--obscode", default="ALAB", help="AAVSO 观测者代码")
-    p_phot.add_argument("--name", default="TARGET-VAR", help="AAVSO 目标星名称")
+    p_phot.add_argument("--chart", help="AAVSO 比较星序列或星表名称")
+    p_phot.add_argument("--comp-label", help="单颗参考星在星表上的标识")
+    p_phot.add_argument("--check", help="独立检验星坐标 x,y")
+    p_phot.add_argument("--check-label", help="检验星的星表标识")
+    p_phot.add_argument("--obscode", help="AAVSO 观测者代码")
+    p_phot.add_argument("--name", help="AAVSO 目标星名称")
     p_phot.add_argument("--csv", default=None, help="导出 CSV 路径")
     p_phot.add_argument("--aavso", default=None, help="导出 AAVSO Extended 路径")
     p_phot.add_argument("--plot", default=None, help="导出 PNG 光变曲线图路径")
@@ -1016,11 +1021,16 @@ def _cmd_photometry(args: argparse.Namespace) -> int:
             res = run_differential_photometry_sequence(
                 [frames[i] for i in order], target_xy=txy, comp_xys=cxys,
                 comp_mags=args.comp_mags, times_jd=[times_jd[i] for i in order],
-                target_name=args.name, filter_band=band, obscode=args.obscode,
+                target_name=args.name, filter_band=band, obscode=args.obscode, chart=args.chart,
+                comp_label=args.comp_label, check_label=args.check_label,
+                check_xy=_parse_xy(args.check) if args.check else None,
             )
         except (ValueError, OSError) as exc:
             print(f"测光失败: {exc}", file=sys.stderr)
             return 1
+    if args.aavso and res["aavso"] is None:
+        print(res["aavso_unavailable_reason"], file=sys.stderr)
+        return 1
     if args.csv:
         Path(args.csv).write_text(res["csv"], encoding="utf-8")
     if args.aavso:
@@ -1042,7 +1052,11 @@ def main(argv: list[str] | None = None) -> int:
         pass
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except CalibrationShapeError as exc:
+        print(f"校准失败: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

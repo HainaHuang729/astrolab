@@ -2,7 +2,7 @@
 
 [Documentation home](../Documentation.md) · [Feature examples](../examples/README.md)
 
-Reference entries for **1,052** named functions, methods, and native declarations in **82** first-party source files. Each entry includes a signature and source link. Descriptions quote source comments. Definitions without comments show a short implementation excerpt where available. Example and test links resolve explicit imports.
+Reference entries for **1,053** named functions, methods, and native declarations in **83** first-party source files. Each entry includes a signature and source link. Descriptions quote source comments. Definitions without comments show a short implementation excerpt where available. Example and test links resolve explicit imports.
 
 The reference includes internal helpers for contributors. Test definitions, imported fixtures, vendored dependencies, generated sources and anonymous callbacks are outside this index. A declaration and its implementation can both appear.
 
@@ -75,6 +75,7 @@ The reference includes internal helpers for contributors. Test definitions, impo
 
 ## examples
 
+- [examples/measurement_inputs.py](modules/examples/measurement_inputs.py.md) (1)
 - [examples/process_registry_demo.py](modules/examples/process_registry_demo.py.md) (3)
 
 ## frontend

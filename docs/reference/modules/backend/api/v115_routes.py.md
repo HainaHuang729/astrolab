@@ -14,7 +14,7 @@ Implementation excerpt
 return discover_and_register_plugins(force_reload=False)
 ~~~
 
-[Source](../../../../../backend/api/v115_routes.py#L47-L48)
+[Source](../../../../../backend/api/v115_routes.py#L50-L51)
 
 ## `reload_plugins_endpoint`
 
@@ -28,7 +28,7 @@ Implementation excerpt
 return discover_and_register_plugins(force_reload=True)
 ~~~
 
-[Source](../../../../../backend/api/v115_routes.py#L52-L53)
+[Source](../../../../../backend/api/v115_routes.py#L55-L56)
 
 ## `install_plugin_endpoint`
 
@@ -46,7 +46,7 @@ except PluginSecurityError as exc:
 …
 ~~~
 
-[Source](../../../../../backend/api/v115_routes.py#L57-L69)
+[Source](../../../../../backend/api/v115_routes.py#L60-L72)
 
 ## `run_photometry_on_docs_endpoint`
 
@@ -64,7 +64,7 @@ try:
 …
 ~~~
 
-[Source](../../../../../backend/api/v115_routes.py#L73-L95)
+[Source](../../../../../backend/api/v115_routes.py#L76-L98)
 
 ## `run_demo_exoplanet_transit_endpoint`
 
@@ -74,4 +74,4 @@ def run_demo_exoplanet_transit_endpoint(n_frames: int = 40) -> dict[str, Any]
 
 > Synthesize a realistic 40-frame exoplanet transit sequence with seeing & thin clouds and measure it.
 
-[Source](../../../../../backend/api/v115_routes.py#L99-L159)
+[Source](../../../../../backend/api/v115_routes.py#L102-L162)

@@ -276,3 +276,24 @@ ImageBlend 多混合模式 32-bit 图像融合。
 | 百帧流式校准、离线星表 | 先用小型数据验证条带归约；加载离线星表后，用带 WCS 的星场检查是否可以查询定标星。 | [流式和 XPSD 样例](../../backend/tests/test_v110.py) |
 | 插件与差分测光 | 运行上面的测光演示导出 CSV。用所链接的最小插件和测试目录检查注册入口。 | [插件与测光样例](../../backend/tests/test_v115.py) |
 | 延迟、GPU 与打包 | 在 Apple Silicon 上运行 `make release-check`。报告包含性能、内存、界面和本地构建结果。 | [CI 发布门禁](../../.github/workflows/release-check.yml) |
+
+### 校准帧与测光零点的可复现实例
+
+从仓库根目录准备一组新目录中的合成 FITS 文件。
+
+```sh
+d=$(mktemp -d)
+.venv/bin/python examples/measurement_inputs.py "$d"
+./astrolab photometry "$d"/stars*.fits --target 20,45 --comps 70,45 --csv "$d/relative.csv"
+./astrolab photometry "$d"/stars*.fits --target 20,45 --comps 70,45 --comp-mags 10 --comp-label C1 --name SYNTHETIC --obscode TEST --chart TESTCHART --aavso "$d/test-report.txt"
+```
+
+两颗合成星等亮。第一条测光命令的 CSV 给出 `Mag=0.00000`、`MagnitudeType=differential`，量的是目标相对参考星总流量的星等差。第二条给参考星设置 10 等零点，报告给出 `10.0000`、`MTYPE=STD`、`CNAME=C1` 和 `CHART=TESTCHART`。示例中的观测者和星表编号只标识合成数据。真实观测请填写实际的观测者代码、序列表编号及参考星标识。使用多颗参考星导出 AAVSO 时，另用 `--check x,y --check-label ID` 提供独立检验星。缺少星表零点时请求 `--aavso` 会返回错误。
+
+```sh
+./astrolab stack --lights "$d/light.fits" --darks "$d/dark.fits" --no-align --no-cosmetic --equal-weights --method average -o "$d/master.fits"
+.venv/bin/python -c 'from astropy.io import fits; import sys; print(fits.getdata(sys.argv[1]).mean())' "$d/master.fits"
+./astrolab stack --lights "$d/light.fits" --darks "$d/other-dark.fits" -o "$d/bad-master.fits"
+```
+
+相同尺寸的亮场和暗场产生均值为 `0.375` 的主帧。最后一条刻意使用 16×16 暗场配 32×32 亮场，会列出不匹配的尺寸并以状态 1 退出。偏置场、平场和暗平场同样需要与亮场的像素网格和通道一致。

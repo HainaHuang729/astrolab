@@ -39,12 +39,12 @@ return float(np.mean(np.abs(hp_l - float(k) * hp_d)))
 ## `calibrate_light`
 
 ```python
-def calibrate_light( light: np.ndarray, master_bias: np.ndarray | None = None, master_dark: np.ndarray | None = None, master_flat: np.ndarray | None = None, master_flat_dark: np.ndarray | None = None, dark_optimization: bool = False, pedestal: float = 0.0, ) -> np.ndarray
+def calibrate_light( light: np.ndarray, master_bias: np.ndarray | None = None, master_dark: np.ndarray | None = None, master_flat: np.ndarray | None = None, master_flat_dark: np.ndarray | None = None, dark_optimization: bool = False, pedestal: float = 0.0, *, light_name: str = "Light", ) -> np.ndarray
 ```
 
 > Calibrate light frame with Bias, Dark (optional thermal scaling), Flat/FlatDark, and output pedestal.
 
-[Source](../../../../../backend/engine/preprocess.py#L56-L100) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L51)
+[Source](../../../../../backend/engine/preprocess.py#L60-L112) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L51)
 
 ## `cosmetic_correction`
 
@@ -54,7 +54,7 @@ def cosmetic_correction( img: np.ndarray, hot_sigma: float = 5.0, cold_sigma: fl
 
 > Detect and replace isolated hot/cold pixels with 3x3 local median.
 
-[Source](../../../../../backend/engine/preprocess.py#L103-L121)
+[Source](../../../../../backend/engine/preprocess.py#L115-L133)
 
 ## `cosmetic_correction._clean_plane`
 
@@ -72,7 +72,7 @@ bad = (diff > float(hot_sigma) * mad) | (diff < -float(cold_sigma) * mad)
 …
 ~~~
 
-[Source](../../../../../backend/engine/preprocess.py#L109-L114)
+[Source](../../../../../backend/engine/preprocess.py#L121-L126)
 
 ## `debayer`
 
@@ -82,7 +82,7 @@ def debayer(mono_img: np.ndarray, pattern: str = "RGGB") -> np.ndarray
 
 > Debayer a 2D Bayer CFA float32 frame into RGB float32 using OpenCV.
 
-[Source](../../../../../backend/engine/preprocess.py#L124-L139) · [Call site in test_all.py](../../../../../backend/tests/test_all.py#L202)
+[Source](../../../../../backend/engine/preprocess.py#L136-L151) · [Call site in test_all.py](../../../../../backend/tests/test_all.py#L202)
 
 ## `detect_stars`
 
@@ -92,7 +92,7 @@ def detect_stars( img: np.ndarray, threshold_sigma: float = 5.5, max_stars: int 
 
 > Detect stars with subpixel centroids, flux, FWHM, and elongation eccentricity.
 
-[Source](../../../../../backend/engine/preprocess.py#L142-L212) · [Call site in test_v5.py](../../../../../backend/tests/test_v5.py#L151)
+[Source](../../../../../backend/engine/preprocess.py#L154-L224) · [Call site in test_v5.py](../../../../../backend/tests/test_v5.py#L151)
 
 ## `measure_subframe_quality`
 
@@ -102,7 +102,7 @@ def measure_subframe_quality(img: np.ndarray, stars: list[dict[str, float]] | No
 
 > Compute SubframeSelector-style metrics (FWHM, eccentricity, noise MAD, quality score).
 
-[Source](../../../../../backend/engine/preprocess.py#L215-L252) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L42) · [Call site in test_v5.py](../../../../../backend/tests/test_v5.py#L135)
+[Source](../../../../../backend/engine/preprocess.py#L227-L264) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L42) · [Call site in test_v5.py](../../../../../backend/tests/test_v5.py#L135)
 
 ## `evaluate_subframe_formula`
 
@@ -112,7 +112,7 @@ def evaluate_subframe_formula(formula: str, metrics: dict[str, Any]) -> float
 
 > Safely evaluate a custom SubframeSelector weight expression using AST node whitelisting.
 
-[Source](../../../../../backend/engine/preprocess.py#L276-L332) · [Call site in test_v7.py](../../../../../backend/tests/test_v7.py#L176)
+[Source](../../../../../backend/engine/preprocess.py#L288-L344) · [Call site in test_v7.py](../../../../../backend/tests/test_v7.py#L176)
 
 ## `evaluate_subframe_formula._eval`
 
@@ -130,7 +130,7 @@ if isinstance(node, ast.Constant):
 …
 ~~~
 
-[Source](../../../../../backend/engine/preprocess.py#L301-L327)
+[Source](../../../../../backend/engine/preprocess.py#L313-L339)
 
 ## `_triangle_descriptors`
 
@@ -140,7 +140,7 @@ def _triangle_descriptors(stars: list[dict[str, float]], limit: int = 28) -> tup
 
 > Compute scale- and rotation-invariant triangle side-ratio features.
 
-[Source](../../../../../backend/engine/preprocess.py#L335-L363)
+[Source](../../../../../backend/engine/preprocess.py#L347-L375)
 
 ## `align_frame`
 
@@ -150,7 +150,7 @@ def align_frame( target: np.ndarray, ref_stars: list[dict[str, float]], target_s
 
 > Register target frame onto reference star positions via triangle invariants + RANSAC.
 
-[Source](../../../../../backend/engine/preprocess.py#L366-L456)
+[Source](../../../../../backend/engine/preprocess.py#L378-L468)
 
 ## `align_frame_tps`
 
@@ -160,7 +160,7 @@ def align_frame_tps( target: np.ndarray, ref_stars: list[dict[str, float]], targ
 
 > 2-stage alignment: RANSAC similarity + 2D Thin-Plate Spline (TPS) non-rigid distortion correction.
 
-[Source](../../../../../backend/engine/preprocess.py#L459-L534) · [Call site in test_v5.py](../../../../../backend/tests/test_v5.py#L151)
+[Source](../../../../../backend/engine/preprocess.py#L471-L546) · [Call site in test_v5.py](../../../../../backend/tests/test_v5.py#L151)
 
 ## `local_normalize`
 
@@ -170,7 +170,7 @@ def local_normalize( target: np.ndarray, reference: np.ndarray, scale_px: int = 
 
 > Match target frame's large-scale sky gradient & contrast to reference frame (LocalNormalization).
 
-[Source](../../../../../backend/engine/preprocess.py#L537-L579) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L72)
+[Source](../../../../../backend/engine/preprocess.py#L549-L591) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L72)
 
 ## `local_normalize._smooth_bg`
 
@@ -188,7 +188,7 @@ clipped = np.where(active, np.minimum(plane, med + 2.5 * mad), med).astype(np.fl
 …
 ~~~
 
-[Source](../../../../../backend/engine/preprocess.py#L554-L565)
+[Source](../../../../../backend/engine/preprocess.py#L566-L577)
 
 ## `local_normalize._norm_plane`
 
@@ -206,7 +206,7 @@ out_p = bg_r + (t_p - bg_t) * gain
 …
 ~~~
 
-[Source](../../../../../backend/engine/preprocess.py#L567-L572)
+[Source](../../../../../backend/engine/preprocess.py#L579-L584)
 
 ## `integrate_frames`
 
@@ -216,7 +216,7 @@ def integrate_frames( frames: list[np.ndarray], method: str = "winsorized_sigma"
 
 > Stack aligned frames: Average, Median, FastIntegration, Sigma Clip, or Winsorized Sigma Clip.
 
-[Source](../../../../../backend/engine/preprocess.py#L582-L739) · [Call site in test_v110.py](../../../../../backend/tests/test_v110.py#L46) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L74) · [Call site in test_v4.py](../../../../../backend/tests/test_v4.py#L100)
+[Source](../../../../../backend/engine/preprocess.py#L594-L751) · [Call site in test_v110.py](../../../../../backend/tests/test_v110.py#L46) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L74) · [Call site in test_v4.py](../../../../../backend/tests/test_v4.py#L100)
 
 ## `drizzle_integrate`
 
@@ -226,7 +226,7 @@ def drizzle_integrate( frames: Sequence[FrameSource], scale: int = 2, method: st
 
 > 2x Fast Drizzle upsampled Lanczos integration for sub-pixel detail recovery.
 
-[Source](../../../../../backend/engine/preprocess.py#L742-L768) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L94)
+[Source](../../../../../backend/engine/preprocess.py#L754-L780) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L94)
 
 ## `cfa_drizzle_integrate`
 
@@ -236,7 +236,7 @@ def cfa_drizzle_integrate( cfa_frames: Sequence[FrameSource], matrices: list[np.
 
 > True CFA Bayer Drizzle: splat raw R/G/B photosites directly into upsampled RGB grid without pre-debayer blur.
 
-[Source](../../../../../backend/engine/preprocess.py#L771-L848) · [Call site in test_v45.py](../../../../../backend/tests/test_v45.py#L103)
+[Source](../../../../../backend/engine/preprocess.py#L783-L860) · [Call site in test_v45.py](../../../../../backend/tests/test_v45.py#L103)
 
 ## `run_wbpp_pipeline`
 
@@ -246,7 +246,7 @@ def run_wbpp_pipeline( light_items: list[tuple[str, FrameSource]], darks: list[F
 
 > Execute full WBPP 3.0: Calibration -> Cosmetic -> Debayer / CFA Drizzle -> SubframeSelector -> Alignment -> LocalNorm -> Integration/Drizzle.
 
-[Source](../../../../../backend/engine/preprocess.py#L851-L1119) · [Call site in test_all.py](../../../../../backend/tests/test_all.py#L179) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L78) · [Call site in test_v7.py](../../../../../backend/tests/test_v7.py#L183)
+[Source](../../../../../backend/engine/preprocess.py#L863-L1131) · [Call site in test_all.py](../../../../../backend/tests/test_all.py#L179) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L78) · [Call site in test_v7.py](../../../../../backend/tests/test_v7.py#L183)
 
 ## `run_wbpp_pipeline.master_frame`
 
@@ -264,7 +264,7 @@ if scratch_dir is None:
 …
 ~~~
 
-[Source](../../../../../backend/engine/preprocess.py#L885-L891)
+[Source](../../../../../backend/engine/preprocess.py#L897-L903)
 
 ## `run_wbpp_pipeline.stage`
 
@@ -278,7 +278,7 @@ Implementation excerpt
 return save_wbpp_frame(scratch_dir / f"{kind}_{idx}.npy", pixels) if scratch_dir else pixels
 ~~~
 
-[Source](../../../../../backend/engine/preprocess.py#L893-L894)
+[Source](../../../../../backend/engine/preprocess.py#L905-L906)
 
 ## `_norm_filter_name`
 
@@ -293,7 +293,7 @@ f = str(header.get("FILTER") or header.get("FILTER1") or "").strip()
 return f.upper() if f else "LIGHT"
 ~~~
 
-[Source](../../../../../backend/engine/preprocess.py#L1122-L1124)
+[Source](../../../../../backend/engine/preprocess.py#L1134-L1136)
 
 ## `_parse_exptime`
 
@@ -311,7 +311,7 @@ for k in ("EXPTIME", "EXPOSURE"):
 …
 ~~~
 
-[Source](../../../../../backend/engine/preprocess.py#L1127-L1134)
+[Source](../../../../../backend/engine/preprocess.py#L1139-L1146)
 
 ## `run_wbpp_grouped_pipeline`
 
@@ -321,7 +321,7 @@ def run_wbpp_grouped_pipeline( light_entries: list[tuple[str, FrameSource, dict[
 
 > Group lights by FITS FILTER, match Flats by filter and Darks by closest EXPTIME, and stack each group.
 
-[Source](../../../../../backend/engine/preprocess.py#L1137-L1191) · [Call site in test_v45.py](../../../../../backend/tests/test_v45.py#L119)
+[Source](../../../../../backend/engine/preprocess.py#L1149-L1203) · [Call site in test_v45.py](../../../../../backend/tests/test_v45.py#L119)
 
 ## `star_align_standalone`
 
@@ -331,7 +331,7 @@ def star_align_standalone( target: np.ndarray, reference: np.ndarray, distortion
 
 > Standalone PixInsight StarAlignment: register target frame onto reference frame.
 
-[Source](../../../../../backend/engine/preprocess.py#L1194-L1217) · [Call site in test_v65.py](../../../../../backend/tests/test_v65.py#L40)
+[Source](../../../../../backend/engine/preprocess.py#L1206-L1229) · [Call site in test_v65.py](../../../../../backend/tests/test_v65.py#L40)
 
 ## `normalized_scale_gradient`
 
@@ -341,7 +341,7 @@ def normalized_scale_gradient( target: np.ndarray, reference: np.ndarray, grid_n
 
 > NSG (NormalizedScaleGradient): match photometric stellar flux scale and smooth sky gradient.
 
-[Source](../../../../../backend/engine/preprocess.py#L1220-L1318) · [Call site in test_v65.py](../../../../../backend/tests/test_v65.py#L48)
+[Source](../../../../../backend/engine/preprocess.py#L1232-L1330) · [Call site in test_v65.py](../../../../../backend/tests/test_v65.py#L48)
 
 ## `drizzle_integrate_drop_shrink`
 
@@ -351,4 +351,4 @@ def drizzle_integrate_drop_shrink( frames: Sequence[FrameSource], shifts: list[t
 
 > True Fruchterman-Hook sub-pixel Drizzle integration with configurable drop shrink.
 
-[Source](../../../../../backend/engine/preprocess.py#L1321-L1421) · [Call site in test_v65.py](../../../../../backend/tests/test_v65.py#L59)
+[Source](../../../../../backend/engine/preprocess.py#L1333-L1433) · [Call site in test_v65.py](../../../../../backend/tests/test_v65.py#L59)

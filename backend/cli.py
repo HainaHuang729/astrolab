@@ -21,7 +21,7 @@ from backend.engine.bxt_lite import bxt_lite_deconvolution
 from backend.engine.catalog_db import get_catalog_db_stats, import_custom_csv, query_stars_cone
 from backend.engine.color import blend_images, continuum_subtract_blend, spfc_calibrate
 from backend.engine.diagnostics import aberration_inspector, render_tilt_heatmap_png, smart_advisor_diagnose
-from backend.engine.io_handler import SUPPORTED_IMAGE_EXTS, export_image_bytes, load_image_bytes
+from backend.engine.io_handler import FITS_EXTS, SUPPORTED_IMAGE_EXTS, convert_fits_bytes, export_image_bytes, load_image_bytes
 from backend.engine.macos_native import build_macos_app
 from backend.engine.mgc import (
     SURVEY_PRESETS,
@@ -258,6 +258,11 @@ def cmd_convert(args: argparse.Namespace) -> int:
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
     for f in files:
+        if args.to == "fits" and f.suffix.lower() in FITS_EXTS:
+            saved = out_dir / f"{f.stem}.fits"
+            saved.write_bytes(convert_fits_bytes(f.read_bytes()))
+            print(f"[CONVERT] {f.name} -> {saved}")
+            continue
         data, hdr = _load_file(f)
         saved = _save_file(
             data,

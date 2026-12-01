@@ -68,14 +68,17 @@ def _normalize_array_to_float32(arr: np.ndarray) -> np.ndarray:
             out = np.zeros_like(arr, dtype=np.float32)
     else:
         out = arr.astype(np.float32)
-        min_v = float(np.nanmin(out))
-        max_v = float(np.nanmax(out))
-        out = np.nan_to_num(out, nan=0.0, posinf=1.0, neginf=0.0)
+        finite = np.isfinite(out)
+        if not finite.any():
+            return np.zeros_like(out)
+        min_v = float(np.min(out, where=finite, initial=np.inf))
+        max_v = float(np.max(out, where=finite, initial=-np.inf))
+        out[~finite] = 0.0
         if min_v < 0.0 or max_v > 1.0:
             if 0.0 <= min_v and max_v <= 65535.0 and max_v > 1.5:
                 out = out / 65535.0
             elif max_v > min_v:
-                out = (out - min_v) / (max_v - min_v)
+                out[finite] = (out[finite].astype(np.float64) - min_v) / (max_v - min_v)
     return np.clip(out, 0.0, 1.0).astype(np.float32)
 
 
@@ -95,19 +98,41 @@ def _normalize_shape(arr: np.ndarray) -> np.ndarray:
     raise ValueError(f"不支持的图像维度: {arr.shape}")
 
 
+def _first_fits_image(hdul: fits.HDUList) -> Any:
+    for hdu in hdul:
+        if hdu.is_image and hdu.data is not None and hdu.data.ndim >= 2:
+            return hdu
+    raise ValueError("FITS 文件中未找到二维或三维图像数据")
+
+
+def _write_fits_image(data: np.ndarray, header: fits.Header) -> bytes:
+    # The data array already has physical pixel values. The new HDU writes its own
+    # storage scaling, axes and size, independent of the original representation.
+    for key in tuple(header.keys()):
+        if key in {"BSCALE", "BZERO", "BLANK", "CHECKSUM", "DATASUM", "PCOUNT", "GCOUNT"}:
+            header.remove(key, remove_all=True, ignore_missing=True)
+    buf = io.BytesIO()
+    fits.PrimaryHDU(data, header).writeto(buf)
+    return buf.getvalue()
+
+
+def convert_fits_bytes(raw_bytes: bytes) -> bytes:
+    """Write the first image as a FITS primary HDU in its original physical units."""
+    with fits.open(io.BytesIO(raw_bytes), memmap=False) as hdul:
+        target_hdu = _first_fits_image(hdul)
+        data = np.asarray(target_hdu.data)
+        if data.dtype.kind == "u" and data.dtype.itemsize == 2:
+            data = data.astype(np.float32)  # Every unsigned 16-bit sample is exact.
+        return _write_fits_image(data, target_hdu.header.copy())
+
+
 def _load_fits(raw_bytes: bytes) -> tuple[np.ndarray, dict[str, Any]]:
     with fits.open(io.BytesIO(raw_bytes), memmap=False) as hdul:
-        target_hdu = None
-        for hdu in hdul:
-            if hdu.data is not None and hdu.data.ndim >= 2:
-                target_hdu = hdu
-                break
-        if target_hdu is None:
-            raise ValueError("FITS 文件中未找到二维或三维图像数据")
+        target_hdu = _first_fits_image(hdul)
         data = _normalize_shape(np.asarray(target_hdu.data))
         data = _normalize_array_to_float32(data)
         header = {
-            str(k): str(v)
+            str(k): str(v) if isinstance(v, (complex, fits.card.Undefined)) else v
             for k, v in target_hdu.header.items()
             if k and k not in ("COMMENT", "HISTORY", "")
         }
@@ -723,7 +748,7 @@ def _build_xisf_bytes(data: np.ndarray, header: dict[str, Any]) -> bytes:
 
     fits_xml = "".join(
         f'<FITSKeyword name="{_xml_esc(k)}" value="{_xml_esc(str(v))}" comment=""/>'
-        for k, v in list(header.items())[:40]
+        for k, v in header.items()
     )
     header_placeholder_offset = 4096
     xml_template = (
@@ -770,9 +795,10 @@ def get_icc_profile_bytes(profile_name: str = "srgb") -> bytes | None:
     p = colorsync_map.get(name)
     if p is not None and p.exists():
         return p.read_bytes()
-    srgb_p = colorsync_map["srgb"]
-    if srgb_p.exists():
-        return srgb_p.read_bytes()
+    if p is None:
+        raise ValueError(f"Unknown ICC profile: {profile_name}")
+    if name != "srgb":
+        raise ValueError(f"ICC profile {profile_name} is unavailable on this system")
     return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 
 
@@ -787,24 +813,22 @@ def export_image_bytes(
     """Export image to requested format with optional ICC color profile, returning (bytes, media_type, ext)."""
     fmt_l = fmt.lower()
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
-    icc_bytes = get_icc_profile_bytes(icc_profile)
 
     if fmt_l == "fits":
         fits_data = work if work.ndim == 2 else np.transpose(work, (2, 0, 1))
-        hdu = fits.PrimaryHDU(fits_data.astype(np.float32))
+        fits_header = fits.Header()
         for k, v in header.items():
             if len(k) <= 8 and k.isascii() and k not in ("SIMPLE", "BITPIX", "NAXIS", "EXTEND"):
                 try:
-                    hdu.header[k] = str(v)[:68]
-                except Exception:
+                    fits_header[k] = v.item() if isinstance(v, np.generic) else v
+                except (TypeError, ValueError):
                     pass
-        buf = io.BytesIO()
-        hdu.writeto(buf, overwrite=True)
-        return buf.getvalue(), "application/fits", "fits"
+        return _write_fits_image(fits_data, fits_header), "application/fits", "fits"
 
     if fmt_l == "xisf":
         return _build_xisf_bytes(work, header), "application/octet-stream", "xisf"
 
+    icc_bytes = get_icc_profile_bytes(icc_profile) if work.ndim == 3 else None
     extratags = (
         [(34675, "B", len(icc_bytes), icc_bytes, False)]
         if icc_bytes is not None and work.ndim == 3

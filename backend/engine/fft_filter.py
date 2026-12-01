@@ -16,7 +16,7 @@ def _detect_periodic_peaks(
     dc_protect_radius: int = 12,
     threshold_sigma: float = 5.5,
     max_peaks: int = 32,
-) -> list[tuple[int, int, float]]:
+) -> list[tuple[int, int]]:
     """Detect narrowband periodic spikes in shifted 2D log-magnitude FFT spectrum."""
     h, w = mag_log.shape
     cy, cx = h // 2, w // 2
@@ -44,20 +44,19 @@ def _detect_periodic_peaks(
 
     scores = resid[ys, xs]
     order = np.argsort(-scores)
-    peaks: list[tuple[int, int, float]] = []
+    peaks: list[tuple[int, int]] = []
     # Deduplicate conjugate pairs by keeping upper/left half or tracking proximity
     for idx in order:
         py, px = int(ys[idx]), int(xs[idx])
-        sc = float(scores[idx])
         # Check if conjugate or close duplicate already recorded
         dup = False
         my, mx = (2 * cy - py) % h, (2 * cx - px) % w
-        for oy, ox, _ in peaks:
+        for oy, ox in peaks:
             if (abs(py - oy) <= 3 and abs(px - ox) <= 3) or (abs(my - oy) <= 3 and abs(mx - ox) <= 3):
                 dup = True
                 break
         if not dup:
-            peaks.append((py, px, sc))
+            peaks.append((py, px))
         if len(peaks) >= max_peaks:
             break
     return peaks
@@ -65,8 +64,7 @@ def _detect_periodic_peaks(
 
 def _build_notch_mask(
     shape: tuple[int, int],
-    peaks: list[tuple[int, int, float]],
-    notch_radius: float = 4.0,
+    notches: dict[tuple[int, int], float],
     dc_protect_radius: int = 12,
     strength: float = 1.0,
 ) -> np.ndarray:
@@ -74,23 +72,22 @@ def _build_notch_mask(
     h, w = shape
     cy, cx = h // 2, w // 2
     mask = np.ones((h, w), dtype=np.float32)
-    r = max(1.5, float(notch_radius))
     s = float(np.clip(strength, 0.0, 1.0))
-    if not peaks or s <= 0.0:
+    if not notches or s <= 0.0:
         return mask
 
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     dc_dist = np.hypot(xx - cx, yy - cy)
     dc_guard = np.clip((dc_dist - max(dc_protect_radius - 2, 1)) / 4.0, 0.0, 1.0).astype(np.float32)
 
-    two_r2 = 2.0 * r * r
-    for py, px, _ in peaks:
-        # Apply symmetric notch at (py, px) and its conjugate (2*cy - py, 2*cx - px)
-        for ty, tx in ((py, px), (2 * cy - py, 2 * cx - px)):
-            if 0 <= ty < h and 0 <= tx < w:
-                d2 = (yy - float(ty)) ** 2 + (xx - float(tx)) ** 2
-                atten = 1.0 - s * np.exp(-d2 / two_r2) * dc_guard
-                mask *= atten.astype(np.float32)
+    for (py, px), radius in notches.items():
+        r = max(1.5, radius)
+        conjugate = ((2 * cy - py) % h, (2 * cx - px) % w)
+        for ty, tx in sorted({(py, px), conjugate}):
+            dy, dx = np.abs(yy - ty), np.abs(xx - tx)
+            d2 = np.minimum(dy, h - dy) ** 2 + np.minimum(dx, w - dx) ** 2
+            atten = 1.0 - s * np.exp(-d2 / (2.0 * r * r)) * dc_guard
+            mask *= atten.astype(np.float32)
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
 
 
@@ -121,15 +118,20 @@ def fft_notch_filter(
     f_shift = np.fft.fftshift(np.fft.fft2((lum - med_bg).astype(np.float64)))
     mag_log = np.log1p(np.abs(f_shift)).astype(np.float32)
 
-    peaks: list[tuple[int, int, float]] = []
+    notches: dict[tuple[int, int], float] = {}
+
+    def add_notch(py: int, px: int, radius: float) -> None:
+        coordinate = (py % h, px % w)
+        conjugate = ((2 * cy - py) % h, (2 * cx - px) % w)
+        notches[min(coordinate, conjugate)] = radius
+
     if auto_detect:
-        peaks.extend(
-            _detect_periodic_peaks(
-                mag_log,
-                dc_protect_radius=int(dc_protect_radius),
-                threshold_sigma=float(threshold_sigma),
-            )
-        )
+        for py, px in _detect_periodic_peaks(
+            mag_log,
+            dc_protect_radius=int(dc_protect_radius),
+            threshold_sigma=float(threshold_sigma),
+        ):
+            add_notch(py, px, float(notch_radius))
     if custom_notches:
         for item in custom_notches:
             if isinstance(item, (list, tuple)) and len(item) >= 2:
@@ -137,12 +139,13 @@ def fft_notch_filter(
                 ux, vy = float(item[0]), float(item[1])
                 px = int(round(cx + ux * w)) if abs(ux) <= 0.5 else int(round(ux))
                 py = int(round(cy + vy * h)) if abs(vy) <= 0.5 else int(round(vy))
-                peaks.append((py, px, 10.0))
+                radius = float(item[2]) if len(item) >= 3 else float(notch_radius)
+                if (abs(ux) <= 0.5 or 0 <= px < w) and (abs(vy) <= 0.5 or 0 <= py < h):
+                    add_notch(py, px, radius)
 
     mask = _build_notch_mask(
         (h, w),
-        peaks=peaks,
-        notch_radius=float(notch_radius),
+        notches=notches,
         dc_protect_radius=int(dc_protect_radius),
         strength=float(strength),
     )
@@ -151,7 +154,7 @@ def fft_notch_filter(
     energy_before = float(np.sum((np.abs(f_shift) ** 2) * (1.0 - mask)))
     f_clean = f_shift * mask
     energy_after = float(np.sum((np.abs(f_clean) ** 2) * (1.0 - mask)))
-    red_pct = 100.0 * (1.0 - energy_after / max(energy_before, 1e-12)) if peaks else 0.0
+    red_pct = 100.0 * (1.0 - energy_after / energy_before) if energy_before > 0.0 else 0.0
 
     if arr.ndim == 2:
         rec = np.fft.ifft2(np.fft.ifftshift(f_clean)).real.astype(np.float32) + med_bg
@@ -165,7 +168,7 @@ def fft_notch_filter(
             out[..., ch] = np.clip(rc, 0.0, 1.0)
 
     return out, {
-        "peaks_suppressed": len(peaks),
+        "peaks_suppressed": len(notches),
         "periodic_energy_reduction_pct": round(float(red_pct), 2),
         "dc_protect_radius": int(dc_protect_radius),
         "notch_radius": float(notch_radius),

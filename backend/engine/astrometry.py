@@ -102,6 +102,7 @@ def parse_wcs(header: dict[str, Any], width: int, height: int) -> WCS | None:
     wcs_keys = (
         "CTYPE1", "CTYPE2", "CUNIT1", "CUNIT2", "CRPIX1", "CRPIX2",
         "CRVAL1", "CRVAL2", "CD1_1", "CD1_2", "CD2_1", "CD2_2",
+        "PC1_1", "PC1_2", "PC2_1", "PC2_2",
         "CDELT1", "CDELT2", "CROTA2", "EQUINOX", "RADESYS",
         "A_ORDER", "A_2_0", "A_1_1", "A_0_2", "B_ORDER", "B_2_0", "B_1_1", "B_0_2",
         "AP_ORDER", "AP_2_0", "AP_1_1", "AP_0_2", "BP_ORDER", "BP_2_0", "BP_1_1", "BP_0_2",

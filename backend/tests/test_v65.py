@@ -12,7 +12,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, ImageCms
 
 from backend.engine.benchmark import run_calibration_benchmark
 from backend.engine.color import combine_color_space, extract_channels
@@ -125,11 +125,16 @@ def test_v65_api_routes_local_paths_icc_26_benchmark_and_cli(tmp_path: Path):
     assert hd_edit.status_code == 200
     assert hd_edit.json()["header"]["FILTER"] == "Ha_3nm"
 
-    # Display P3 ICC Export
+    # Display P3 must either be embedded or reported unavailable.
     exp_p3 = client.get(f"/api/documents/{doc_id}/export?fmt=png&apply_stf=true&icc_profile=display_p3")
-    assert exp_p3.status_code == 200
-    pil_p3 = Image.open(io.BytesIO(exp_p3.content))
-    assert len(pil_p3.info.get("icc_profile", b"")) > 200
+    if Path("/System/Library/ColorSync/Profiles/Display P3.icc").is_file():
+        assert exp_p3.status_code == 200
+        pil_p3 = Image.open(io.BytesIO(exp_p3.content))
+        profile = ImageCms.getOpenProfile(io.BytesIO(pil_p3.info["icc_profile"]))
+        assert ImageCms.getProfileDescription(profile).strip() == "Display P3"
+    else:
+        assert exp_p3.status_code == 400
+        assert "display_p3 is unavailable" in exp_p3.json()["detail"]
 
     # Local zero-copy open, scan-dir, blink-local & wbpp-local
     neb, hdr = generate_synthetic_nebula(160, 120, seed=7)

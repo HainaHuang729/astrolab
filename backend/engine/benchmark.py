@@ -768,22 +768,28 @@ def run_calibration_benchmark() -> dict[str, Any]:
     # 26. ColorSync ICC Profile Export & FITS Header Keyword Roundtrip
     t0 = time.perf_counter()
     import io
-    from PIL import Image as PILImage
-    from backend.engine.io_handler import export_image_bytes, load_image_bytes
+    from PIL import Image as PILImage, ImageCms
+    from backend.engine.io_handler import export_image_bytes, get_icc_profile_bytes, load_image_bytes
 
-    p3_png, _, _ = export_image_bytes(neb_ref[:64, :64], {"OBJECT": "M42", "FILTER": "Ha"}, fmt="png", icc_profile="display_p3")
-    pil_im = PILImage.open(io.BytesIO(p3_png))
-    icc_len = len(pil_im.info.get("icc_profile", b""))
+    try:
+        get_icc_profile_bytes("display_p3")
+        profile, expected_profile_name = "display_p3", "Display P3"
+    except ValueError:
+        profile, expected_profile_name = "srgb", "sRGB"
+    png, _, _ = export_image_bytes(neb_ref[:64, :64], {"OBJECT": "M42", "FILTER": "Ha"}, fmt="png", icc_profile=profile)
+    pil_im = PILImage.open(io.BytesIO(png))
+    icc = pil_im.info.get("icc_profile")
+    icc_name = ImageCms.getProfileDescription(ImageCms.getOpenProfile(io.BytesIO(icc))).strip() if icc else ""
     fits_b, _, _ = export_image_bytes(neb_ref[:64, :64], {"OBJECT": "M42_P3", "FILTER": "OIII"}, fmt="fits")
     _, fits_hdr = load_image_bytes("hdr_rt.fits", fits_b)
     checks.append(
         _check_entry(
             "icc_profile_and_fits_header_edit",
             "ColorSync ICC 广色域嵌入与 FITS 头读写",
-            icc_len > 200 and fits_hdr.get("FILTER") == "OIII" and fits_hdr.get("OBJECT") == "M42_P3",
-            f"Display P3 ICC={icc_len}B, FILTER={fits_hdr.get('FILTER')}",
-            "ICC > 200B 且 FITS 关键字回环严格一致",
-            "PNG 嵌入 Display P3 ICC 配置验证 + FITS 自定义关键字导出回读校验",
+            icc_name.startswith(expected_profile_name) and fits_hdr.get("FILTER") == "OIII" and fits_hdr.get("OBJECT") == "M42_P3",
+            f"ICC={icc_name}, FILTER={fits_hdr.get('FILTER')}",
+            f"ICC 为 {expected_profile_name} 且 FITS 关键字回环严格一致",
+            "PNG 嵌入 ICC 配置验证 + FITS 自定义关键字导出回读校验",
             t0,
         )
     )

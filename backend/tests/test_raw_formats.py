@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -17,10 +18,6 @@ from backend.engine.io_handler import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SAMPLE_ARW = Path(
-    "/Users/amadeus/Library/Containers/com.tencent.xinWeChat/Data/Documents/"
-    "xwechat_files/huanghai19990729_d441/msg/file/2026-11/DSC03315(1).ARW"
-)
 
 
 def test_supported_extensions_unified():
@@ -91,18 +88,14 @@ def test_extract_raw_metadata_graceful_fallback():
     assert meta["CAMWB"] == "2.000,1.000,1.500"
 
 
-def _sample_arw_available() -> bool:
-    try:
-        return SAMPLE_ARW.is_file()
-    except OSError:
-        return False
-
-
-@pytest.mark.skipif(not _sample_arw_available(), reason="Real Sony ARW sample not accessible")
 def test_real_sony_arw_linear_rgb_and_cfa_with_exif():
-    raw_bytes = SAMPLE_ARW.read_bytes()
+    fixture = os.environ.get("ASTROLAB_TEST_SONY_ARW")
+    if not fixture:
+        pytest.skip("set ASTROLAB_TEST_SONY_ARW to run the real Sony RAW fixture test")
+    sample = Path(fixture)
+    raw_bytes = sample.read_bytes()
 
-    rgb, meta_rgb = load_image_bytes(SAMPLE_ARW.name, raw_bytes, raw_cfa=False)
+    rgb, meta_rgb = load_image_bytes(sample.name, raw_bytes, raw_cfa=False)
     assert rgb.shape == (5320, 7968, 3)
     assert rgb.dtype == np.float32
     assert 0.0 <= float(rgb.min()) <= float(rgb.max()) <= 1.0
@@ -118,7 +111,7 @@ def test_real_sony_arw_linear_rgb_and_cfa_with_exif():
     assert abs(meta_rgb["EXPTIME"] - (1.0 / 1600.0)) < 1e-5
     assert meta_rgb["EXPSHUT"] == "1/1600s"
 
-    cfa, meta_cfa = load_image_bytes(SAMPLE_ARW.name, raw_bytes, raw_cfa=True)
+    cfa, meta_cfa = load_image_bytes(sample.name, raw_bytes, raw_cfa=True)
     assert cfa.shape == (5320, 7968)
     assert cfa.dtype == np.float32
     assert meta_cfa["RAW_MODE"] == "CFA"

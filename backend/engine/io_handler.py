@@ -117,8 +117,10 @@ def _write_fits_image(data: np.ndarray, header: fits.Header) -> bytes:
 
 
 def convert_fits_bytes(raw_bytes: bytes) -> bytes:
-    """Write the first image as a FITS primary HDU in its original physical units."""
+    """Preserve multi-HDU FITS intact and retain physical units for single images."""
     with fits.open(io.BytesIO(raw_bytes), memmap=False) as hdul:
+        if len(hdul) > 1:
+            return raw_bytes
         target_hdu = _first_fits_image(hdul)
         data = np.asarray(target_hdu.data)
         if data.dtype.kind == "u" and data.dtype.itemsize == 2:

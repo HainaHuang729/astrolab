@@ -43,6 +43,8 @@ from backend.engine.stf import compute_auto_stf
 from backend.registry import PROCESS_SPECS, get_process
 
 SUPPORTED_EXTS = SUPPORTED_IMAGE_EXTS
+CONVERT_EXTENSIONS = {"fits": "fits", "xisf": "xisf", "tiff16": "tiff", "tiff32": "tiff",
+                      "png": "png", "jpeg": "jpg"}
 
 
 def _expand_inputs(items: list[str]) -> list[Path]:
@@ -72,6 +74,16 @@ def _load_file(path: Path) -> tuple[Any, dict[str, Any]]:
     return load_image_bytes(path.name, path.read_bytes())
 
 
+def _write_new_file(path: Path, raw: bytes) -> None:
+    output = path.open("xb")
+    try:
+        with output:
+            output.write(raw)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def _save_file(
     data: Any,
     header: dict[str, Any],
@@ -80,6 +92,8 @@ def _save_file(
     apply_stf: bool = False,
     linked_stf: bool = True,
     icc_profile: str = "srgb",
+    *,
+    overwrite: bool = True,
 ) -> Path:
     target_fmt = fmt or out_path.suffix.lstrip(".").lower() or "fits"
     if target_fmt == "tif":
@@ -96,7 +110,10 @@ def _save_file(
     if out_path.suffix == "":
         out_path = out_path.with_suffix(f".{ext}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(raw)
+    if overwrite:
+        out_path.write_bytes(raw)
+    else:
+        _write_new_file(out_path, raw)
     return out_path
 
 
@@ -258,24 +275,49 @@ def cmd_convert(args: argparse.Namespace) -> int:
         print("未找到输入图像。", file=sys.stderr)
         return 1
     out_dir = Path(args.output)
+    extension = CONVERT_EXTENSIONS[args.to]
+    conversions = [(source, out_dir / f"{source.stem}.{extension}") for source in files]
+
+    def comparison_key(path: Path) -> str:
+        resolved = str(path.resolve())
+        return resolved.casefold() if sys.platform == "darwin" else os.path.normcase(resolved)
+
+    inputs = {comparison_key(path): path for path in files}
+    outputs: dict[str, Path] = {}
+    for source, target in conversions:
+        key = comparison_key(target)
+        if key in inputs:
+            print(f"转换路径冲突: {target} 是输入文件 {inputs[key]}", file=sys.stderr)
+            return 1
+        if key in outputs:
+            print(f"转换路径冲突: {source} 和 {outputs[key]} 都将写入 {target}", file=sys.stderr)
+            return 1
+        if target.exists() or target.is_symlink():
+            print(f"转换路径冲突: 输出已存在 {target}", file=sys.stderr)
+            return 1
+        outputs[key] = source
+
     out_dir.mkdir(parents=True, exist_ok=True)
-    for f in files:
-        if args.to == "fits" and f.suffix.lower() in FITS_EXTS:
-            saved = out_dir / f"{f.stem}.fits"
-            saved.write_bytes(convert_fits_bytes(f.read_bytes()))
-            print(f"[CONVERT] {f.name} -> {saved}")
-            continue
-        data, hdr = _load_file(f)
-        saved = _save_file(
-            data,
-            hdr,
-            out_dir / f.stem,
-            fmt=args.to,
-            apply_stf=args.stf,
-            linked_stf=not args.unlink,
-            icc_profile=getattr(args, "icc", "srgb"),
-        )
-        print(f"[CONVERT] {f.name} -> {saved}")
+    for source, target in conversions:
+        try:
+            if args.to == "fits" and source.suffix.lower() in FITS_EXTS:
+                _write_new_file(target, convert_fits_bytes(source.read_bytes()))
+            else:
+                data, header = _load_file(source)
+                _save_file(
+                    data,
+                    header,
+                    target,
+                    fmt=args.to,
+                    apply_stf=args.stf,
+                    linked_stf=not args.unlink,
+                    icc_profile=getattr(args, "icc", "srgb"),
+                    overwrite=False,
+                )
+        except FileExistsError:
+            print(f"转换路径冲突: 输出已存在 {target}", file=sys.stderr)
+            return 1
+        print(f"[CONVERT] {source.name} -> {target}")
     return 0
 
 
@@ -705,8 +747,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_conv = sub.add_parser("convert", help="批量格式转换 (支持可选自动 STF 拉伸)")
     p_conv.add_argument("inputs", nargs="+")
-    p_conv.add_argument("--to", required=True, choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
-    p_conv.add_argument("-o", "--output", required=True, help="输出目录")
+    p_conv.add_argument("--to", required=True, choices=list(CONVERT_EXTENSIONS))
+    p_conv.add_argument("-o", "--output", required=True, help="输出目录（同名输出存在时拒绝转换）")
     p_conv.add_argument("--stf", action="store_true", help="转换为 PNG/JPG 时应用 Auto-STF")
     p_conv.add_argument("--unlink", action="store_true", help="使用非联动通道 STF")
     p_conv.add_argument("--icc", default="srgb", choices=["srgb", "display_p3", "adobergb", "none"], help="嵌入 ICC 色彩配置文件")

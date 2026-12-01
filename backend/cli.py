@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +83,31 @@ def _write_new_file(path: Path, raw: bytes) -> None:
     except OSError:
         path.unlink(missing_ok=True)
         raise
+
+
+def _check_output_paths(outputs: list[tuple[Path, Path]]) -> bool:
+    """Reject conflicts for the entire batch before creating any outputs."""
+    def comparison_key(path: Path) -> str:
+        resolved = str(path.resolve())
+        if sys.platform == "darwin":
+            return unicodedata.normalize("NFC", resolved).casefold()
+        return os.path.normcase(resolved)
+
+    inputs = {comparison_key(source): source for source, _ in outputs}
+    planned: dict[str, Path] = {}
+    for source, target in outputs:
+        key = comparison_key(target)
+        if key in inputs:
+            print(f"输出路径冲突: {target} 是输入文件 {inputs[key]}", file=sys.stderr)
+            return False
+        if key in planned:
+            print(f"输出路径冲突: {source} 和 {planned[key]} 都将写入 {target}", file=sys.stderr)
+            return False
+        if target.exists() or target.is_symlink():
+            print(f"输出路径冲突: 输出已存在 {target}", file=sys.stderr)
+            return False
+        planned[key] = source
+    return True
 
 
 def _save_file(
@@ -238,17 +264,26 @@ def _batch_run_steps(
         return 1
     out_target = Path(output)
     is_dir_mode = len(files) > 1 or out_target.is_dir() or output.endswith(("/", "\\")) or out_target.suffix == ""
+    target_fmt = fmt or ("fits" if is_dir_mode else out_target.suffix.lstrip("."))
+    outputs = (
+        [(source, out_target / f"{source.stem}.{CONVERT_EXTENSIONS[target_fmt]}") for source in files]
+        if is_dir_mode else [(files[0], out_target)]
+    )
+    if not _check_output_paths(outputs):
+        return 1
     if is_dir_mode:
         out_target.mkdir(parents=True, exist_ok=True)
 
-    for f in files:
-        data, hdr = _load_file(f)
+    for source, target in outputs:
+        data, hdr = _load_file(source)
         out_data, log = execute_recipe(data, steps)
         total_ms = sum(item["elapsed_ms"] for item in log)
-        dest = (out_target / f.stem) if is_dir_mode else out_target
-        ext_fmt = fmt or (out_target.suffix.lstrip(".") if not is_dir_mode and out_target.suffix else "fits")
-        saved = _save_file(out_data, hdr, dest, fmt=ext_fmt)
-        print(f"[OK] {f.name} -> {saved} ({len(log)} 步, {total_ms:.0f} ms)")
+        try:
+            saved = _save_file(out_data, hdr, target, fmt=target_fmt, overwrite=False)
+        except FileExistsError:
+            print(f"输出路径冲突: 输出已存在 {target}", file=sys.stderr)
+            return 1
+        print(f"[OK] {source.name} -> {saved} ({len(log)} 步, {total_ms:.0f} ms)")
     return 0
 
 
@@ -277,25 +312,8 @@ def cmd_convert(args: argparse.Namespace) -> int:
     out_dir = Path(args.output)
     extension = CONVERT_EXTENSIONS[args.to]
     conversions = [(source, out_dir / f"{source.stem}.{extension}") for source in files]
-
-    def comparison_key(path: Path) -> str:
-        resolved = str(path.resolve())
-        return resolved.casefold() if sys.platform == "darwin" else os.path.normcase(resolved)
-
-    inputs = {comparison_key(path): path for path in files}
-    outputs: dict[str, Path] = {}
-    for source, target in conversions:
-        key = comparison_key(target)
-        if key in inputs:
-            print(f"转换路径冲突: {target} 是输入文件 {inputs[key]}", file=sys.stderr)
-            return 1
-        if key in outputs:
-            print(f"转换路径冲突: {source} 和 {outputs[key]} 都将写入 {target}", file=sys.stderr)
-            return 1
-        if target.exists() or target.is_symlink():
-            print(f"转换路径冲突: 输出已存在 {target}", file=sys.stderr)
-            return 1
-        outputs[key] = source
+    if not _check_output_paths(conversions):
+        return 1
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for source, target in conversions:
@@ -315,7 +333,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
                     overwrite=False,
                 )
         except FileExistsError:
-            print(f"转换路径冲突: 输出已存在 {target}", file=sys.stderr)
+            print(f"输出路径冲突: 输出已存在 {target}", file=sys.stderr)
             return 1
         print(f"[CONVERT] {source.name} -> {target}")
     return 0
@@ -734,14 +752,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_auto = sub.add_parser("auto", help="一键智能批处理 (GC + SPCC/NBN + MLT + MAS)")
     p_auto.add_argument("inputs", nargs="+")
     p_auto.add_argument("--preset", default="broadband_nebula", choices=list(AUTO_PRESETS.keys()))
-    p_auto.add_argument("-o", "--output", required=True, help="输出文件或目录")
+    p_auto.add_argument("-o", "--output", required=True, help="输出文件或目录（拒绝覆盖）")
     p_auto.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_auto.set_defaults(func=cmd_auto)
 
     p_proc = sub.add_parser("process", help="使用 Web 导出的配方 JSON 批量处理图像")
     p_proc.add_argument("inputs", nargs="+")
     p_proc.add_argument("--recipe", required=True, help="配方 JSON 文件路径")
-    p_proc.add_argument("-o", "--output", required=True, help="输出文件或目录")
+    p_proc.add_argument("-o", "--output", required=True, help="输出文件或目录（拒绝覆盖）")
     p_proc.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_proc.set_defaults(func=cmd_process)
 
@@ -766,7 +784,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("op", help="操作 ID（可通过 list-ops 查看）")
     p_run.add_argument("inputs", nargs="+")
     p_run.add_argument("-p", "--param", action="append", help="覆盖参数 key=value（可多次指定）")
-    p_run.add_argument("-o", "--output", required=True, help="输出文件或目录")
+    p_run.add_argument("-o", "--output", required=True, help="输出文件或目录（拒绝覆盖）")
     p_run.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_run.set_defaults(func=cmd_run_op)
 

@@ -1,5 +1,6 @@
 """Regression coverage for FITS conversion and image processing."""
 
+import hashlib
 import io
 import subprocess
 import sys
@@ -112,6 +113,52 @@ def test_cli_convert_preserves_dotted_stems_and_existing_outputs(tmp_path):
     assert "冲突" in result.stderr
     assert set(output.iterdir()) == {existing}
     assert existing.read_bytes() == original
+
+
+@pytest.mark.parametrize("command", ["run", "auto", "process"])
+def test_recipe_cli_preflights_source_collisions(tmp_path, command):
+    recipe = tmp_path / "recipe.json"
+    recipe.write_text('{"steps":[{"op":"invert","params":{}}]}', encoding="utf-8")
+    args = {
+        "run": ["run", "invert"],
+        "auto": ["auto"],
+        "process": ["process", "--recipe", str(recipe)],
+    }[command]
+    paths = [tmp_path / "safe.fits", tmp_path / "M42.fit", tmp_path / "M42.fits"]
+    for path, value in zip(paths, (0.15, 0.25, 0.60)):
+        fits.writeto(path, np.full((4, 4), value, dtype=np.float32))
+    output = tmp_path / "export"
+    output.mkdir()
+    protected = output / "M42.fits"
+    protected.symlink_to(paths[-1])
+    before = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
+    result = subprocess.run(
+        [sys.executable, "-m", "backend.cli", *args, *map(str, paths),
+         "--format", "fits", "-o", str(output)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode != 0
+    assert "冲突" in result.stderr
+    assert not result.stdout
+    assert [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths] == before
+    assert list(output.iterdir()) == [protected]
+    assert protected.is_symlink()
+
+
+def test_recipe_cli_preserves_dotted_stems(tmp_path):
+    paths = [tmp_path / f"M42.v{version}.fits" for version in (1, 2)]
+    for path in paths:
+        fits.writeto(path, np.full((4, 4), 0.25, dtype=np.float32))
+    output = tmp_path / "export"
+    result = subprocess.run(
+        [sys.executable, "-m", "backend.cli", "run", "invert", *map(str, paths),
+         "--format", "fits", "-o", str(output)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert {path.name for path in output.iterdir()} == {"M42.v1.fits", "M42.v2.fits"}
+    for path in paths:
+        assert np.mean(fits.getdata(output / path.name)) == 0.75
 
 
 def test_cli_fits_conversion_preserves_science_extensions(tmp_path):

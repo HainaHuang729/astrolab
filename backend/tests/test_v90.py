@@ -475,3 +475,30 @@ def test_v90_frontend_bundle_dom_contract_and_webgl_shader_parity():
     max_shader_err = float(np.max(np.abs(gpu_out - cpu_out)))
     assert max_shader_err < 2e-3, f"WebGL2 RGBA16F shader diverged from CPU STF: {max_shader_err}"
 
+
+
+@pytest.mark.parametrize("color", [False, True])
+def test_striped_open_preserves_live_history_and_texture_pixels(monkeypatch, color):
+    from backend import state
+
+    # Exercise multiple stripes, a short final stripe and a non-contiguous float64 input.
+    monkeypatch.setattr(state, "PARALLEL_OPEN_PIXELS", 0)
+    shape = (131, 18, 3) if color else (131, 18)
+    source = np.linspace(-0.25, 1.25, np.prod(shape)).reshape(shape)[:, ::2]
+    expected = source.astype(np.float32).clip(0, 1)
+    doc = workspace.create_document("striped.fits", source)
+    try:
+        source.fill(-2)
+        np.testing.assert_array_equal(doc.data, expected)
+        texture = TestClient(app).get(f"/api/documents/{doc.id}/webgl-base")
+        assert texture.status_code == 200
+        rgba = np.frombuffer(texture.content, dtype="<f2").reshape((*expected.shape[:2], 4))
+        rgb = expected if color else np.repeat(expected[..., None], 3, axis=-1)
+        np.testing.assert_array_equal(rgba[..., :3], rgb.astype("<f2"))
+        np.testing.assert_array_equal(rgba[..., 3], np.ones(expected.shape[:2], dtype="<f2"))
+
+        doc.data.fill(0.5)
+        np.testing.assert_array_equal(doc.history[0].data, expected)
+        assert not np.shares_memory(doc.data, doc.history[0].data)
+    finally:
+        workspace.delete_doc(doc.id)

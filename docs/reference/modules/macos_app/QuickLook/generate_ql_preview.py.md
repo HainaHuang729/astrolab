@@ -17,4 +17,4 @@ ext = src.suffix.lower()
 …
 ~~~
 
-[Source](../../../../../macos_app/QuickLook/generate_ql_preview.py#L22-L74) · [Call site in test_v10.py](../../../../../backend/tests/test_v10.py#L69)
+[Source](../../../../../macos_app/QuickLook/generate_ql_preview.py#L22-L74) · [Call site in test_v10.py](../../../../../backend/tests/test_v10.py#L87)

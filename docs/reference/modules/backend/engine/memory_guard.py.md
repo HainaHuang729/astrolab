@@ -344,4 +344,4 @@ def run_memory_redline_stress_test( megapixels: int = 42, num_docs: int = 3, ste
 
 > Verify v10.0 Memory Redline: 3 x 42MP/60MP RGB float32 docs x 10 steps <= 2.5 GB RSS & >= 80% reclaim.
 
-[Source](../../../../../backend/engine/memory_guard.py#L403-L489) · [Call site in test_v10.py](../../../../../backend/tests/test_v10.py#L43)
+[Source](../../../../../backend/engine/memory_guard.py#L403-L489) · [Call site in test_v10.py](../../../../../backend/tests/test_v10.py#L61)

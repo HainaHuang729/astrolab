@@ -277,6 +277,16 @@ ImageBlend 多混合模式 32-bit 图像融合。
 | 插件与差分测光 | 运行上面的测光演示导出 CSV。用所链接的最小插件和测试目录检查注册入口。 | [插件与测光样例](../../backend/tests/test_v115.py) |
 | 延迟、GPU 与打包 | 在 Apple Silicon 上运行 `make release-check`。报告包含性能、内存、界面和本地构建结果。 | [CI 发布门禁](../../.github/workflows/release-check.yml) |
 
+### 42MP 图像打开、历史与去雾
+
+下面的测试在内存中生成单色、RGB 与 7968×5320 合成图像。可在 Apple Silicon 上从仓库根目录运行。
+
+```sh
+.venv/bin/python -m pytest -q backend/tests/test_v90.py backend/tests/test_v10.py -k 'striped_open or 42mp_large or gpu_parity_42mp or dehaze_parallel_rows'
+```
+
+安装项目依赖（含 Numba）时预期为六项通过。打开 42MP RGB 图像时，Auto-STF 和宽 2048 像素的 RGBA16F 首图应在 3.5 秒内完成，512×512 原始瓦片请求应在 30 毫秒内返回。修改当前像素后，原始历史仍保留打开时的值。去雾样例检查 42MP 处理时间不超过 3.5 秒，像素误差小于 0.001，并在奇数尺寸的灰度和 RGB 图像上核对并行分块的边缘像素。
+
 ### 校准帧与测光零点的可复现实例
 
 从仓库根目录准备一组新目录中的合成 FITS 文件。

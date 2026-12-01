@@ -2,6 +2,26 @@
 
 [Function index](../../README.md) · [Source file](../../../../backend/state.py)
 
+## `_initial_image_buffers`
+
+```python
+def _initial_image_buffers(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]
+```
+
+> Normalize an image and make an independent original snapshot for undo and replay.
+
+[Source](../../../../backend/state.py#L31-L48)
+
+## `_initial_image_buffers.normalize_rows`
+
+```python
+def normalize_rows(start: int) -> None
+```
+
+> Clip a stripe and copy it into history while its pixels are still in cache.
+
+[Source](../../../../backend/state.py#L40-L44)
+
 ## `to_luminance`
 
 ```python
@@ -10,7 +30,7 @@ def to_luminance(data: np.ndarray) -> np.ndarray
 
 > Convert a mono (H, W) or RGB (H, W, 3) float32 image to Rec.709 luminance (H, W).
 
-[Source](../../../../backend/state.py#L29-L35)
+[Source](../../../../backend/state.py#L51-L57)
 
 ## `_blend_exact_mask`
 
@@ -20,7 +40,7 @@ def _blend_exact_mask(base: np.ndarray, processed: np.ndarray, mask_2d: np.ndarr
 
 > Blend processed into base using mask_2d in [0,1] with exact bit-accurate preservation where mask == 0.
 
-[Source](../../../../backend/state.py#L38-L50)
+[Source](../../../../backend/state.py#L60-L72)
 
 ## `HistoryEntry.__init__`
 
@@ -38,7 +58,7 @@ self.enabled = enabled
 …
 ~~~
 
-[Source](../../../../backend/state.py#L56-L80)
+[Source](../../../../backend/state.py#L78-L102)
 
 ## `HistoryEntry.nbytes`
 
@@ -56,7 +76,7 @@ if self._shape:
 …
 ~~~
 
-[Source](../../../../backend/state.py#L83-L91)
+[Source](../../../../backend/state.py#L105-L113)
 
 ## `HistoryEntry.is_mmapped`
 
@@ -70,7 +90,7 @@ Implementation excerpt
 return self._mmap_path is not None and self._data is None
 ~~~
 
-[Source](../../../../backend/state.py#L94-L95)
+[Source](../../../../backend/state.py#L116-L117)
 
 ## `HistoryEntry.data`
 
@@ -88,7 +108,7 @@ if self._mmap_path is not None and self._mmap_path.exists():
 …
 ~~~
 
-[Source](../../../../backend/state.py#L98-L103)
+[Source](../../../../backend/state.py#L120-L125)
 
 ## `HistoryEntry.data`
 
@@ -106,7 +126,7 @@ self._shape = tuple(arr.shape)
 …
 ~~~
 
-[Source](../../../../backend/state.py#L106-L112)
+[Source](../../../../backend/state.py#L128-L134)
 
 ## `HistoryEntry.offload_to_disk`
 
@@ -124,7 +144,7 @@ target_dir.mkdir(parents=True, exist_ok=True)
 …
 ~~~
 
-[Source](../../../../backend/state.py#L114-L126)
+[Source](../../../../backend/state.py#L136-L148)
 
 ## `HistoryEntry.cleanup`
 
@@ -142,7 +162,7 @@ if self._mmap_path is not None:
 …
 ~~~
 
-[Source](../../../../backend/state.py#L128-L134)
+[Source](../../../../backend/state.py#L150-L156)
 
 ## `SnapshotBranch.width`
 
@@ -156,7 +176,7 @@ Implementation excerpt
 return int(self.entry._shape[1])
 ~~~
 
-[Source](../../../../backend/state.py#L152-L153)
+[Source](../../../../backend/state.py#L174-L175)
 
 ## `SnapshotBranch.height`
 
@@ -170,7 +190,7 @@ Implementation excerpt
 return int(self.entry._shape[0])
 ~~~
 
-[Source](../../../../backend/state.py#L156-L157)
+[Source](../../../../backend/state.py#L178-L179)
 
 ## `SnapshotBranch.channels`
 
@@ -184,7 +204,7 @@ Implementation excerpt
 return 1 if len(self.entry._shape) == 2 else int(self.entry._shape[2])
 ~~~
 
-[Source](../../../../backend/state.py#L160-L161)
+[Source](../../../../backend/state.py#L182-L183)
 
 ## `SnapshotBranch.summary`
 
@@ -202,7 +222,7 @@ return {
 …
 ~~~
 
-[Source](../../../../backend/state.py#L163-L176)
+[Source](../../../../backend/state.py#L185-L198)
 
 ## `SnapshotBranch.cleanup`
 
@@ -216,7 +236,7 @@ Implementation excerpt
 self.entry.cleanup()
 ~~~
 
-[Source](../../../../backend/state.py#L178-L179)
+[Source](../../../../backend/state.py#L200-L201)
 
 ## `Document._bump_revision`
 
@@ -232,7 +252,7 @@ self._mask_spec_cache = None
 pyramid_cache.invalidate_doc(self.id)
 ~~~
 
-[Source](../../../../backend/state.py#L208-L211)
+[Source](../../../../backend/state.py#L230-L233)
 
 ## `Document.bump_mask_revision`
 
@@ -247,7 +267,7 @@ self.mask_revision += 1
 self._mask_spec_cache = None
 ~~~
 
-[Source](../../../../backend/state.py#L213-L215)
+[Source](../../../../backend/state.py#L235-L237)
 
 ## `Document._sync_mmap_cache`
 
@@ -265,7 +285,7 @@ threshold = (
 …
 ~~~
 
-[Source](../../../../backend/state.py#L217-L228)
+[Source](../../../../backend/state.py#L239-L250)
 
 ## `Document.__post_init__`
 
@@ -276,14 +296,14 @@ def __post_init__(self) -> None
 Implementation excerpt
 
 ~~~python
-self.data = np.clip(self.data.astype(np.float32, copy=False), 0.0, 1.0)
-if not self.stf_params:
-    self.stf_params = compute_auto_stf(self.data, linked=self.stf_linked)
-if not self.history:
+if self.history:
+    self.data = np.clip(self.data.astype(np.float32, copy=False), 0.0, 1.0)
+else:
+    self.data, original = _initial_image_buffers(self.data)
 …
 ~~~
 
-[Source](../../../../backend/state.py#L230-L238)
+[Source](../../../../backend/state.py#L252-L262)
 
 ## `Document.height`
 
@@ -297,7 +317,7 @@ Implementation excerpt
 return int(self.data.shape[0])
 ~~~
 
-[Source](../../../../backend/state.py#L241-L242)
+[Source](../../../../backend/state.py#L265-L266)
 
 ## `Document.width`
 
@@ -311,7 +331,7 @@ Implementation excerpt
 return int(self.data.shape[1])
 ~~~
 
-[Source](../../../../backend/state.py#L245-L246)
+[Source](../../../../backend/state.py#L269-L270)
 
 ## `Document.channels`
 
@@ -325,7 +345,7 @@ Implementation excerpt
 return 1 if self.data.ndim == 2 else int(self.data.shape[2])
 ~~~
 
-[Source](../../../../backend/state.py#L249-L250)
+[Source](../../../../backend/state.py#L273-L274)
 
 ## `Document.has_active_mask`
 
@@ -339,7 +359,7 @@ Implementation excerpt
 return bool(self.mask_enabled and (self.mask_doc_id or self.mask_spec))
 ~~~
 
-[Source](../../../../backend/state.py#L253-L254)
+[Source](../../../../backend/state.py#L277-L278)
 
 ## `Document.refresh_auto_stf`
 
@@ -349,7 +369,7 @@ def refresh_auto_stf(self) -> dict[str, list[float]]
 
 > Recompute Auto-STF parameters from the current image data.
 
-[Source](../../../../backend/state.py#L256-L259)
+[Source](../../../../backend/state.py#L280-L283)
 
 ## `Document.resolve_parametric_mask`
 
@@ -359,7 +379,7 @@ def resolve_parametric_mask(self) -> np.ndarray | None
 
 > Rasterize or retrieve cached 2D float32 mask for self.mask_spec.
 
-[Source](../../../../backend/state.py#L261-L275)
+[Source](../../../../backend/state.py#L285-L299)
 
 ## `Document.capture_current_wcs`
 
@@ -377,7 +397,7 @@ if wcs == current.wcs:
 …
 ~~~
 
-[Source](../../../../backend/state.py#L277-L300)
+[Source](../../../../backend/state.py#L301-L324)
 
 ## `Document.capture_current_wcs.changes_grid`
 
@@ -395,7 +415,7 @@ return (
 …
 ~~~
 
-[Source](../../../../backend/state.py#L284-L290)
+[Source](../../../../backend/state.py#L308-L314)
 
 ## `Document._activate_history`
 
@@ -413,7 +433,7 @@ self.header = replace_image_wcs(self.header, entry.wcs)
 …
 ~~~
 
-[Source](../../../../backend/state.py#L302-L308)
+[Source](../../../../backend/state.py#L326-L332)
 
 ## `Document.push_history`
 
@@ -423,7 +443,7 @@ def push_history( self, label: str, params: dict[str, Any], new_data: np.ndarray
 
 > Commit new image state and maintain bounded undo/redo history.
 
-[Source](../../../../backend/state.py#L310-L355)
+[Source](../../../../backend/state.py#L334-L379)
 
 ## `Document.export_recipe`
 
@@ -433,7 +453,7 @@ def export_recipe(self) -> dict[str, Any]
 
 > Export current active enabled history chain as a replayable CLI/UI recipe JSON.
 
-[Source](../../../../backend/state.py#L357-L371)
+[Source](../../../../backend/state.py#L381-L395)
 
 ## `Document.replay_pipeline`
 
@@ -443,7 +463,7 @@ def replay_pipeline(self, start: int = 1, *, rebuild_wcs: bool = True) -> None
 
 > Re-execute all enabled steps from history[0] so earlier edits/toggles propagate downstream.
 
-[Source](../../../../backend/state.py#L373-L407)
+[Source](../../../../backend/state.py#L397-L431)
 
 ## `Document.toggle_step`
 
@@ -453,7 +473,7 @@ def toggle_step(self, index: int) -> bool
 
 > Mute/unmute a step >= 1 and recompute all downstream snapshots.
 
-[Source](../../../../backend/state.py#L409-L418)
+[Source](../../../../backend/state.py#L433-L442)
 
 ## `Document.edit_step`
 
@@ -463,7 +483,7 @@ def edit_step(self, index: int, new_params: dict[str, Any]) -> bool
 
 > Update parameters of an earlier step and recompute all downstream snapshots.
 
-[Source](../../../../backend/state.py#L420-L430)
+[Source](../../../../backend/state.py#L444-L454)
 
 ## `Document.delete_step`
 
@@ -473,7 +493,7 @@ def delete_step(self, index: int) -> bool
 
 > Delete a step >= 1 and recompute downstream snapshots.
 
-[Source](../../../../backend/state.py#L432-L442)
+[Source](../../../../backend/state.py#L456-L466)
 
 ## `Document.create_snapshot`
 
@@ -483,7 +503,7 @@ def create_snapshot( self, name: str | None = None, viewport_adjust: dict[str, f
 
 > Save a non-destructive virtual copy / snapshot branch of the current state.
 
-[Source](../../../../backend/state.py#L444-L477)
+[Source](../../../../backend/state.py#L468-L501)
 
 ## `Document.get_snapshot`
 
@@ -500,7 +520,7 @@ for s in self.snapshots:
 raise KeyError(f"快照不存在: {snap_id}")
 ~~~
 
-[Source](../../../../backend/state.py#L479-L483)
+[Source](../../../../backend/state.py#L503-L507)
 
 ## `Document.restore_snapshot`
 
@@ -510,7 +530,7 @@ def restore_snapshot(self, snap_id: str) -> SnapshotBranch
 
 > Switch current document state to the target snapshot branch.
 
-[Source](../../../../backend/state.py#L485-L497)
+[Source](../../../../backend/state.py#L509-L521)
 
 ## `Document.delete_snapshot`
 
@@ -528,7 +548,7 @@ for i, s in enumerate(self.snapshots):
 …
 ~~~
 
-[Source](../../../../backend/state.py#L499-L505)
+[Source](../../../../backend/state.py#L523-L529)
 
 ## `Document.get_version_data`
 
@@ -538,7 +558,7 @@ def get_version_data(self, version: str = "current") -> np.ndarray
 
 > Return the current, previous, initial, historical, or snapshot image array.
 
-[Source](../../../../backend/state.py#L507-L525)
+[Source](../../../../backend/state.py#L531-L549)
 
 ## `Document.undo`
 
@@ -556,7 +576,7 @@ self._activate_history(self.history_index - 1)
 …
 ~~~
 
-[Source](../../../../backend/state.py#L527-L532)
+[Source](../../../../backend/state.py#L551-L556)
 
 ## `Document.redo`
 
@@ -574,7 +594,7 @@ self._activate_history(self.history_index + 1)
 …
 ~~~
 
-[Source](../../../../backend/state.py#L534-L539)
+[Source](../../../../backend/state.py#L558-L563)
 
 ## `Document.jump_history`
 
@@ -592,7 +612,7 @@ self._activate_history(index)
 …
 ~~~
 
-[Source](../../../../backend/state.py#L541-L546)
+[Source](../../../../backend/state.py#L565-L570)
 
 ## `Document.cleanup_all`
 
@@ -610,7 +630,7 @@ for snap in self.snapshots:
 …
 ~~~
 
-[Source](../../../../backend/state.py#L548-L559)
+[Source](../../../../backend/state.py#L572-L583)
 
 ## `Document.summary`
 
@@ -628,7 +648,7 @@ keep_hdr_keys = (
 …
 ~~~
 
-[Source](../../../../backend/state.py#L561-L622)
+[Source](../../../../backend/state.py#L585-L646)
 
 ## `WorkspaceState.__init__`
 
@@ -643,7 +663,7 @@ self.documents: dict[str, Document] = {}
 self.mmap_threshold_bytes: int = MMAP_THRESHOLD_BYTES
 ~~~
 
-[Source](../../../../backend/state.py#L628-L630)
+[Source](../../../../backend/state.py#L652-L654)
 
 ## `WorkspaceState.cache_stats`
 
@@ -661,7 +681,7 @@ ram_bytes = 0
 …
 ~~~
 
-[Source](../../../../backend/state.py#L632-L660)
+[Source](../../../../backend/state.py#L656-L684)
 
 ## `WorkspaceState.create_document`
 
@@ -679,7 +699,7 @@ if raw_bytes_for_redecode is not None:
 …
 ~~~
 
-[Source](../../../../backend/state.py#L662-L692)
+[Source](../../../../backend/state.py#L686-L716)
 
 ## `WorkspaceState.get_doc`
 
@@ -696,7 +716,7 @@ if doc is None:
 return doc
 ~~~
 
-[Source](../../../../backend/state.py#L694-L698)
+[Source](../../../../backend/state.py#L718-L722)
 
 ## `WorkspaceState.delete_doc`
 
@@ -714,7 +734,7 @@ doc.cleanup_all()
 …
 ~~~
 
-[Source](../../../../backend/state.py#L700-L711)
+[Source](../../../../backend/state.py#L724-L735)
 
 ## `WorkspaceState.resolve_mask`
 
@@ -724,7 +744,7 @@ def resolve_mask(self, doc: Document) -> np.ndarray | None
 
 > Return active 2D float32 mask array matching doc's dimensions, or None.
 
-[Source](../../../../backend/state.py#L713-L735)
+[Source](../../../../backend/state.py#L737-L759)
 
 ## `WorkspaceState.apply_with_mask`
 
@@ -734,4 +754,4 @@ def apply_with_mask( self, doc: Document, label: str, params: dict[str, Any], ne
 
 > Blend new_data with doc.data if a mask is active (exact 0-delta outside mask), then push to history.
 
-[Source](../../../../backend/state.py#L737-L778)
+[Source](../../../../backend/state.py#L761-L802)

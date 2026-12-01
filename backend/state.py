@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,9 +22,30 @@ from backend.engine.pyramid import pyramid_cache
 from backend.engine.stf import compute_auto_stf
 
 MAX_HISTORY = 20
+PARALLEL_OPEN_PIXELS = 16 * 1024 * 1024
 MMAP_CACHE_DIR = Path(tempfile.mkdtemp(prefix="astrolab_mmap_"))
 MMAP_THRESHOLD_BYTES = int(float(os.environ.get("ASTROLAB_MMAP_THRESHOLD_MB", "4")) * 1024 * 1024)
 atexit.register(shutil.rmtree, MMAP_CACHE_DIR, ignore_errors=True)
+
+
+def _initial_image_buffers(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Normalize an image and make an independent original snapshot for undo and replay."""
+    if data.shape[0] * data.shape[1] < PARALLEL_OPEN_PIXELS:
+        current = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+        return current, current.copy()
+
+    current = np.empty(data.shape, dtype=np.float32)
+    original = np.empty_like(current)
+
+    def normalize_rows(start: int) -> None:
+        """Clip a stripe and copy it into history while its pixels are still in cache."""
+        rows = slice(start, start + 64)
+        np.clip(data[rows].astype(np.float32, copy=False), 0.0, 1.0, out=current[rows])
+        original[rows] = current[rows]
+
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        list(workers.map(normalize_rows, range(0, data.shape[0], 64)))
+    return current, original
 
 
 def to_luminance(data: np.ndarray) -> np.ndarray:
@@ -228,14 +250,16 @@ class Document:
                 snap.entry.offload_to_disk(MMAP_CACHE_DIR)
 
     def __post_init__(self) -> None:
-        self.data = np.clip(self.data.astype(np.float32, copy=False), 0.0, 1.0)
-        if not self.stf_params:
-            self.stf_params = compute_auto_stf(self.data, linked=self.stf_linked)
-        if not self.history:
+        if self.history:
+            self.data = np.clip(self.data.astype(np.float32, copy=False), 0.0, 1.0)
+        else:
+            self.data, original = _initial_image_buffers(self.data)
             self.history = [
-                HistoryEntry(label="原始图像", params={}, data=self.data.copy(), wcs=image_wcs(self.header))
+                HistoryEntry(label="原始图像", params={}, data=original, wcs=image_wcs(self.header))
             ]
             self.history_index = 0
+        if not self.stf_params:
+            self.stf_params = compute_auto_stf(self.data, linked=self.stf_linked)
 
     @property
     def height(self) -> int:

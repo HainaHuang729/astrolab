@@ -2,7 +2,7 @@
 
 [Documentation home](../Documentation.md) · [Feature examples](../examples/README.md)
 
-Reference entries for **1,053** named functions, methods, and native declarations in **83** first-party source files. Each entry includes a signature and source link. Descriptions quote source comments. Definitions without comments show a short implementation excerpt where available. Example and test links resolve explicit imports.
+Reference entries for **1,056** named functions, methods, and native declarations in **83** first-party source files. Each entry includes a signature and source link. Descriptions quote source comments. Definitions without comments show a short implementation excerpt where available. Example and test links resolve explicit imports.
 
 The reference includes internal helpers for contributors. Test definitions, imported fixtures, vendored dependencies, generated sources and anonymous callbacks are outside this index. A declaration and its implementation can both appear.
 
@@ -42,7 +42,7 @@ The reference includes internal helpers for contributors. Test definitions, impo
 - [backend/engine/dirty_guard.py](modules/backend/engine/dirty_guard.py.md) (9)
 - [backend/engine/fft_filter.py](modules/backend/engine/fft_filter.py.md) (5)
 - [backend/engine/geometry.py](modules/backend/engine/geometry.py.md) (6)
-- [backend/engine/gpu_metal.py](modules/backend/engine/gpu_metal.py.md) (11)
+- [backend/engine/gpu_metal.py](modules/backend/engine/gpu_metal.py.md) (12)
 - [backend/engine/image_wcs.py](modules/backend/engine/image_wcs.py.md) (4)
 - [backend/engine/io_handler.py](modules/backend/engine/io_handler.py.md) (24)
 - [backend/engine/jobs.py](modules/backend/engine/jobs.py.md) (19)
@@ -71,7 +71,7 @@ The reference includes internal helpers for contributors. Test definitions, impo
 - [backend/engine/xpsd_catalog.py](modules/backend/engine/xpsd_catalog.py.md) (11)
 - [backend/main.py](modules/backend/main.py.md) (3)
 - [backend/registry.py](modules/backend/registry.py.md) (27)
-- [backend/state.py](modules/backend/state.py.md) (50)
+- [backend/state.py](modules/backend/state.py.md) (52)
 
 ## examples
 

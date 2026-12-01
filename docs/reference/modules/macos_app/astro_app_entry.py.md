@@ -34,7 +34,7 @@ cards: list[str] = [
 …
 ~~~
 
-[Source](../../../../macos_app/astro_app_entry.py#L53-L78) · [Call site in test_v10.py](../../../../backend/tests/test_v10.py#L68)
+[Source](../../../../macos_app/astro_app_entry.py#L53-L78) · [Call site in test_v10.py](../../../../backend/tests/test_v10.py#L86)
 
 ## `read_minimal_fits_f32`
 
@@ -115,7 +115,7 @@ from backend.engine.v95_benchmarks import calibrate_raw_cfa_frame
 …
 ~~~
 
-[Source](../../../../macos_app/astro_app_entry.py#L165-L220) · [Call site in test_v10.py](../../../../backend/tests/test_v10.py#L72)
+[Source](../../../../macos_app/astro_app_entry.py#L165-L220) · [Call site in test_v10.py](../../../../backend/tests/test_v10.py#L90)
 
 ## `run_server_only`
 

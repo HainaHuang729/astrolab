@@ -10,7 +10,7 @@ def _pack_rgba16f_bytes(arr: np.ndarray, mask: np.ndarray | None = None) -> byte
 
 > Pack mono (H, W) or RGB (H, W, 3) float32 [0,1] + optional mask into little-endian RGBA16F bytes.
 
-[Source](../../../../../backend/engine/pyramid.py#L16-L33)
+[Source](../../../../../backend/engine/pyramid.py#L16-L31)
 
 ## `PyramidCache.__init__`
 
@@ -27,7 +27,7 @@ self._base_tex: OrderedDict[tuple[str, int, str, int, int], tuple[bytes, int, in
 self._max_entries = max_entries
 ~~~
 
-[Source](../../../../../backend/engine/pyramid.py#L39-L43)
+[Source](../../../../../backend/engine/pyramid.py#L37-L41)
 
 ## `PyramidCache.invalidate_doc`
 
@@ -45,7 +45,7 @@ with self._lock:
 …
 ~~~
 
-[Source](../../../../../backend/engine/pyramid.py#L45-L50)
+[Source](../../../../../backend/engine/pyramid.py#L43-L48)
 
 ## `PyramidCache._get_or_build_levels`
 
@@ -63,7 +63,7 @@ with self._lock:
 …
 ~~~
 
-[Source](../../../../../backend/engine/pyramid.py#L52-L80)
+[Source](../../../../../backend/engine/pyramid.py#L50-L78)
 
 ## `PyramidCache.get_pyramid_metadata`
 
@@ -81,7 +81,7 @@ lvl = 0
 …
 ~~~
 
-[Source](../../../../../backend/engine/pyramid.py#L82-L120)
+[Source](../../../../../backend/engine/pyramid.py#L80-L118)
 
 ## `PyramidCache.get_base_rgba16f`
 
@@ -99,7 +99,7 @@ with self._lock:
 …
 ~~~
 
-[Source](../../../../../backend/engine/pyramid.py#L122-L162)
+[Source](../../../../../backend/engine/pyramid.py#L120-L160)
 
 ## `PyramidCache.get_tile_rgba16f`
 
@@ -109,4 +109,4 @@ def get_tile_rgba16f( self, doc_id: str, revision: int, version: str, full_data:
 
 > Return (rgba16f_bytes, tile_w, tile_h, level_w, level_h) for (level, tx, ty).
 
-[Source](../../../../../backend/engine/pyramid.py#L164-L210)
+[Source](../../../../../backend/engine/pyramid.py#L162-L208)

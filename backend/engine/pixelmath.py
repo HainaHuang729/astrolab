@@ -152,11 +152,13 @@ def evaluate_pixelmath(
     expr_r: str = "$T[0]",
     expr_g: str = "$T[1]",
     expr_b: str = "$T[2]",
+    *,
+    used_images: set[str] | None = None,
 ) -> np.ndarray:
     """Safely evaluate PixelMath expressions against $T and open named documents."""
     env: dict[str, np.ndarray] = {"_T": target_data.astype(np.float32, copy=False)}
     for k, arr in named_images.items():
-        if arr.shape[:2] == target_data.shape[:2]:
+        if k != "_T" and arr.shape[:2] == target_data.shape[:2]:
             env[k] = arr.astype(np.float32, copy=False)
 
     def _run_expr(raw_expr: str, ch_idx: int | None, ref_shape: tuple[int, ...]) -> np.ndarray:
@@ -168,6 +170,12 @@ def evaluate_pixelmath(
         except SyntaxError as exc:
             raise ValueError(f"表达式语法错误: {exc.msg}") from exc
         res = _eval_ast(tree, env, ch_idx)
+        if used_images is not None:
+            call_targets = {node.func for node in ast.walk(tree) if isinstance(node, ast.Call)}
+            used_images.update(
+                node.id for node in ast.walk(tree)
+                if isinstance(node, ast.Name) and node not in call_targets and node.id in env and node.id != "_T"
+            )
         arr = np.asarray(res, dtype=np.float32)
         if arr.ndim == 0:
             arr = np.full(ref_shape, float(arr), dtype=np.float32)

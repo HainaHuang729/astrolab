@@ -88,6 +88,12 @@ def test_extract_raw_metadata_graceful_fallback():
     assert meta["CAMWB"] == "2.000,1.000,1.500"
 
 
+def test_packaged_camera_decoder_uses_libraw():
+    from macos_app.astro_app_entry import verify_camera_raw_decoder
+
+    verify_camera_raw_decoder()
+
+
 def test_real_sony_arw_linear_rgb_and_cfa_with_exif():
     fixture = os.environ.get("ASTROLAB_TEST_SONY_ARW")
     if not fixture:

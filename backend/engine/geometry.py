@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 import cv2
 import numpy as np
@@ -18,6 +19,8 @@ def geometry_transform(
     flip_h: bool = False,
     flip_v: bool = False,
     bin_factor: int = 1,
+    *,
+    meta: dict[str, Any] | None = None,
 ) -> np.ndarray:
     """Apply normalized crop, rotation, horizontal/vertical flip, and integer SNR binning."""
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
@@ -36,18 +39,25 @@ def geometry_transform(
     if x0 > 0 or y0 > 0 or x1 < w or y1 < h:
         work = work[y0:y1, x0:x1]
 
+    # Map output pixel centers back to the input, in zero-based (x, y) coordinates.
+    mapping = np.array([[1, 0, x0], [0, 1, y0], [0, 0, 1]], dtype=float)
+    rh, rw = work.shape[:2]
+
     # 2. Rotation
     ang = float(rotate_deg) % 360.0
     if abs(ang) > 1e-4:
         if abs(ang - 90.0) < 1e-4:
             work = np.rot90(work, k=-1)
+            mapping = mapping @ [[0, 1, 0], [-1, 0, rh - 1], [0, 0, 1]]
         elif abs(ang - 180.0) < 1e-4:
             work = np.rot90(work, k=2)
+            mapping = mapping @ [[-1, 0, rw - 1], [0, -1, rh - 1], [0, 0, 1]]
         elif abs(ang - 270.0) < 1e-4:
             work = np.rot90(work, k=1)
+            mapping = mapping @ [[0, -1, rw - 1], [1, 0, 0], [0, 0, 1]]
         else:
-            rh, rw = work.shape[:2]
             mat = cv2.getRotationMatrix2D((rw * 0.5, rh * 0.5), -ang, 1.0)
+            mapping = mapping @ np.vstack([cv2.invertAffineTransform(mat), [0, 0, 1]])
             work = cv2.warpAffine(
                 work,
                 mat,
@@ -60,20 +70,26 @@ def geometry_transform(
     # 3. Flips
     if flip_h:
         work = np.fliplr(work)
+        mapping = mapping @ [[-1, 0, work.shape[1] - 1], [0, 1, 0], [0, 0, 1]]
     if flip_v:
         work = np.flipud(work)
+        mapping = mapping @ [[1, 0, 0], [0, -1, work.shape[0] - 1], [0, 0, 1]]
 
     # 4. Integer binning (exact block average -> boosts SNR by factor b)
     b = max(1, min(4, int(bin_factor)))
     if b > 1:
         bh, bw = work.shape[0] // b, work.shape[1] // b
         if bh >= 4 and bw >= 4:
+            center = (b - 1) / 2
+            mapping = mapping @ [[b, 0, center], [0, b, center], [0, 0, 1]]
             trimmed = work[: bh * b, : bw * b]
             if trimmed.ndim == 2:
                 work = trimmed.reshape(bh, b, bw, b).mean(axis=(1, 3))
             else:
                 work = trimmed.reshape(bh, b, bw, b, trimmed.shape[2]).mean(axis=(1, 3))
 
+    if meta is not None:
+        meta["pixel_transform"] = mapping.tolist()
     return np.clip(np.ascontiguousarray(work), 0.0, 1.0).astype(np.float32)
 
 

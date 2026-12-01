@@ -266,7 +266,8 @@ def run_v105_to_v115_benchmarks() -> list[dict[str, Any]]:
         fr += rng.normal(0.0, 0.00022, size=(80, 80))
         p_frames.append(np.clip(fr, 0.0, 1.0).astype(np.float32))
     phot_res = run_differential_photometry_sequence(
-        p_frames, target_xy=(40.0, 40.0), comp_xys=[(18.0, 20.0), (62.0, 20.0), (20.0, 62.0)], comp_mags=c_mags_b
+        p_frames, target_xy=(40.0, 40.0), comp_xys=[(18.0, 20.0), (62.0, 20.0), (20.0, 62.0)],
+        comp_mags=c_mags_b, times_jd=[2460645.0 + i * (120.0 / 86400.0) for i in range(len(p_frames))]
     )
     m_est = np.array([pt["mag"] for pt in phot_res["points"]], dtype=np.float64)
     rms_mag = float(np.sqrt(np.mean((m_est - np.asarray(p_true)) ** 2)))

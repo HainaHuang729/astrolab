@@ -5,16 +5,13 @@ import { initBlinkModal } from "./blink.js";
 import { CurvesEditor } from "./curves.js";
 import { renderHistogram } from "./histogram.js";
 import {
-  DEVELOP_QUICK_TOOLS,
   DEVELOP_STEPS,
-  EDIT_QUICK_TOOLS,
   EDIT_STEPS,
   PRESET_CARDS,
   PROCESS_CATEGORIES,
-  PROCESS_TITLES,
+  filterProcessCategories,
   findStepForProcess,
   getProcessMeta,
-  getTierCounts,
   isStepCompleted,
 } from "./process_catalog.js";
 import { initStackingModal } from "./stacking.js";
@@ -59,10 +56,6 @@ function sliderField(id, label, min, max, step, value, fmt = (v) => v) {
       <input id="${id}" type="range" min="${min}" max="${max}" step="${step}" value="${value}" />
     </div>
   `;
-}
-
-function tipBox(stage, text) {
-  return `<div class="tip-banner"><strong>${stage}</strong>：${text}</div>`;
 }
 
 function bindSliderReadout(id, fmt = (v) => v) {
@@ -163,6 +156,8 @@ function syncDocLocalMaskToStore(doc) {
   }
 }
 
+let inspectorDocumentId = null;
+
 async function refreshWorkspace(fitIfNewDoc = false) {
   const active = store.getActiveDoc();
   const emptyEl = document.getElementById("viewport-empty");
@@ -171,7 +166,7 @@ async function refreshWorkspace(fitIfNewDoc = false) {
   if (metaEl) {
     if (active) {
       const rawTag = active.header?.RAW_MODE ? ` · ${active.header.RAW_MODE}` : "";
-      metaEl.textContent = `${active.name} · ${active.width}×${active.height}${rawTag}`;
+      metaEl.textContent = `${active.width} × ${active.height} px${rawTag}`;
     } else {
       metaEl.textContent = "未打开图像";
     }
@@ -192,6 +187,11 @@ async function refreshWorkspace(fitIfNewDoc = false) {
   renderWorkflowStepBar();
   syncManualStfControls();
   syncGpuAdjustControls();
+  if ((active?.id ?? null) !== inspectorDocumentId) {
+    clearTimeout(livePreviewTimer);
+    viewport.clearLivePreview();
+    renderInspector();
+  }
 
   if (active) {
     try {
@@ -343,11 +343,11 @@ function renderSnapshots() {
   if (expBtn) expBtn.disabled = !doc || snaps.length === 0;
 
   if (!doc) {
-    listEl.innerHTML = `<div class="empty-hint">打开图像后可保存多个虚拟快照分支</div>`;
+    listEl.innerHTML = `<div class="empty-hint">打开图像后可保存快照。</div>`;
     return;
   }
   if (!snaps.length) {
-    listEl.innerHTML = `<div class="empty-hint">保存「自然版 / 极限信息版」支持 1:1 同步并排审片</div>`;
+    listEl.innerHTML = `<div class="empty-hint">暂无快照</div>`;
     return;
   }
 
@@ -470,7 +470,7 @@ function updateTopbarControls() {
   const splitBtn = document.getElementById("btn-split-toggle");
   const maskBtn = document.getElementById("btn-mask-overlay");
   const quickMaskBtn = document.getElementById("btn-quick-local-mask");
-  const snapTopBtn = document.getElementById("btn-open-snapshots");
+  const presetBtn = document.getElementById("btn-preset-popover");
   const wcsBtn = document.getElementById("btn-wcs-overlay");
   const undoBtn = document.getElementById("btn-undo");
   const redoBtn = document.getElementById("btn-redo");
@@ -489,10 +489,13 @@ function updateTopbarControls() {
     quickMaskBtn.classList.toggle("active", Boolean(store.activeProcessId === "local_mask" || hasMask));
     quickMaskBtn.disabled = !doc;
   }
-  if (snapTopBtn) {
-    snapTopBtn.classList.toggle("active", Boolean(store.compareSnapshotId));
-    snapTopBtn.disabled = !doc;
-  }
+  stfBtn.setAttribute("aria-pressed", String(Boolean(doc && doc.stf_enabled)));
+  splitBtn.setAttribute("aria-pressed", String(store.splitMode));
+  presetBtn.disabled = !doc;
+  document.getElementById("btn-footer-history").disabled = !doc;
+  document.getElementById("btn-view-menu").disabled = !doc;
+  document.getElementById("btn-zoom-fit").disabled = !doc;
+  document.getElementById("btn-zoom-100").disabled = !doc;
   if (syncViewBtn) syncViewBtn.classList.toggle("active", Boolean(store.syncView));
   if (wcsBtn) {
     wcsBtn.classList.toggle("active", Boolean(doc && store.wcsOverlay));
@@ -508,6 +511,8 @@ function updateTopbarControls() {
   redoBtn.disabled = !doc || doc.history_index >= doc.history.length - 1;
   exportBtn.disabled = !doc;
   if (saveRecipeBtn) saveRecipeBtn.disabled = !doc || doc.history_index <= 0;
+  document.getElementById("btn-open-recipe").disabled = !doc;
+  document.getElementById("btn-open-batch").disabled = !doc;
   if (saveProjBtn) saveProjBtn.disabled = !doc;
 
   const dbeBanner = document.getElementById("dbe-hint-banner");
@@ -573,7 +578,9 @@ function updateTopbarControls() {
 
 function selectProcess(pid) {
   store.activeProcessId = pid;
+  store.workspaceTools[store.workspaceTab] = pid;
   store.roiMode = false;
+  clearTimeout(livePreviewTimer);
   if (pid === "local_mask") {
     syncDocLocalMaskToStore(store.getActiveDoc());
   }
@@ -634,7 +641,7 @@ function renderPresetCards() {
           renderInspector();
           showToast(`已完成预设「${presetTitle}」`);
         }
-        if (status) status.textContent = "空格对比";
+        if (status) status.textContent = "";
       } catch (err) {
         if (!err?.cancelled) showToast(err.message, "error");
       } finally {
@@ -644,12 +651,15 @@ function renderPresetCards() {
   });
 }
 
-function _renderStepGroup(stepList, stepperId, subtoolsId) {
-  const stepperEl = document.getElementById(stepperId);
-  const subEl = document.getElementById(subtoolsId);
+function renderStepGroup(tab, stepList) {
+  const stepperEl = document.getElementById(`${tab}-stepper`);
+  const subEl = document.getElementById(`${tab}-subtools`);
   if (!stepperEl || !subEl) return null;
   const doc = store.getActiveDoc();
-  const curStep = findStepForProcess(store.workspaceTab, store.activeProcessId);
+  const pid = store.workspaceTools[tab];
+  const curStep = findStepForProcess(tab, pid);
+  const focusedStep = stepperEl.contains(document.activeElement) ? document.activeElement.dataset.stepId : null;
+  const focusedTool = subEl.contains(document.activeElement) ? document.activeElement.dataset.proc : null;
 
   stepperEl.innerHTML = stepList
     .map((step) => {
@@ -657,7 +667,7 @@ function _renderStepGroup(stepList, stepperId, subtoolsId) {
       const done = isStepCompleted(step, doc);
       const cls = ["step-pill", active ? "active" : "", done ? "done" : ""].filter(Boolean).join(" ");
       const numText = done ? "✓" : String(step.num);
-      return `<button type="button" class="${cls}" data-step-id="${step.id}"><span class="step-num mono">${numText}</span><span>${step.label}</span></button>`;
+      return `<button type="button" class="${cls}" data-step-id="${step.id}" aria-current="${active ? "step" : "false"}"><span class="step-num mono" aria-label="${done ? "已应用" : `第 ${step.num} 步`}">${numText}</span><span>${step.label}</span></button>`;
     })
     .join("");
 
@@ -675,7 +685,7 @@ function _renderStepGroup(stepList, stepperId, subtoolsId) {
     subEl.innerHTML = curStep.tools
       .map(
         (t) =>
-          `<button type="button" class="subtool-pill ${store.activeProcessId === t.id ? "active" : ""}" data-proc="${t.id}">${t.label}</button>`
+          `<button type="button" class="subtool-pill ${pid === t.id ? "active" : ""}" aria-pressed="${pid === t.id}" data-proc="${t.id}">${t.label}</button>`
       )
       .join("");
     subEl.querySelectorAll(".subtool-pill").forEach((btn) => {
@@ -685,19 +695,21 @@ function _renderStepGroup(stepList, stepperId, subtoolsId) {
     subEl.classList.add("hidden");
     subEl.innerHTML = "";
   }
+  if (focusedStep) stepperEl.querySelector(`[data-step-id="${focusedStep}"]`)?.focus();
+  if (focusedTool) subEl.querySelector(`[data-proc="${focusedTool}"]`)?.focus();
   return curStep;
 }
 
 function renderWorkflowStepBar() {
-  const devCur = _renderStepGroup(DEVELOP_STEPS, "develop-stepper", "develop-subtools");
-  const editCur = _renderStepGroup(EDIT_STEPS, "edit-stepper", "edit-subtools");
+  const devCur = renderStepGroup("develop", DEVELOP_STEPS);
+  const editCur = renderStepGroup("edit", EDIT_STEPS);
 
   const doc = store.getActiveDoc();
   const hintEl = document.getElementById("stretch-stage-hint");
   if (hintEl) {
-    const isNonlin = Boolean(doc && !doc.stf_enabled);
-    hintEl.textContent = !doc ? "先打开图像" : isNonlin ? "非线性成片空间" : "线性 · 建议先拉伸";
-    hintEl.classList.toggle("ready", isNonlin);
+    const stretched = isStepCompleted(EDIT_STEPS[0], doc);
+    hintEl.textContent = doc ? (stretched ? "已应用拉伸" : "暂无拉伸记录") : "";
+    hintEl.classList.toggle("ready", stretched);
   }
 
   const footer = document.getElementById("step-nav-footer");
@@ -719,10 +731,11 @@ function renderWorkflowStepBar() {
   if (nextBtn) {
     const isLast = idx >= activeList.length - 1;
     nextBtn.classList.toggle("cta-stage", isLast);
+    nextBtn.disabled = store.workspaceTab === "edit" && isLast && !doc;
     if (store.workspaceTab === "develop" && isLast) {
-      nextBtn.textContent = "进入编辑拉伸 ›";
+      nextBtn.textContent = "进入编辑 ›";
     } else if (store.workspaceTab === "edit" && isLast) {
-      nextBtn.textContent = "导出成品 ›";
+      nextBtn.textContent = "导出图像 ›";
     } else {
       nextBtn.textContent = "下一步 ›";
     }
@@ -732,7 +745,14 @@ function renderWorkflowStepBar() {
 function applyWorkspaceTab(tab, persist = true) {
   const next = tab === "edit" || tab === "pro" ? tab : "develop";
   store.workspaceTab = next;
+  if (store.activeProcessId !== store.workspaceTools[next]) {
+    store.activeProcessId = store.workspaceTools[next];
+    store.roiMode = false;
+    clearTimeout(livePreviewTimer);
+    viewport?.clearLivePreview();
+  }
   if (persist) {
+    setWorkbenchDock("left", true);
     try {
       localStorage.setItem("astrolab_workspace_tab", next);
     } catch (_) {}
@@ -746,28 +766,12 @@ function applyWorkspaceTab(tab, persist = true) {
     const panel = document.getElementById(`tab-${key}-panel`);
     if (btn) {
       btn.classList.toggle("active", key === next);
-      btn.setAttribute("aria-selected", key === next ? "true" : "false");
+      btn.setAttribute("aria-selected", String(key === next));
+      btn.tabIndex = key === next ? 0 : -1;
     }
     if (panel) panel.classList.toggle("hidden", key !== next);
   }
 
-  const stfDetails = document.getElementById("stf-manual-details");
-  if (stfDetails) stfDetails.open = next === "pro";
-
-  const pill = document.getElementById("process-tier-summary");
-  if (pill) pill.textContent = `专业 ${getTierCounts().total}`;
-
-  if (next === "develop" && !DEVELOP_QUICK_TOOLS.some((t) => t.id === store.activeProcessId)) {
-    store.activeProcessId = "gc";
-    store.roiMode = false;
-    viewport?.clearLivePreview();
-  } else if (next === "edit" && !EDIT_QUICK_TOOLS.some((t) => t.id === store.activeProcessId)) {
-    store.activeProcessId = "mas";
-    store.roiMode = false;
-    viewport?.clearLivePreview();
-  }
-
-  renderPresetCards();
   renderWorkflowStepBar();
   renderProcessExplorer();
   renderInspector();
@@ -833,109 +837,133 @@ async function openQualityModal(docId) {
   }
 }
 
+async function selectWorkspaceDocument(id) {
+  if (id === store.activeDocId) return;
+  store.activeDocId = id;
+  store.compareSnapshotId = null;
+  store.dbeSamples = [];
+  store.roi = null;
+  store.cloneSource = null;
+  store.cloneStrokes = [];
+  store.wcsAnnotations = null;
+  await refreshWorkspace(true);
+}
+
+async function closeWorkspaceDocument(id) {
+  await api.deleteDocument(id);
+  viewport?.webgl?.clearDocCaches(id);
+  store.documents = store.documents.filter((doc) => doc.id !== id);
+  if (store.activeDocId === id) store.activeDocId = store.documents[0]?.id || null;
+  await refreshWorkspace(true);
+}
+
 function renderCanvasDocTabs() {
   const bar = document.getElementById("canvas-doc-tabs");
   if (!bar) return;
-  if (store.documents.length < 2) {
+  if (!store.documents.length) {
     bar.classList.add("hidden");
     bar.innerHTML = "";
     return;
   }
   bar.classList.remove("hidden");
-  bar.innerHTML = store.documents
-    .map(
-      (d) => `
-      <div class="canvas-doc-tab ${d.id === store.activeDocId ? "active" : ""}" data-doc-id="${d.id}" role="tab">
-        <span>${d.name}</span>
-        <span class="canvas-doc-close" data-close-id="${d.id}" title="关闭">×</span>
-      </div>`
-    )
-    .join("");
+  bar.replaceChildren(...store.documents.map((doc) => {
+    const active = doc.id === store.activeDocId;
+    const item = document.createElement("div");
+    item.className = `canvas-doc-tab${active ? " active" : ""}`;
+    item.dataset.docId = doc.id;
 
-  bar.querySelectorAll(".canvas-doc-tab").forEach((tabEl) => {
-    tabEl.addEventListener("click", async (e) => {
-      const closeBtn = e.target.closest(".canvas-doc-close");
-      if (closeBtn) {
-        e.stopPropagation();
-        const cid = closeBtn.dataset.closeId;
-        viewport?.webgl?.clearDocCaches(cid);
-        await api.deleteDocument(cid);
-        store.documents = store.documents.filter((d) => d.id !== cid);
-        if (store.activeDocId === cid) store.activeDocId = store.documents[0]?.id || null;
-        await refreshWorkspace(true);
-        return;
-      }
-      store.activeDocId = tabEl.dataset.docId;
-      store.compareSnapshotId = null;
-      store.dbeSamples = [];
-      store.roi = null;
-      store.wcsAnnotations = null;
-      await refreshWorkspace(true);
-      renderInspector();
+    const select = document.createElement("button");
+    select.type = "button";
+    select.className = "canvas-doc-name";
+    select.textContent = doc.name;
+    select.title = doc.name;
+    select.setAttribute("aria-pressed", String(active));
+    select.addEventListener("click", async () => {
+      if (active) return;
+      await selectWorkspaceDocument(doc.id);
+      bar.querySelector(`[data-doc-id="${doc.id}"] .canvas-doc-name`)?.focus();
     });
-  });
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "canvas-doc-close";
+    close.textContent = "×";
+    close.setAttribute("aria-label", `关闭 ${doc.name}`);
+    close.addEventListener("click", async () => {
+      try {
+        await closeWorkspaceDocument(doc.id);
+        if (!active) renderInspector();
+        (bar.querySelector(".canvas-doc-tab.active .canvas-doc-name") ?? document.getElementById("btn-open-image")).focus();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    });
+    item.append(select, close);
+    return item;
+  }));
 }
 
 function renderDocuments() {
-  const list = document.getElementById("document-list");
-  const countEl = document.getElementById("doc-count");
-  countEl.textContent = String(store.documents.length);
+  document.getElementById("doc-count").textContent = String(store.documents.length);
   renderCanvasDocTabs();
+  renderReviewImages();
+}
+
+function renderReviewImages() {
+  if (!store.rightDrawerOpen || store.reviewTab !== "images") return;
+  const list = document.getElementById("document-list");
+  const template = document.getElementById("document-card-template");
+  document.getElementById("review-image-summary").textContent = `${store.documents.length} 张图像`;
   if (!store.documents.length) {
     list.innerHTML = `<div class="empty-hint">暂未打开图像</div>`;
     return;
   }
-  list.innerHTML = store.documents
-    .map(
-      (d) => `
-    <div class="doc-item ${d.id === store.activeDocId ? "active" : ""}" data-doc-id="${d.id}">
-      <div class="doc-meta">
-        <div class="doc-name" title="${d.name}">${d.name}</div>
-        <div class="doc-dims mono">${d.width}×${d.height} · ${d.channels === 1 ? "Mono" : "RGB"}${d.has_active_mask ? " · [遮罩]" : ""}</div>
-      </div>
-      <div class="doc-actions">
-        <button class="icon-btn" data-action="info" data-id="${d.id}" title="质量检测与 FITS 信息">ⓘ</button>
-        <button class="icon-btn" data-action="dup" data-id="${d.id}" title="复制">⎘</button>
-        <button class="icon-btn" data-action="close" data-id="${d.id}" title="关闭">✕</button>
-      </div>
-    </div>`
-    )
-    .join("");
+  list.querySelector(".empty-hint")?.remove();
+  const cards = new Map(Array.from(list.children, (item) => [item.dataset.docId, item]));
+  for (const [index, doc] of store.documents.entries()) {
+    const card = cards.get(doc.id) ?? template.content.firstElementChild.cloneNode(true);
+    const active = doc.id === store.activeDocId;
+    card.dataset.docId = doc.id;
+    card.classList.toggle("active", active);
+    card.setAttribute("aria-label", doc.name);
+    const select = card.querySelector(".doc-select");
+    select.setAttribute("aria-pressed", String(active));
+    const mask = doc.has_active_mask ? " · 遮罩" : "";
+    select.title = `${doc.name} · ${doc.width}×${doc.height} · ${doc.channels === 1 ? "Mono" : "RGB"}${mask}`;
+    card.querySelector(".doc-name").textContent = doc.name;
+    const preview = card.querySelector("img");
+    const displayRevision = doc.stf_enabled ? JSON.stringify(doc.stf_params) : "linear";
+    const nonce = encodeURIComponent(`${doc.revision}-${displayRevision}`);
+    const src = `${api.previewUrl(doc.id, "current", nonce)}&max_dim=256&show_mask=0`;
+    if (preview.getAttribute("src") !== src) preview.src = src;
+    if (list.children[index] !== card) list.insertBefore(card, list.children[index] ?? null);
+    cards.delete(doc.id);
+  }
+  for (const card of cards.values()) card.remove();
+}
 
-  list.querySelectorAll(".doc-item").forEach((el) => {
-    el.addEventListener("click", async (e) => {
-      const btn = e.target.closest("button");
-      if (btn) {
-        e.stopPropagation();
-        const id = btn.dataset.id;
-        if (btn.dataset.action === "info") {
-          openQualityModal(id);
-        } else if (btn.dataset.action === "dup") {
-          const res = await api.duplicateDocument(id);
-          store.upsertDocument(res.document);
-          store.activeDocId = res.document.id;
-          await refreshWorkspace(true);
-        } else if (btn.dataset.action === "close") {
-          viewport?.webgl?.clearDocCaches(id);
-          await api.deleteDocument(id);
-          store.documents = store.documents.filter((d) => d.id !== id);
-          if (store.activeDocId === id) {
-            store.activeDocId = store.documents[0]?.id || null;
-          }
-          await refreshWorkspace(true);
-        }
-        return;
+function initReviewImages() {
+  const list = document.getElementById("document-list");
+  list.addEventListener("click", async (event) => {
+    const button = event.target.closest("button");
+    const id = button?.closest(".doc-item")?.dataset.docId;
+    if (!id) return;
+    try {
+      if (button.classList.contains("doc-select")) {
+        await selectWorkspaceDocument(id);
+      } else if (button.dataset.action === "info") {
+        await openQualityModal(id);
+      } else if (button.dataset.action === "dup") {
+        const res = await api.duplicateDocument(id);
+        store.upsertDocument(res.document);
+        await selectWorkspaceDocument(res.document.id);
+      } else if (button.dataset.action === "close") {
+        await closeWorkspaceDocument(id);
+        (list.querySelector(".doc-item.active .doc-select") ?? document.getElementById("btn-open-image")).focus();
       }
-      store.activeDocId = el.dataset.docId;
-      store.compareSnapshotId = null;
-      store.dbeSamples = [];
-      store.roi = null;
-      store.cloneSource = null;
-      store.cloneStrokes = [];
-      store.wcsAnnotations = null;
-      await refreshWorkspace(true);
-      renderInspector();
-    });
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   });
 }
 
@@ -1011,12 +1039,12 @@ function renderHistory() {
   const doc = store.getActiveDoc();
   if (!doc) {
     countEl.textContent = "0";
-    if (footHistBtn) footHistBtn.textContent = "第 0 步 ▾";
+    if (footHistBtn) footHistBtn.textContent = "历史";
     list.innerHTML = `<div class="empty-hint">无历史步骤</div>`;
     return;
   }
   countEl.textContent = String(doc.history.length);
-  if (footHistBtn) footHistBtn.textContent = `第 ${doc.history_index} 步 ▾`;
+  if (footHistBtn) footHistBtn.textContent = `历史 ${doc.history_index}`;
   list.innerHTML = doc.history
     .map((h) => {
       const cls = [
@@ -1025,8 +1053,9 @@ function renderHistory() {
       ]
         .filter(Boolean)
         .join(" ");
+      const canReplay = h.index > 0 && Boolean(h.op);
       const canEdit =
-        h.index > 0 &&
+        canReplay &&
         h.params &&
         Object.values(h.params).some(
           (v) => typeof v === "number" || typeof v === "boolean" || typeof v === "string"
@@ -1035,7 +1064,7 @@ function renderHistory() {
       const actionsHtml =
         h.index > 0
           ? `<div class="hist-actions">
-              <button class="icon-btn" data-hact="toggle" data-idx="${h.index}" title="${h.enabled === false ? "启用此步" : "暂时跳过此步"}">${h.enabled === false ? "○" : "👁"}</button>
+              ${canReplay ? `<button class="icon-btn" data-hact="toggle" data-idx="${h.index}" title="${h.enabled === false ? "启用此步" : "暂时跳过此步"}">${h.enabled === false ? "○" : "👁"}</button>` : ""}
               ${canEdit ? `<button class="icon-btn" data-hact="edit" data-idx="${h.index}" title="修改参数并重算下游">✎</button>` : ""}
               <button class="icon-btn" data-hact="delete" data-idx="${h.index}" title="删除此步并重算下游">×</button>
             </div>`
@@ -1082,61 +1111,139 @@ function renderHistory() {
   });
 }
 
-function renderProcessExplorer() {
+function renderProcessExplorer(resetScroll = false) {
+  if (store.workspaceTab !== "pro") return;
+
   const container = document.getElementById("process-explorer");
-  if (!container) return;
-  const query = (store.processSearch || "").trim().toLowerCase();
+  const categoryList = document.getElementById("process-categories");
+  const results = document.getElementById("process-results");
+  const search = document.getElementById("process-search");
+  const chosen = store.processCategory;
+  const category = PROCESS_CATEGORIES.find(({ id }) => id === chosen);
+  const globalSearch = !category && Boolean(store.processSearch.trim());
+  const previousScroll = container.scrollTop;
+  const focusedTool = container.contains(document.activeElement) ? document.activeElement.dataset.proc : null;
 
-  const htmlParts = [];
-  for (const cat of PROCESS_CATEGORIES) {
-    const visibleItems = cat.items.filter((item) => {
-      if (!query) return true;
-      const hay = `${item.id} ${item.name} ${item.tag} ${item.keywords || ""}`.toLowerCase();
-      return hay.includes(query);
+  categoryList.hidden = globalSearch;
+  results.hidden = !globalSearch;
+  results.replaceChildren();
+
+  let selectedButton = null;
+  let destination = globalSearch ? results : null;
+  for (const button of categoryList.querySelectorAll(".process-category-toggle")) {
+    const expanded = button.dataset.category === chosen;
+    const panel = document.getElementById(button.getAttribute("aria-controls"));
+    button.setAttribute("aria-expanded", String(expanded));
+    panel.hidden = !expanded;
+    panel.replaceChildren();
+    if (expanded) {
+      selectedButton = button;
+      destination = panel;
+    }
+  }
+  search.placeholder = category ? `搜索${category.title}` : "搜索工具（/）";
+
+  const renderItems = (section, title, items) => {
+    const heading = document.createElement("h3");
+    heading.className = "process-cat-title";
+    heading.textContent = title;
+    section.append(heading);
+
+    for (const tool of items) {
+      const button = document.createElement("button");
+      const active = store.activeProcessId === tool.id;
+      button.type = "button";
+      button.className = `process-btn${active ? " active" : ""}`;
+      button.dataset.proc = tool.id;
+      button.textContent = tool.name;
+      button.title = tool.name;
+      if (!tool.action) button.setAttribute("aria-pressed", String(active));
+      button.addEventListener("click", () => {
+        if (!tool.action) {
+          selectProcess(tool.id);
+          return;
+        }
+        const action = document.getElementById(tool.action);
+        if (action.disabled) {
+          showToast(store.getActiveDoc() ? "当前图像尚未启用此功能" : "请先打开图像", "warn");
+          return;
+        }
+        action.click();
+      });
+      section.append(button);
+    }
+  };
+
+  let count = 0;
+  if (destination) {
+    const matches = filterProcessCategories(chosen ?? "all", store.processSearch);
+    for (const result of matches) {
+      if (category) {
+        for (const group of result.groups) renderItems(destination, group.title, group.items);
+      } else {
+        const section = document.createElement("section");
+        section.className = "process-cat";
+        renderItems(section, result.title, result.groups.flatMap((group) => group.items));
+        destination.append(section);
+      }
+      for (const group of result.groups) count += group.items.length;
+    }
+    if (!count) {
+      const empty = document.createElement("p");
+      empty.className = "empty-hint";
+      empty.textContent = category ? "本类无结果。" : "未找到匹配工具。";
+      destination.append(empty);
+    }
+  }
+  const countLabel = document.getElementById("process-tier-summary");
+  const countText = destination ? `${count} 项` : "";
+  if (countLabel.textContent !== countText) countLabel.textContent = countText;
+  if (resetScroll && selectedButton) {
+    selectedButton.scrollIntoView({ block: "start", inline: "nearest" });
+  } else {
+    container.scrollTop = resetScroll ? 0 : previousScroll;
+  }
+  if (focusedTool && !resetScroll) {
+    container.querySelector(`[data-proc="${CSS.escape(focusedTool)}"]`)?.focus({ preventScroll: true });
+  }
+}
+
+function initProcessLibrary() {
+  const categoryList = document.getElementById("process-categories");
+  for (const category of PROCESS_CATEGORIES) {
+    const section = document.createElement("section");
+    section.className = "process-category";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.id = `process-category-${category.id}`;
+    button.className = "process-category-toggle";
+    button.dataset.category = category.id;
+    button.textContent = category.title;
+    const panel = document.createElement("div");
+    panel.id = `process-category-panel-${category.id}`;
+    panel.className = "process-category-panel";
+    panel.hidden = true;
+    panel.setAttribute("role", "group");
+    panel.setAttribute("aria-labelledby", button.id);
+    button.setAttribute("aria-controls", panel.id);
+    button.setAttribute("aria-expanded", "false");
+    button.addEventListener("click", () => {
+      store.processCategory = store.processCategory === category.id ? null : category.id;
+      renderProcessExplorer(Boolean(store.processCategory || store.processSearch.trim()));
     });
-    if (!visibleItems.length) continue;
-
-    const collapsed = !query && Boolean(store.collapsedCats[cat.id]);
-    const chevron = collapsed ? "▸" : "▾";
-    const headerHtml = !query
-      ? `<button type="button" class="process-cat-header" data-cat-toggle="${cat.id}">
-          <span>${chevron} ${cat.title}</span>
-          <span class="mono">${visibleItems.length}</span>
-        </button>`
-      : `<div class="process-cat-title">${cat.title}</div>`;
-
-    const itemsHtml = collapsed
-      ? ""
-      : visibleItems
-          .map((item) => {
-            const proChip = item.tier === "pro" ? `<span class="tier-pro-badge mono">PRO</span>` : "";
-            return `
-              <button class="process-btn ${store.activeProcessId === item.id ? "active" : ""}" data-proc="${item.id}" data-tier="${item.tier}">
-                <span>${item.name}</span>
-                <span class="process-tag mono">${proChip}${item.tag}</span>
-              </button>`;
-          })
-          .join("");
-
-    htmlParts.push(`<div class="process-cat">${headerHtml}${itemsHtml}</div>`);
+    section.append(button, panel);
+    categoryList.append(section);
   }
 
-  if (!htmlParts.length) {
-    htmlParts.push(`<div class="empty-hint">未匹配到包含“${store.processSearch}”的工具</div>`);
-  }
-
-  container.innerHTML = htmlParts.join("");
-
-  container.querySelectorAll(".process-cat-header").forEach((hdr) => {
-    hdr.addEventListener("click", () => {
-      const cid = hdr.dataset.catToggle;
-      store.collapsedCats[cid] = !store.collapsedCats[cid];
-      renderProcessExplorer();
-    });
+  const search = document.getElementById("process-search");
+  search.addEventListener("input", () => {
+    store.processSearch = search.value;
+    renderProcessExplorer(true);
   });
-
-  container.querySelectorAll(".process-btn").forEach((btn) => {
-    btn.addEventListener("click", () => selectProcess(btn.dataset.proc));
+  search.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    const matches = document.querySelectorAll("#process-explorer .process-btn");
+    if (matches.length === 1) matches[0].click();
   });
 }
 
@@ -1212,15 +1319,18 @@ function renderInspector() {
   const body = document.getElementById("inspector-body");
   const pid = store.activeProcessId;
   const doc = store.getActiveDoc();
+  inspectorDocumentId = doc?.id ?? null;
   curvesEditor = null;
 
   const meta = getProcessMeta(pid);
-  titleEl.textContent = PROCESS_TITLES[pid] || "处理参数面板";
+  titleEl.textContent = meta?.name ?? "处理参数面板";
   if (tierEl) {
     const stageLabel = meta?.stage === "linear" ? "线性" : meta?.stage === "nonlinear" ? "非线性" : "通用";
     const tierLabel = meta?.tier === "basic" ? "基础" : "专业";
-    tierEl.textContent = `${stageLabel} · ${tierLabel}`;
-    tierEl.classList.toggle("pro", meta?.tier === "pro");
+    const phase = `${stageLabel} · ${tierLabel}`;
+    tierEl.textContent = store.workspaceTab === "pro" ? meta?.categoryTitle ?? phase : phase;
+    tierEl.title = phase;
+    tierEl.classList.toggle("pro", store.workspaceTab !== "pro" && meta?.tier === "pro");
   }
 
   // --- v9.0 Smart Local Masks (Gradient / Radial / Sky-Ground Horizon) ---
@@ -1232,16 +1342,15 @@ function renderInspector() {
     const sk = store.localSky;
 
     body.innerHTML = `
-      ${tipBox("智能分区遮罩 v9.0", "支持线性渐变、径向椭圆及一键天空/地景语义分割。开启后所有后续去雾、去光害、拉伸、曲线与降噪仅作用于目标区，遮罩保护区（红色）像素变化严格 = 0。")}
       <div class="param-row">
         <div style="display:flex;justify-content:space-between;align-items:center;">
-          <label>分区遮罩类型</label>
+          <label for="lm-mode-sel">遮罩类型</label>
           <span id="lm-status-pill" class="tier-pill mono">${hasMask ? "已绑定生效" : "未绑定"}</span>
         </div>
         <select id="lm-mode-sel">
-          <option value="linear_gradient" ${mode === "linear_gradient" ? "selected" : ""}>线性渐变滤镜 (画布拖拽绿/红双柄)</option>
-          <option value="radial" ${mode === "radial" ? "selected" : ""}>径向椭圆滤镜 (画布拖拽中心与边缘)</option>
-          <option value="sky_ground" ${mode === "sky_ground" ? "selected" : ""}>天空 / 地景自动地平线分割</option>
+          <option value="linear_gradient" ${mode === "linear_gradient" ? "selected" : ""}>线性渐变</option>
+          <option value="radial" ${mode === "radial" ? "selected" : ""}>径向椭圆</option>
+          <option value="sky_ground" ${mode === "sky_ground" ? "selected" : ""}>天空 / 地景</option>
         </select>
       </div>
 
@@ -1265,10 +1374,10 @@ function renderInspector() {
 
       <div id="lm-sky-box" class="${mode === "sky_ground" ? "" : "hidden"}" style="display:flex;flex-direction:column;gap:7px;">
         <div class="param-row">
-          <label>语义作用目标</label>
+          <label for="lm-sky-target">作用范围</label>
           <select id="lm-sky-target">
-            <option value="sky" ${sk.target === "sky" ? "selected" : ""}>仅作用于星空 / 天空 (保护地面山海)</option>
-            <option value="ground" ${sk.target === "ground" ? "selected" : ""}>仅作用于地景 / 远海 (保护上方星空)</option>
+            <option value="sky" ${sk.target === "sky" ? "selected" : ""}>天空</option>
+            <option value="ground" ${sk.target === "ground" ? "selected" : ""}>地景</option>
           </select>
         </div>
         ${sliderField("lm-sky-feather", "地平线羽化过渡 (px)", 0, 60, 1, sk.feather_px, (v) => `${Math.round(v)} px`)}
@@ -1277,7 +1386,7 @@ function renderInspector() {
 
       <div class="checkbox-row">
         <label><input id="lm-invert" type="checkbox" ${doc?.mask_inverted ? "checked" : ""} /> 反选遮罩区域</label>
-        <label><input id="lm-overlay" type="checkbox" ${doc ? (doc.mask_show_overlay || !doc.has_active_mask ? "checked" : "") : "checked"} /> 显示红色受保护覆盖</label>
+        <label><input id="lm-overlay" type="checkbox" ${doc ? (doc.mask_show_overlay || !doc.has_active_mask ? "checked" : "") : "checked"} /> 以红色显示保护区</label>
       </div>
 
       <div class="action-bar">
@@ -1385,7 +1494,6 @@ function renderInspector() {
 
   if (pid === "gc") {
     body.innerHTML = `
-      ${tipBox("线性第②步", "无需手动选点，自动识别星点与星云结构并剥离城市光害梯度。")}
       ${sliderField("gc-scale", "梯度空间尺度 (Scale)", 1.0, 8.0, 0.5, 4.0, (v) => v.toFixed(1))}
       ${sliderField("gc-smooth", "TPS 平滑度", 0.1, 2.5, 0.1, 0.6, (v) => v.toFixed(1))}
       ${sliderField("gc-prot", "星云/星点结构保护", 0.2, 1.4, 0.1, 0.8, (v) => v.toFixed(1))}
@@ -1426,12 +1534,11 @@ function renderInspector() {
       ...(doc ? [`<option value="${doc.id}">当前图像自身 (${doc.name})</option>`] : []),
     ].join("");
     body.innerHTML = `
-      ${tipBox("MGC 参考巡天去光害", "通过工作区参考底图或 CDS HiPS2FITS 全天巡天（DSS2/Pan-STARRS）进行恒星与暗星云(IFN)通量匹配，仅剥离真实光害梯度。")}
       <div class="param-row">
         <label>参考底图来源</label>
         <select id="mgc-ref-mode">
-          <option value="local_doc">工作区已打开参考图像 (离线/零延迟)</option>
-          <option value="hips">CDS HiPS 在线巡天底图 (须已 WCS 求解)</option>
+          <option value="local_doc">工作区图像</option>
+          <option value="hips">CDS HiPS 巡天（需 WCS）</option>
         </select>
       </div>
       <div id="mgc-local-wrap" class="param-row">
@@ -1495,7 +1602,6 @@ function renderInspector() {
 
   if (pid === "spfc") {
     body.innerHTML = `
-      ${tipBox("SPFC 光谱通量定标", "基于 WCS + Gaia/SQLite 星表星等标定 R/G/B 绝对物理通量斜率，写入 SPFC FITS 关键字并实时绘制测光回归散点图。")}
       <div class="param-row">
         <label>白点光谱参考</label>
         <select id="spfc-white">
@@ -1588,7 +1694,6 @@ function renderInspector() {
 
   if (pid === "spcc") {
     body.innerHTML = `
-      ${tipBox("线性第③步", "检测视场内未饱和恒星孔径光度并中和天光，还原真实的星色与星云色彩。")}
       <div class="param-row">
         <label>白点光谱基准 (White Reference)</label>
         <select id="spcc-wr">
@@ -1637,7 +1742,6 @@ function renderInspector() {
 
   if (pid === "nbn") {
     body.innerHTML = `
-      ${tipBox("窄带专用", "自动均衡偏弱的 OIII/SII 与强 Ha 信号，一键呈现哈勃 SHO / HOO / Foraxx 动态色板。")}
       <div class="param-row">
         <label>色板模式 (假设输入 R/G/B 已对应 SII/Ha/OIII 或 Ha/OIII/OIII)</label>
         <select id="nbn-pal">
@@ -1682,7 +1786,6 @@ function renderInspector() {
 
   if (pid === "mas") {
     body.innerHTML = `
-      ${tipBox("非线性第⑤步", "PixInsight 1.9.4+ 自适应多尺度拉伸：自动计算背景电平，提亮暗弱星云同时保护高亮核心与星色。")}
       ${sliderField("mas-bg", "目标背景亮度", 0.08, 0.35, 0.01, 0.20, (v) => v.toFixed(2))}
       ${sliderField("mas-agg", "拉伸强度 (Aggressiveness)", 0.1, 1.0, 0.05, 0.65, (v) => v.toFixed(2))}
       ${sliderField("mas-hp", "多尺度高光保护", 0.0, 1.0, 0.05, 0.75, (v) => v.toFixed(2))}
@@ -1707,7 +1810,6 @@ function renderInspector() {
 
   if (pid === "star_sep") {
     body.innerHTML = `
-      ${tipBox("星云分离工作流", "无损分离 Starless 星云层与 Stars 星点层，独立拉伸/锐化星云后再以 Screen 模式回填星点。")}
       ${sliderField("sep-sens", "星点检测灵敏度 (σ, 越低抓越暗星)", 1.8, 7.0, 0.2, 3.5, (v) => v.toFixed(1))}
       ${sliderField("sep-rad", "星芒晕斑扩展半径 (px)", 1, 7, 1, 3)}
       <div class="action-bar">
@@ -1755,7 +1857,6 @@ function renderInspector() {
 
   if (pid === "abe") {
     body.innerHTML = `
-      ${tipBox("线性去梯度", "以低阶二维多项式拟合大尺度天光梯度。")}
       ${sliderField("abe-deg", "多项式阶数", 1, 4, 1, 2)}
       ${sliderField("abe-rad", "采样框半径 (px)", 4, 40, 2, 12)}
       ${sliderField("abe-tol", "暗背景容差 (MAD σ)", 0.5, 4.0, 0.1, 1.5, (v) => v.toFixed(1))}
@@ -1790,9 +1891,8 @@ function renderInspector() {
 
   if (pid === "dbe") {
     body.innerHTML = `
-      ${tipBox("交互去梯度", "在画布暗空区域点击放置采样点，避开星云与亮星后进行 TPS 曲面扣除。")}
       <div class="param-row">
-        <span class="muted">当前采样点: <strong id="dbe-count" class="mono">${store.dbeSamples.length}</strong> 个（画布点击添加/移除）</span>
+        <span class="muted"><strong id="dbe-count" class="mono">${store.dbeSamples.length}</strong> 个采样点</span>
       </div>
       <div class="action-bar">
         <button id="btn-dbe-auto" class="btn btn-cyan">智能自动采样</button>
@@ -1857,7 +1957,6 @@ function renderInspector() {
 
   if (pid === "bg_neutral") {
     body.innerHTML = `
-      ${tipBox("线性色彩", "将 R/G/B 暗空背景中位数对齐为中性灰黑。")}
       ${roiSelectorBlock()}
       ${sliderField("bn-upper", "背景亮度上限", 0.02, 0.8, 0.02, 0.25, (v) => v.toFixed(2))}
       <div class="action-bar">
@@ -1877,7 +1976,6 @@ function renderInspector() {
 
   if (pid === "color_calib") {
     body.innerHTML = `
-      ${tipBox("线性色彩", "自动背景中和并基于亮星白点参考进行通道增益平衡。")}
       ${sliderField("cc-white", "白点参考分位数 (%)", 90.0, 99.8, 0.2, 99.2, (v) => v.toFixed(1))}
       ${sliderField("cc-upper", "背景像素上限", 0.02, 0.8, 0.02, 0.25, (v) => v.toFixed(2))}
       <div class="action-bar">
@@ -1897,7 +1995,6 @@ function renderInspector() {
 
   if (pid === "scnr") {
     body.innerHTML = `
-      ${tipBox("非线性第⑥步", "快速消除暗部或窄带合成中多余的绿色偏色噪点。")}
       <div class="param-row">
         <label>目标抑制通道</label>
         <select id="scnr-ch">
@@ -1932,7 +2029,6 @@ function renderInspector() {
 
   if (pid === "channels") {
     body.innerHTML = `
-      ${tipBox("通道合成", "支持 R/G/B/L、CIE L*a*b* 与 HSV 拆分，以及 RGB / CIE Lab / HSV / LRGB 重组。")}
       <div class="param-row">
         <label>通道拆分（将当前图拆分为独立单色通道文档）</label>
         <div class="action-bar">
@@ -2001,7 +2097,6 @@ function renderInspector() {
 
   if (pid === "histogram") {
     body.innerHTML = `
-      ${tipBox("非线性拉伸", "经典黑场/中间调/白场 MTF 拉伸，可一键导入当前 STF 参数固化。")}
       <div class="param-row">
         <label>目标通道</label>
         <select id="ht-ch">
@@ -2047,7 +2142,6 @@ function renderInspector() {
 
   if (pid === "curves") {
     body.innerHTML = `
-      ${tipBox("非线性第⑥步", "自由调整对比度 (RGB/K)、亮度 (L) 或饱和度 (S) 曲线。")}
       <div class="param-row">
         <label>曲线通道</label>
         <select id="curves-ch">
@@ -2070,7 +2164,7 @@ function renderInspector() {
       <div class="action-bar">
         <button id="btn-run-curves" class="btn btn-amber">应用曲线</button>
       </div>
-      <span class="muted">提示：单击空白添加控制点，双击非端点可删除</span>`;
+      <span class="muted">单击空白加点，双击删除非端点。</span>`;
     curvesEditor = new CurvesEditor(document.getElementById("curves-canvas"));
     document.getElementById("btn-curve-s").addEventListener("click", () => curvesEditor.setPreset("s_curve"));
     document.getElementById("btn-curve-lift").addEventListener("click", () => curvesEditor.setPreset("lift_mid"));
@@ -2087,7 +2181,6 @@ function renderInspector() {
 
   if (pid === "arcsinh") {
     body.innerHTML = `
-      ${tipBox("保色拉伸", "保留恒星与星云原始色彩比率的经典双曲正弦拉伸。")}
       ${sliderField("as-factor", "拉伸系数 (Stretch Factor)", 1, 200, 1, 25)}
       ${sliderField("as-bp", "黑点裁切 (Black Point)", 0.0, 0.2, 0.002, 0.0, (v) => v.toFixed(3))}
       <div class="checkbox-row">
@@ -2111,7 +2204,6 @@ function renderInspector() {
 
   if (pid === "ghs") {
     body.innerHTML = `
-      ${tipBox("精密非线性拉伸", "精细控制对称枢轴 SP 与暗部/高光保护区间。")}
       ${sliderField("ghs-d", "拉伸强度 D", 0.0, 10.0, 0.1, 2.5, (v) => v.toFixed(1))}
       ${sliderField("ghs-b", "局部聚焦 b (Local Intensity)", -0.8, 8.0, 0.1, 1.2, (v) => v.toFixed(1))}
       ${sliderField("ghs-sp", "对称枢轴 SP (Symmetry Point)", 0.0, 0.8, 0.005, 0.05, (v) => v.toFixed(3))}
@@ -2140,7 +2232,6 @@ function renderInspector() {
 
   if (pid === "hdrmt") {
     body.innerHTML = `
-      ${tipBox("非线性细节", "压缩星系/星云明亮核心动态范围，凸显隐藏暗尘埃带。")}
       ${sliderField("hdr-layers", "小波层数 (Layers)", 3, 8, 1, 6)}
       ${sliderField("hdr-iters", "迭代次数", 1, 4, 1, 1)}
       ${sliderField("hdr-amt", "融合强度", 0.1, 1.0, 0.05, 0.65, (v) => v.toFixed(2))}
@@ -2167,7 +2258,6 @@ function renderInspector() {
 
   if (pid === "lhe") {
     body.innerHTML = `
-      ${tipBox("非线性细节", "局部直方图均衡化，增强星云丝状纹理对比度。")}
       ${sliderField("lhe-rad", "核半径 (px)", 16, 200, 8, 64)}
       ${sliderField("lhe-lim", "对比度限制", 1.1, 6.0, 0.1, 2.0, (v) => v.toFixed(1))}
       ${sliderField("lhe-amt", "混合比例", 0.05, 1.0, 0.05, 0.45, (v) => v.toFixed(2))}
@@ -2190,7 +2280,6 @@ function renderInspector() {
 
   if (pid === "pixelmath") {
     body.innerHTML = `
-      ${tipBox("像素数学", "安全 AST 沙箱表达式，支持 $T、多图 ID、~ 取反及 mtf/iif 函数。")}
       <div class="preset-row">
         <button class="mini-btn pm-preset" data-expr="mtf(0.18, $T)">MTF 拉伸</button>
         <button class="mini-btn pm-preset" data-expr="~(~$T * ~$T)">Screen 提亮</button>
@@ -2199,8 +2288,9 @@ function renderInspector() {
       <div class="checkbox-row">
         <label><input id="pm-single" type="checkbox" checked /> 使用统一 RGB/K 表达式</label>
       </div>
+      <span class="muted">$T 为当前图像。</span>
       <div id="pm-single-wrap" class="param-row">
-        <label>RGB / K 表达式</label>
+        <label for="pm-expr-rgb">RGB / K 表达式</label>
         <textarea id="pm-expr-rgb" class="code-input">$T</textarea>
       </div>
       <div id="pm-split-wrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
@@ -2262,17 +2352,16 @@ function renderInspector() {
       ["compass", "N-E 指北针与比例尺"],
     ];
     body.innerHTML = `
-      ${tipBox("WCS 天体测量 (SQLite 全天星表)", `内置 SQLite 空间索引全天目录 + 四星盲解，自动读取相机 EXIF 焦距与传感器像元尺寸。`)}
       <div id="ast-db-stats" class="mono muted" style="font-size:11px;">正在读取本地 SQLite 星表统计...</div>
       <div class="param-row">
         <label>当前图像天球中心 (CRVAL1/2 · ${doc?.header?.CTYPE1 || "TAN"})</label>
         <div class="mono muted">RA: ${wcsHeaderRa} · Dec: ${wcsHeaderDec}</div>
       </div>
       <div class="param-row">
-        <label>目标天体提示 (可选，留空尝试盲解)</label>
+        <label>目标天体（可选）</label>
         <select id="ast-object-hint">${catOpts}</select>
       </div>
-      ${hasExifOptics ? `<div class="mono" style="font-size:10.5px;color:var(--accent-green);">✓ 已自动从图像 EXIF / FITS 头带入焦距与像元参数</div>` : ""}
+      ${hasExifOptics ? `<div class="mono" style="font-size:10.5px;color:var(--accent-green);">已从图像读取焦距信息</div>` : ""}
       <div class="param-row-2">
         <div><label>镜头/望远镜焦距 (mm)</label><input id="ast-focal" type="number" step="1" value="${autoFocal}" /></div>
         <div><label>像元尺寸 (μm)</label><input id="ast-pixel" type="number" step="0.01" value="${autoPixel}" /></div>
@@ -2425,7 +2514,6 @@ function renderInspector() {
       ? `(${store.cloneSource.x}, ${store.cloneSource.y})`
       : "未设置 (请在画布 Shift+点击 取样)";
     body.innerHTML = `
-      ${tipBox("32-bit 仿制图章", "在浮点线性空间柔和修补残留卫星线、热噪点或传感器瑕疵，避免普通 8-bit 修图造成的色阶断层。")}
       <div class="param-row">
         <label>当前克隆源点：<span id="clone-source-readout" class="mono muted">${srcText}</span></label>
         <div class="mono muted">已绘制笔触数：<span id="clone-stroke-count">${store.cloneStrokes.length}</span></div>
@@ -2482,7 +2570,6 @@ function renderInspector() {
 
   if (pid === "mask") {
     body.innerHTML = `
-      ${tipBox("蒙版保护", "生成星点/亮度/色相选区蒙版并绑定到当前图像，红色区域受保护不受后续算法影响。")}
       <div class="param-row">
         <label>生成蒙版类型</label>
         <select id="mask-mode">
@@ -2647,7 +2734,6 @@ function renderInspector() {
       { sigma: 0.6, amount: 0.15, bias: 0.05 },
     ];
     body.innerHTML = `
-      ${tipBox("线性第④步", "在 À trous 小波空间按尺度抑制背景噪点，避免涂抹星点与细节。")}
       ${defaults
         .map(
           (l, idx) => `
@@ -2680,7 +2766,6 @@ function renderInspector() {
 
   if (pid === "deconv") {
     body.innerHTML = `
-      ${tipBox("线性锐化", "通过 Richardson-Lucy 反卷积还原大气视宁度模糊的星云与星点细节。")}
       ${sliderField("dc-sigma", "PSF 高斯半径 (σ)", 0.5, 3.5, 0.1, 1.4, (v) => v.toFixed(1))}
       ${sliderField("dc-iters", "RL 迭代次数", 2, 30, 1, 10)}
       ${sliderField("dc-dering", "防振铃抑制 (Deringing)", 0.0, 0.08, 0.005, 0.01, (v) => v.toFixed(3))}
@@ -2707,7 +2792,6 @@ function renderInspector() {
 
   if (pid === "star_reduce") {
     body.innerHTML = `
-      ${tipBox("非线性缩星", "用形态学星点蒙版收敛过大的星点直径，让星云主体更突出。")}
       ${sliderField("sr-str", "缩星混合强度", 0.05, 1.0, 0.05, 0.45, (v) => v.toFixed(2))}
       ${sliderField("sr-rad", "腐蚀核半径 (px)", 1, 5, 1, 2)}
       ${sliderField("sr-sig", "星点检测阈值 (σ)", 2.0, 8.0, 0.5, 4.0, (v) => v.toFixed(1))}
@@ -2731,9 +2815,8 @@ function renderInspector() {
   if (pid === "hdr_comp") {
     const docChecks = store.documents.length
       ? store.documents.map((d) => `<label><input class="hdr-doc-chk" type="checkbox" value="${d.id}" checked /> ${d.name} (${d.width}×${d.height})</label>`).join("")
-      : `<div class="empty-hint">请先打开长/短曝光多帧，或直接点击下方内置演示</div>`;
+      : `<div class="empty-hint">请打开长曝光和短曝光图像。</div>`;
     body.innerHTML = `
-      ${tipBox("HDRComposition 5.5", "将长曝光星云主体与短曝光无过曝核心线性斜率标定并无缝融合，彻底抢救 M42 核心四合星等高动态细节。")}
       <div class="param-row"><label>勾选参与融合的不同曝光文档 (≥2 帧)</label><div style="display:flex;flex-direction:column;gap:4px;">${docChecks}</div></div>
       ${sliderField("hdr-comp-thr", "过曝替换门限", 0.50, 0.95, 0.02, 0.80, (v) => v.toFixed(2))}
       ${sliderField("hdr-comp-sm", "过渡掩膜羽化 (σ)", 1.0, 10.0, 0.5, 3.0, (v) => v.toFixed(1))}
@@ -2784,7 +2867,6 @@ function renderInspector() {
 
   if (pid === "lucky_imaging") {
     body.innerHTML = `
-      ${tipBox("行星 / 月面 / 太阳幸运成像 v9.5", "支持 178B 标准 .SER 零拷贝视频、.AVI/.MP4 及高速连拍序列：自动视宁度挑帧 → 多点局部 AP 网格配准叠加 → 四层小波锐化与 RGB 大气色散微调。")}
       <div class="param-row">
         <label>上传行星录像 (.SER / .AVI / .MP4) 或多张连拍帧</label>
         <input id="lucky-files" type="file" multiple accept=".ser,.avi,.mp4,.mov,.fit,.fits,.fts,.tif,.tiff,.png,.arw,.cr3,.nef,.dng" />
@@ -2845,9 +2927,8 @@ function renderInspector() {
   if (pid === "starscape_stack") {
     const docChecks = store.documents.length
       ? store.documents.map((d) => `<label><input class="ss-doc-chk" type="checkbox" value="${d.id}" checked /> ${d.name} (${d.width}×${d.height})</label>`).join("")
-      : `<div class="empty-hint">可直接上传本地星野序列帧，或点击下方 10 帧银河山脊双栈演示</div>`;
+      : `<div class="empty-hint">暂无工作区图像</div>`;
     body.innerHTML = `
-      ${tipBox("星野地景双栈融合 v9.5", "自动分割地平线掩膜：上方旋转星空按 3D 三角形星点追踪对齐圆星叠加，下方静止山海地景独立降噪叠加，C1 羽化无缝衔接零重影。")}
       <div class="param-row">
         <label>上传三脚架固定机位星野序列帧 (≥2 张)</label>
         <input id="ss-files" type="file" multiple accept=".fit,.fits,.fts,.xisf,.tif,.tiff,.png,.arw,.cr3,.nef,.raf,.dng" />
@@ -2913,9 +2994,8 @@ function renderInspector() {
   if (pid === "comet_align") {
     const docChecks = store.documents.length
       ? store.documents.map((d) => `<label><input class="comet-doc-chk" type="checkbox" value="${d.id}" /> ${d.name} (${d.width}×${d.height})</label>`).join("")
-      : `<div class="empty-hint">请加载 ≥3 帧彗星序列，或运行内置 5 帧演示</div>`;
+      : `<div class="empty-hint">请打开至少 3 帧彗星图像。</div>`;
     body.innerHTML = `
-      ${tipBox("CometAlignment 5.5", "双路分治叠加：静止背景星场 Sigma 剔除拖线彗星，同时按速度向量对齐彗核并扣除静止恒星后叠加，最终无痕合成为双清晰作品。")}
       <div class="param-row"><label>勾选时间序彗星帧 (≥3 帧)</label><div style="display:flex;flex-direction:column;gap:4px;">${docChecks}</div></div>
       <div class="param-row-2">
         <div><label>首帧彗核 X,Y (留空自动)</label><input id="comet-start" type="text" placeholder="如 92,145" /></div>
@@ -2977,7 +3057,6 @@ function renderInspector() {
 
   if (pid === "dynamic_align") {
     body.innerHTML = `
-      ${tipBox("DynamicAlignment 5.5", "通过手动控制点对对跨夜大旋转、极少星点或局部扭曲面板进行精确相似/仿射/单应/TPS 配准。")}
       <div class="param-row">
         <label>参考基准图像 (Reference)</label>
         <select id="dyn-ref-doc">${docSelectOptions(false)}</select>
@@ -3043,7 +3122,6 @@ function renderInspector() {
 
   if (pid === "star_align") {
     body.innerHTML = `
-      ${tipBox("独立 StarAlignment 跨夜配准", "将当前目标图像（如 Ha/OIII 通道或另一夜底图）按星点三角不变量精配准到参考基准图像，输出 *StarAligned.fits。")}
       <div class="param-row">
         <label>对齐目标参考图像 (Reference)</label>
         <select id="sa-ref-doc">${docSelectOptions(false)}</select>
@@ -3077,7 +3155,6 @@ function renderInspector() {
 
   if (pid === "nsg") {
     body.innerHTML = `
-      ${tipBox("NSG 测光梯度对齐", "NormalizedScaleGradient：匹配未过曝参考星的孔径通量比率修正薄云透射率衰减，并拟合平滑背景渐变面拉齐帧间基准。")}
       <div class="param-row">
         <label>测光与梯度参考图像 (Reference)</label>
         <select id="nsg-ref-doc">${docSelectOptions(false)}</select>
@@ -3123,9 +3200,8 @@ function renderInspector() {
           </div>`
           )
           .join("")
-      : `<div class="empty-hint">暂无已存工艺图标，可一键将当前文档操作链存为桌面快捷工艺图标</div>`;
+      : `<div class="empty-hint">暂无工艺图标</div>`;
     body.innerHTML = `
-      ${tipBox("本地零上传直读 & macOS 原生集成", "支持调用 macOS Finder 选择器零拷贝直读大尺寸 FITS/XISF/RAW，查看 Apple Silicon 并行引擎状态，或生成桌面版 AstroLab.app。")}
       <div id="accel-status-box" class="mono muted" style="font-size:11px;padding:6px 8px;border:1px solid var(--border-hair);border-radius:4px;background:var(--bg-well);">正在检测 Apple Silicon Numba / CoreML 引擎...</div>
       <div class="param-row">
         <label>本地图像绝对路径（FITS / XISF / TIFF / 26 种相机 RAW）</label>
@@ -3239,7 +3315,6 @@ function renderInspector() {
   if (pid === "aberration") {
     const hmSrc = doc ? api.tiltHeatmapUrl(doc.id, Date.now()) : "";
     body.innerHTML = `
-      ${tipBox("光学像场诊断 6.0", "一键生成 3×3 边角/中心 100% 像场拼图、FWHM/Tilt 等高线热力图，并给出后截距诊断与智能流程推荐。")}
       <div class="param-row">
         <label>九宫格单区尺寸 (px)</label>
         <select id="ab-tile-size">
@@ -3332,7 +3407,6 @@ function renderInspector() {
   if (pid === "continuum_blend") {
     const docOpts = docSelectOptions(false);
     body.innerHTML = `
-      ${tipBox("LRGB + Ha/窄带发射线增强", "从窄带帧自动回归并扣除宽带星点连续谱 (Ha − k·R)，再净注入底图红通道，星点不变红、发红云气更通透。")}
       <div class="param-row">
         <label>窄带源文档 (Ha / SII / OIII)</label>
         <select id="cb-ha-doc">${docOpts}</select>
@@ -3383,7 +3457,6 @@ function renderInspector() {
   if (pid === "image_blend") {
     const docOpts = docSelectOptions(false);
     body.innerHTML = `
-      ${tipBox("多图层数学混合 (ImageBlend)", "免写 PixelMath 公式，直接使用 Screen / SoftLight / Luminance / Color 等混合模式将星点层、Ha 细节或柔光层无损叠加到当前底图。")}
       <div class="param-row">
         <label>叠加顶层文档 (Top Layer)</label>
         <select id="ib-top-doc">${docOpts}</select>
@@ -3439,7 +3512,6 @@ function renderInspector() {
 
   if (pid === "ai_onnx") {
     body.innerHTML = `
-      ${tipBox("本地 ONNX / CoreML 分块宿主", "支持 StarNet / GraXpert 等开源模型及 Hub 一键下载，后台 SSE 实时反馈滑窗分块进度并支持随时一键取消。")}
       <div id="ai-rt-status" class="mono muted" style="font-size:11px;">正在检测 ONNX Runtime 环境...</div>
       <div class="param-row">
         <label>模型生态预设配置 (Model Profile)</label>
@@ -3612,7 +3684,6 @@ function renderInspector() {
 
 function renderSchemaInspector(spec, titleEl, body, doc) {
   titleEl.textContent = spec.name;
-  const stageName = spec.stage === "linear" ? "线性阶段" : spec.stage === "nonlinear" ? "非线性阶段" : "通用几何";
 
   const fieldsHtml = spec.params
     .map((p) => {
@@ -3641,19 +3712,18 @@ function renderSchemaInspector(spec, titleEl, body, doc) {
 
   const localMaskQuickHtml =
     spec.id === "linear_dehaze"
-      ? `<div class="action-bar"><button id="btn-dehaze-sky-mask" type="button" class="mini-btn" style="padding:4px 8px;">⛰ 搭配渐变/天空-地景遮罩局部去雾 ›</button></div>`
+      ? `<div class="action-bar"><button id="btn-dehaze-sky-mask" type="button" class="mini-btn" style="padding:4px 8px;">设置局部遮罩</button></div>`
       : "";
 
   body.innerHTML = `
-    ${tipBox(stageName, spec.tip)}
     ${psfMeasureHtml}
     ${localMaskQuickHtml}
     ${fieldsHtml}
     <div class="checkbox-row">
-      <label><input id="sch-live-preview" type="checkbox" /> 实时预览效果（不修改历史，可搭配分屏对比）</label>
+      <label><input id="sch-live-preview" type="checkbox" ${doc ? "" : "disabled"} /> 实时预览</label>
     </div>
     <div class="action-bar">
-      <button id="btn-run-schema" class="btn btn-amber">应用 ${spec.tag}</button>
+      <button id="btn-run-schema" class="btn btn-amber" ${doc ? "" : "disabled"}>应用 ${spec.tag}</button>
     </div>`;
 
   document.getElementById("btn-dehaze-sky-mask")?.addEventListener("click", () => {
@@ -3752,7 +3822,6 @@ async function loadDemoNebula() {
   store.upsertDocument(res.document);
   store.activeDocId = res.document.id;
   await refreshWorkspace(true);
-  renderInspector();
   showToast("已生成 M42 合成线性星云 (含光害梯度与星点)");
 }
 
@@ -3768,7 +3837,6 @@ async function handleFileUploads(files) {
     }
   }
   await refreshWorkspace(true);
-  renderInspector();
 }
 
 function initWorkflowAndRecipes() {
@@ -3872,7 +3940,7 @@ function initWorkflowAndRecipes() {
     const bodyEl = document.getElementById("benchmark-body");
     const sumEl = document.getElementById("benchmark-summary");
     btn.disabled = true;
-    sumEl.textContent = "正在运行 44 项物理真值反演测试...";
+    sumEl.textContent = "运行中…";
     try {
       const res = await api.runBenchmark();
       sumEl.textContent = `通过 ${res.passed}/${res.total} (${res.score_pct}%) · 总耗时 ${res.total_ms} ms`;
@@ -3907,16 +3975,16 @@ function initWorkflowAndRecipes() {
     const matchGrad = document.getElementById("mosaic-match")?.checked ?? true;
     const blendMode = document.getElementById("mosaic-blend")?.value || "feather";
     btn.disabled = true;
-    statusEl.textContent = `正在生成 2 帧重叠面板并执行 (${blendMode}) 拼接...`;
+    statusEl.textContent = "正在拼接示例…";
     try {
       const res = await api.runWithJobHUD(
         () =>
           api.submitJob({
             kind: "mosaic_demo",
             params: { feather_px: featherPx, match_gradients: matchGrad, blend_mode: blendMode },
-            title: "多面板无缝马赛克拼接",
+            title: "多面板马赛克拼接",
           }),
-        "多面板无缝马赛克拼接"
+        "多面板马赛克拼接"
       );
       for (const pd of res.panel_docs || []) store.upsertDocument(pd);
       store.upsertDocument(res.document);
@@ -4101,16 +4169,122 @@ function initWorkflowAndRecipes() {
   });
 }
 
+function setWorkbenchDock(side, open) {
+  if (side === "left") store.leftPanelOpen = open;
+  else store.rightDrawerOpen = open;
+  if (open && matchMedia("(max-width: 900px)").matches) {
+    if (side === "left") store.rightDrawerOpen = false;
+    else store.leftPanelOpen = false;
+  }
+
+  const workbench = document.getElementById("workbench");
+  workbench.classList.toggle("left-collapsed", !store.leftPanelOpen);
+  workbench.classList.toggle("right-open", store.rightDrawerOpen);
+  for (const [toggleId, panelId, visible] of [
+    ["btn-toggle-left", "processing-dock", store.leftPanelOpen],
+    ["btn-toggle-right", "review-dock", store.rightDrawerOpen],
+  ]) {
+    const toggle = document.getElementById(toggleId);
+    toggle.classList.toggle("active", visible);
+    toggle.setAttribute("aria-expanded", String(visible));
+    document.getElementById(panelId).inert = !visible;
+  }
+  renderReviewImages();
+  requestAnimationFrame(() => viewport?.resizeCanvas());
+}
+
+function selectReviewTab(name) {
+  store.reviewTab = name;
+  for (const tab of document.querySelectorAll("[data-review-tab]")) {
+    const selected = tab.dataset.reviewTab === name;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    document.getElementById(tab.getAttribute("aria-controls")).classList.toggle("hidden", !selected);
+  }
+  renderReviewImages();
+}
+
+function bindTabKeys(tablist) {
+  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+  tablist.addEventListener("keydown", (event) => {
+    const index = tabs.indexOf(event.target);
+    if (index < 0) return;
+    const indices = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 };
+    if (!Object.hasOwn(indices, event.key)) return;
+    event.preventDefault();
+    const next = tabs[(indices[event.key] + tabs.length) % tabs.length];
+    next.click();
+    next.focus();
+  });
+}
+
+function bindToolbarMenu(triggerId) {
+  const trigger = document.getElementById(triggerId);
+  const panel = document.getElementById(trigger.getAttribute("aria-controls"));
+  const setOpen = (open) => {
+    panel.classList.toggle("hidden", !open);
+    trigger.setAttribute("aria-expanded", String(open));
+  };
+  trigger.addEventListener("click", () => setOpen(panel.classList.contains("hidden")));
+  panel.addEventListener("click", (event) => {
+    if (event.target.closest(".more-item")) {
+      setOpen(false);
+      trigger.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!trigger.parentElement.contains(event.target)) setOpen(false);
+  });
+  trigger.parentElement.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !panel.classList.contains("hidden")) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.focus();
+    }
+  });
+}
+
 function initTopbarAndShortcuts() {
   for (const key of ["develop", "edit", "pro"]) {
-    document.getElementById(`btn-tab-${key}`)?.addEventListener("click", () => applyWorkspaceTab(key));
+    document.getElementById(`btn-tab-${key}`).addEventListener("click", () => applyWorkspaceTab(key));
   }
-  document.getElementById("btn-empty-mode-pro")?.addEventListener("click", () => {
-    applyWorkspaceTab("pro");
-    showToast(`已切换至专业暗房 (${getTierCounts().total} 项工具)`);
+  bindTabKeys(document.querySelector(".stage-tabs"));
+  bindTabKeys(document.querySelector(".review-tabs"));
+  initReviewImages();
+  for (const tab of document.querySelectorAll("[data-review-tab]")) {
+    tab.addEventListener("click", () => selectReviewTab(tab.dataset.reviewTab));
+  }
+  for (const [button, input] of [
+    ["btn-open-image", "file-upload-input"],
+    ["btn-empty-open-image", "file-upload-input"],
+    ["btn-open-project", "project-upload-input"],
+    ["btn-open-recipe", "recipe-upload-input"],
+  ]) {
+    document.getElementById(button).addEventListener("click", () => document.getElementById(input).click());
+  }
+  for (const id of ["btn-file-menu", "btn-preset-popover", "btn-more-menu", "btn-view-menu"]) {
+    bindToolbarMenu(id);
+  }
+  const compactLayout = matchMedia("(max-width: 900px)");
+  setWorkbenchDock("left", !compactLayout.matches);
+  if (matchMedia("(min-width: 1280px)").matches) setWorkbenchDock("right", true);
+  compactLayout.addEventListener("change", ({ matches }) => {
+    if (matches && store.leftPanelOpen && store.rightDrawerOpen) setWorkbenchDock("left", false);
   });
 
-  // Topbar RAW import mode selector (v9.0)
+  for (const [side, panelId, toggleId] of [
+    ["left", "processing-dock", "btn-toggle-left"],
+    ["right", "review-dock", "btn-toggle-right"],
+  ]) {
+    document.getElementById(panelId).addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && compactLayout.matches) {
+        setWorkbenchDock(side, false);
+        document.getElementById(toggleId).focus();
+      }
+    });
+  }
+
   const rawSel = document.getElementById("raw-import-mode");
   if (rawSel) {
     rawSel.value = store.rawImportMode;
@@ -4129,48 +4303,17 @@ function initTopbarAndShortcuts() {
     selectProcess("local_mask");
   });
 
-  document.getElementById("btn-open-snapshots")?.addEventListener("click", () => {
-    const doc = store.getActiveDoc();
-    if (!doc) return showToast("请先打开或加载一张图像", "warn");
-    if (!store.rightDrawerOpen) {
-      document.getElementById("btn-toggle-right")?.click();
-    }
-    document.getElementById("snapshot-name-input")?.focus();
+  document.getElementById("btn-toggle-left").addEventListener("click", () => {
+    setWorkbenchDock("left", !store.leftPanelOpen);
   });
-
-  const workbenchEl = document.getElementById("workbench");
-  document.getElementById("btn-toggle-left")?.addEventListener("click", (e) => {
-    store.leftPanelOpen = !store.leftPanelOpen;
-    e.currentTarget.classList.toggle("active", store.leftPanelOpen);
-    workbenchEl?.classList.toggle("left-collapsed", !store.leftPanelOpen);
-    requestAnimationFrame(() => viewport?.resizeCanvas());
+  document.getElementById("btn-toggle-right").addEventListener("click", () => {
+    setWorkbenchDock("right", !store.rightDrawerOpen);
   });
-  document.getElementById("btn-toggle-right")?.addEventListener("click", (e) => {
-    store.rightDrawerOpen = !store.rightDrawerOpen;
-    e.currentTarget.classList.toggle("active", store.rightDrawerOpen);
-    workbenchEl?.classList.toggle("right-open", store.rightDrawerOpen);
-    requestAnimationFrame(() => viewport?.resizeCanvas());
+  document.getElementById("btn-footer-history").addEventListener("click", () => {
+    setWorkbenchDock("right", true);
+    selectReviewTab("history");
+    document.getElementById("btn-review-history").focus();
   });
-  document.getElementById("btn-footer-history")?.addEventListener("click", () => {
-    document.getElementById("btn-toggle-right")?.click();
-  });
-
-  const presetPopBtn = document.getElementById("btn-preset-popover");
-  const presetPopover = document.getElementById("preset-popover");
-  if (presetPopBtn && presetPopover) {
-    presetPopBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const willOpen = presetPopover.classList.contains("hidden");
-      presetPopover.classList.toggle("hidden", !willOpen);
-      presetPopBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
-    });
-    document.addEventListener("click", (e) => {
-      if (!presetPopover.classList.contains("hidden") && !e.target.closest(".preset-menu-wrap")) {
-        presetPopover.classList.add("hidden");
-        presetPopBtn.setAttribute("aria-expanded", "false");
-      }
-    });
-  }
 
   document.getElementById("btn-step-prev")?.addEventListener("click", () => {
     const activeList = store.workspaceTab === "edit" ? EDIT_STEPS : DEVELOP_STEPS;
@@ -4193,40 +4336,11 @@ function initTopbarAndShortcuts() {
     } else if (store.workspaceTab === "develop") {
       applyWorkspaceTab("edit");
       selectProcess(EDIT_STEPS[0].tools[0].id);
-      showToast("已进入非线性编辑拉伸阶段");
     } else if (store.workspaceTab === "edit") {
       const doc = store.getActiveDoc();
       if (!doc) return showToast("请先打开或生成图像", "warn");
       document.getElementById("btn-export-modal")?.click();
     }
-  });
-
-  const moreBtn = document.getElementById("btn-more-menu");
-  const morePopover = document.getElementById("more-menu-popover");
-  if (moreBtn && morePopover) {
-    moreBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const willOpen = morePopover.classList.contains("hidden");
-      morePopover.classList.toggle("hidden", !willOpen);
-      moreBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
-    });
-    morePopover.addEventListener("click", (e) => {
-      if (e.target.closest(".more-item")) {
-        morePopover.classList.add("hidden");
-        moreBtn.setAttribute("aria-expanded", "false");
-      }
-    });
-    document.addEventListener("click", (e) => {
-      if (!morePopover.classList.contains("hidden") && !e.target.closest(".more-menu-wrap")) {
-        morePopover.classList.add("hidden");
-        moreBtn.setAttribute("aria-expanded", "false");
-      }
-    });
-  }
-
-  document.getElementById("process-search")?.addEventListener("input", (e) => {
-    store.processSearch = e.target.value;
-    renderProcessExplorer();
   });
 
   document.getElementById("file-upload-input").addEventListener("change", (e) => {
@@ -4414,6 +4528,7 @@ function initTopbarAndShortcuts() {
           stf_params: doc.stf_params,
         });
         store.upsertDocument(res.document);
+        renderReviewImages();
         if (!viewport?.webgl?.available) {
           await viewport.loadPreview(false);
         }
@@ -4428,6 +4543,7 @@ function initTopbarAndShortcuts() {
     if (!doc) return;
     const res = await api.updateSTF(doc.id, { enabled: true, auto: true });
     store.upsertDocument(res.document);
+    renderReviewImages();
     syncManualStfControls();
     await viewport.loadPreview(false);
     showToast("已重置为 Auto-STF");
@@ -4508,15 +4624,41 @@ function initTopbarAndShortcuts() {
   });
 
   const expModal = document.getElementById("export-modal");
-  document.getElementById("btn-export-modal").addEventListener("click", () => expModal.classList.remove("hidden"));
-  document.getElementById("btn-close-export").addEventListener("click", () => expModal.classList.add("hidden"));
+  const expTrigger = document.getElementById("btn-export-modal");
+  const expFormat = document.getElementById("export-fmt");
+  const expStfRow = document.getElementById("export-stf-row");
+  const updateExportControls = () => {
+    const doc = store.getActiveDoc();
+    const fmt = expFormat.value;
+    document.getElementById("export-icc-row").classList.toggle(
+      "hidden", fmt === "fits" || fmt === "xisf" || doc?.channels !== 3
+    );
+    expStfRow.classList.toggle("hidden", !doc?.stf_enabled || !["png", "jpeg"].includes(fmt));
+  };
+  const closeExport = () => {
+    expModal.classList.add("hidden");
+    expTrigger.focus();
+  };
+  expTrigger.addEventListener("click", () => {
+    const doc = store.getActiveDoc();
+    if (!doc) return;
+    document.getElementById("export-image-name").textContent = doc.name;
+    updateExportControls();
+    expModal.classList.remove("hidden");
+    expFormat.focus();
+  });
+  expFormat.addEventListener("change", updateExportControls);
+  document.getElementById("btn-close-export").addEventListener("click", closeExport);
+  expModal.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeExport();
+  });
   document.getElementById("btn-confirm-export").addEventListener("click", async (e) => {
     const doc = store.getActiveDoc();
     if (!doc) return;
-    const fmt = document.getElementById("export-fmt").value;
-    const applyStf = document.getElementById("export-apply-stf").checked;
+    const fmt = expFormat.value;
+    const applyStf = !expStfRow.classList.contains("hidden") && document.getElementById("export-apply-stf").checked;
     const icc = document.getElementById("export-icc")?.value || "srgb";
-    expModal.classList.add("hidden");
+    closeExport();
     e.target.disabled = true;
     try {
       const res = await api.runWithJobHUD(
@@ -4551,7 +4693,7 @@ function initTopbarAndShortcuts() {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
-    if (e.code === "Space" && !e.repeat) {
+    if (e.code === "Space" && !e.repeat && tag !== "BUTTON") {
       const doc = store.getActiveDoc();
       if (doc && doc.history_index > 0) {
         e.preventDefault();
@@ -4561,7 +4703,8 @@ function initTopbarAndShortcuts() {
       }
     } else if (e.key === "/") {
       e.preventDefault();
-      if (store.workspaceTab !== "pro") applyWorkspaceTab("pro");
+      store.processCategory = null;
+      applyWorkspaceTab("pro");
       document.getElementById("process-search")?.focus();
     } else if (e.key === "a" || e.key === "A") {
       document.getElementById("btn-stf-toggle").click();
@@ -4695,6 +4838,8 @@ async function bootstrap() {
   window.__astrolabViewport = viewport;
   window.__astrolabStore = store;
 
+  renderPresetCards();
+  initProcessLibrary();
   applyWorkspaceTab(store.workspaceTab, false);
   initTopbarAndShortcuts();
   initWorkflowAndRecipes();

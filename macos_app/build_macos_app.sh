@@ -164,6 +164,8 @@ env -i HOME="${CLEAN_HOME}" TMPDIR="/tmp" NUMBA_CACHE_DIR="/tmp/astrolab_numba_c
 import uvicorn
 from fastapi.testclient import TestClient
 from backend.main import app
+from macos_app.astro_app_entry import verify_camera_raw_decoder
+verify_camera_raw_decoder()
 c = TestClient(app)
 r_health = c.get("/api/health")
 assert r_health.status_code == 200 and r_health.json()["version"] == "11.5.0"

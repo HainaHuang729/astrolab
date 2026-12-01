@@ -38,7 +38,7 @@ def compute_optimal_strip_rows(
     bytes_per_row_across_stack = max(1, int(n_frames) * int(width) * max(1, int(channels)) * 4)
     # Account for ~2.5x temporary working arrays inside sorting / Winsorized / ESD kernels
     budget_bytes = int(max(16.0, float(target_strip_mb)) * 1024 * 1024 / 2.6)
-    rows = max(4, min(int(height), budget_bytes // bytes_per_row_across_stack))
+    rows = max(1, min(int(height), budget_bytes // bytes_per_row_across_stack))
     return rows
 
 
@@ -74,6 +74,7 @@ def integrate_frames_streaming(
     strip_rows: int | None = None,
     target_strip_mb: float = 192.0,
     out_mmap_path: Path | str | None = None,
+    progress_range: tuple[float, float] | None = (0.05, 0.95),
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Execute row-strip streaming integration across arbitrary frame counts with bounded Peak RSS."""
     release_os_heap_arenas()
@@ -91,17 +92,23 @@ def integrate_frames_streaming(
         if not src_list:
             raise ValueError("流式叠加帧列表为空")
         nf = len(src_list)
-        opened: list[np.ndarray] = []
-        for item in src_list:
-            if isinstance(item, (str, Path)):
-                arr = np.load(str(item), mmap_mode="r")
-            else:
-                arr = item
-            opened.append(arr)
-        shape = tuple(int(d) for d in opened[0].shape)
+        def open_frame(source: np.ndarray | str | Path) -> np.ndarray:
+            return np.load(source, mmap_mode="r", allow_pickle=False) if isinstance(source, (str, Path)) else source
+
+        shape = open_frame(src_list[0]).shape
+        for source in src_list[1:]:
+            check_cancel()
+            if open_frame(source).shape != shape:
+                raise ValueError("流式叠加需要所有帧尺寸一致")
 
         def fetch_strip(y0: int, y1: int) -> list[np.ndarray]:
-            return [np.asarray(f[y0:y1], dtype=np.float32) for f in opened]
+            strips = []
+            for source in src_list:
+                frame = open_frame(source)
+                # Copy disk-backed strips so pages from all input frames never stay mapped.
+                strips.append(np.array(frame[y0:y1], dtype=np.float32, copy=True)
+                              if isinstance(source, (str, Path)) else np.asarray(frame[y0:y1], dtype=np.float32))
+            return strips
 
     h = shape[0]
     w = shape[1]
@@ -119,11 +126,13 @@ def integrate_frames_streaming(
     for s_idx, y0 in enumerate(range(0, h, s_rows)):
         check_cancel()
         y1 = min(h, y0 + s_rows)
-        report_job_progress(
-            0.05 + 0.90 * ((s_idx + 1) / max(n_strips, 1)),
-            "WBPP 行条带流式归约",
-            f"条带 {s_idx + 1}/{n_strips} (行 {y0}..{y1}/{h}, 共 {nf} 帧)",
-        )
+        if progress_range is not None:
+            start, finish = progress_range
+            report_job_progress(
+                start + (finish - start) * ((s_idx + 1) / n_strips),
+                "WBPP 行条带流式归约",
+                f"条带 {s_idx + 1}/{n_strips} (行 {y0}..{y1}/{h}, 共 {nf} 帧)",
+            )
         strip_frames = fetch_strip(y0, y1)
         strip_out = integrate_frames(
             strip_frames,
@@ -147,7 +156,8 @@ def integrate_frames_streaming(
     rss_end_gb = get_process_rss_mb() / 1024.0
     rss_peak_gb = max(rss_peak_gb, rss_end_gb)
 
-    report_job_progress(1.0, "WBPP 行条带流式归约完成", f"Peak RSS {rss_peak_gb:.3f} GB")
+    if progress_range is not None:
+        report_job_progress(progress_range[1], "WBPP 行条带流式归约完成", f"Peak RSS {rss_peak_gb:.3f} GB")
     return out_arr, {
         "n_frames": nf,
         "frame_shape": list(shape),

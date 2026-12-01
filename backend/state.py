@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from backend.engine.image_wcs import image_wcs, replace_image_wcs, transform_image_wcs
 from backend.engine.io_handler import build_exif_card
 from backend.engine.pyramid import pyramid_cache
 from backend.engine.stf import compute_auto_stf
@@ -62,11 +63,13 @@ class HistoryEntry:
         mask_snapshot: np.ndarray | None = None,
         mask_inverted: bool = False,
         mask_spec: dict[str, Any] | None = None,
+        wcs: dict[str, Any] | None = None,
     ) -> None:
         self.label = label
         self.params = params
         self.op = op
         self.enabled = enabled
+        self.wcs = dict(wcs or {})
         self.mask_snapshot = mask_snapshot
         self.mask_inverted = mask_inverted
         self.mask_spec = dict(mask_spec) if mask_spec is not None else None
@@ -230,7 +233,7 @@ class Document:
             self.stf_params = compute_auto_stf(self.data, linked=self.stf_linked)
         if not self.history:
             self.history = [
-                HistoryEntry(label="原始图像", params={}, data=self.data.copy())
+                HistoryEntry(label="原始图像", params={}, data=self.data.copy(), wcs=image_wcs(self.header))
             ]
             self.history_index = 0
 
@@ -271,6 +274,39 @@ class Document:
         self._mask_spec_cache = (spec_key, shape, arr)
         return arr
 
+    def capture_current_wcs(self) -> None:
+        wcs = image_wcs(self.header)
+        current = self.history[self.history_index]
+        if wcs == current.wcs:
+            return
+        current.wcs = wcs
+
+        def changes_grid(index: int) -> bool:
+            previous, entry = self.history[index - 1:index + 1]
+            return (
+                entry._shape[:2] != previous._shape[:2]
+                or entry.enabled and entry.op in {"geometry", "auto_crop"}
+                or "snapshot_id" in entry.params
+            )
+
+        # A solve or header edit also applies to neighboring versions on the same grid.
+        for index in range(self.history_index, 0, -1):
+            if changes_grid(index):
+                break
+            self.history[index - 1].wcs = wcs.copy()
+        for index in range(self.history_index + 1, len(self.history)):
+            if changes_grid(index):
+                break
+            self.history[index].wcs = wcs.copy()
+
+    def _activate_history(self, index: int) -> None:
+        entry = self.history[index]
+        self.history_index = index
+        self.data = entry.data.copy()
+        self.header = replace_image_wcs(self.header, entry.wcs)
+        self._bump_revision()
+        self._sync_mmap_cache()
+
     def push_history(
         self,
         label: str,
@@ -280,9 +316,17 @@ class Document:
         mask_snapshot: np.ndarray | None = None,
         mask_inverted: bool = False,
         mask_spec: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+        wcs: dict[str, Any] | None = None,
     ) -> None:
         """Commit new image state and maintain bounded undo/redo history."""
         clipped = np.clip(new_data.astype(np.float32, copy=False), 0.0, 1.0)
+        self.capture_current_wcs()
+        if wcs is None:
+            wcs = transform_image_wcs(
+                image_wcs(self.header), self.data.shape, new_data.shape, meta,
+                masked=mask_snapshot is not None or mask_spec is not None,
+            )
         if self.history_index < len(self.history) - 1:
             for stale in self.history[self.history_index + 1 :]:
                 stale.cleanup()
@@ -296,6 +340,7 @@ class Document:
                 mask_snapshot=mask_snapshot.copy() if mask_snapshot is not None else None,
                 mask_inverted=bool(mask_inverted),
                 mask_spec=dict(mask_spec) if mask_spec is not None else None,
+                wcs=wcs,
             )
         )
         if len(self.history) > MAX_HISTORY:
@@ -305,6 +350,7 @@ class Document:
             self.history = self.history[overflow:]
         self.history_index = len(self.history) - 1
         self.data = clipped
+        self.header = replace_image_wcs(self.header, wcs)
         self._bump_revision()
         self._sync_mmap_cache()
 
@@ -324,15 +370,16 @@ class Document:
             "steps": steps,
         }
 
-    def replay_pipeline(self) -> None:
+    def replay_pipeline(self, start: int = 1, *, rebuild_wcs: bool = True) -> None:
         """Re-execute all enabled steps from history[0] so earlier edits/toggles propagate downstream."""
         from backend.engine.mask import rasterize_mask_spec
         from backend.registry import run_registered_process
 
-        cur = self.history[0].data.copy()
-        for entry in self.history[1:]:
+        cur = self.history[start - 1].data.copy()
+        wcs = self.history[start - 1].wcs
+        for entry in self.history[start:]:
             if entry.enabled and entry.op:
-                out, _ = run_registered_process(entry.op, cur, entry.params)
+                out, meta = run_registered_process(entry.op, cur, entry.params)
                 out_f = np.clip(out.astype(np.float32, copy=False), 0.0, 1.0)
                 mask_arr: np.ndarray | None = None
                 if entry.mask_snapshot is not None and entry.mask_snapshot.shape[:2] == cur.shape[:2]:
@@ -342,17 +389,22 @@ class Document:
                     if entry.mask_inverted:
                         mask_arr = np.where(mask_arr >= 1.0, 0.0, np.where(mask_arr <= 0.0, 1.0, 1.0 - mask_arr)).astype(np.float32)
 
-                if mask_arr is not None and cur.shape[:2] == out_f.shape[:2]:
+                masked = mask_arr is not None and cur.shape[:2] == out_f.shape[:2]
+                if masked:
                     out_f = _blend_exact_mask(cur, out_f, mask_arr)
+                if rebuild_wcs:
+                    wcs = transform_image_wcs(wcs, cur.shape, out_f.shape, meta, masked=masked)
+                    entry.wcs = wcs
                 cur = np.clip(out_f.astype(np.float32, copy=False), 0.0, 1.0)
                 entry.data = cur.copy()
             elif not entry.enabled:
                 entry.data = cur.copy()
+                if rebuild_wcs:
+                    entry.wcs = wcs.copy()
             else:
                 cur = entry.data.copy()
-        self.data = self.history[self.history_index].data.copy()
-        self._bump_revision()
-        self._sync_mmap_cache()
+                wcs = entry.wcs
+        self._activate_history(self.history_index)
 
     def toggle_step(self, index: int) -> bool:
         """Mute/unmute a step >= 1 and recompute all downstream snapshots."""
@@ -360,8 +412,9 @@ class Document:
             return False
         if not self.history[index].op:
             return False
+        self.capture_current_wcs()
         self.history[index].enabled = not self.history[index].enabled
-        self.replay_pipeline()
+        self.replay_pipeline(start=index)
         return True
 
     def edit_step(self, index: int, new_params: dict[str, Any]) -> bool:
@@ -370,19 +423,22 @@ class Document:
             return False
         if not self.history[index].op:
             return False
+        self.capture_current_wcs()
         self.history[index].params = dict(new_params)
         self.history[index].enabled = True
-        self.replay_pipeline()
+        self.replay_pipeline(start=index)
         return True
 
     def delete_step(self, index: int) -> bool:
         """Delete a step >= 1 and recompute downstream snapshots."""
         if index <= 0 or index >= len(self.history):
             return False
+        self.capture_current_wcs()
         self.history[index].cleanup()
         del self.history[index]
-        self.history_index = min(self.history_index, len(self.history) - 1)
-        self.replay_pipeline()
+        if self.history_index >= index:
+            self.history_index = max(index - 1, self.history_index - 1)
+        self.replay_pipeline(start=index)
         return True
 
     def create_snapshot(
@@ -404,7 +460,7 @@ class Document:
             }
             for h in self.history[1 : self.history_index + 1]
         ]
-        snap_entry = HistoryEntry(label=label_name, params={}, data=self.data.copy())
+        snap_entry = HistoryEntry(label=label_name, params={}, data=self.data.copy(), wcs=image_wcs(self.header))
         snap = SnapshotBranch(
             id=snap_id,
             name=label_name,
@@ -436,7 +492,7 @@ class Document:
             label=f"切换快照「{snap.name}」",
             params={"snapshot_id": snap.id, "snapshot_name": snap.name},
             new_data=snap.entry.data.copy(),
-            op="",
+            wcs=snap.entry.wcs,
         )
         return snap
 
@@ -449,11 +505,19 @@ class Document:
         return False
 
     def get_version_data(self, version: str = "current") -> np.ndarray:
-        """Return image array for 'current', 'previous', 'initial', or 'snap:<id>'."""
+        """Return the current, previous, initial, historical, or snapshot image array."""
         if version == "initial":
             return self.history[0].data
         if version == "previous":
             idx = max(0, self.history_index - 1)
+            return self.history[idx].data
+        if version.startswith("history:"):
+            try:
+                idx = int(version.removeprefix("history:"))
+            except ValueError:
+                raise KeyError(version) from None
+            if not 0 <= idx < len(self.history):
+                raise KeyError(version)
             return self.history[idx].data
         if version.startswith("snap:"):
             sid = version.split(":", 1)[1]
@@ -463,27 +527,22 @@ class Document:
     def undo(self) -> bool:
         if self.history_index <= 0:
             return False
-        self.history_index -= 1
-        self.data = self.history[self.history_index].data.copy()
-        self._bump_revision()
-        self._sync_mmap_cache()
+        self.capture_current_wcs()
+        self._activate_history(self.history_index - 1)
         return True
 
     def redo(self) -> bool:
         if self.history_index >= len(self.history) - 1:
             return False
-        self.history_index += 1
-        self.data = self.history[self.history_index].data.copy()
-        self._bump_revision()
-        self._sync_mmap_cache()
+        self.capture_current_wcs()
+        self._activate_history(self.history_index + 1)
         return True
 
     def jump_history(self, index: int) -> bool:
         if index < 0 or index >= len(self.history):
             return False
-        self.history_index = index
-        self.data = self.history[index].data.copy()
-        self._bump_revision()
+        self.capture_current_wcs()
+        self._activate_history(index)
         return True
 
     def cleanup_all(self) -> None:
@@ -683,6 +742,7 @@ class WorkspaceState:
         new_data: np.ndarray,
         respect_mask: bool = True,
         op: str = "",
+        meta: dict[str, Any] | None = None,
     ) -> Document:
         """Blend new_data with doc.data if a mask is active (exact 0-delta outside mask), then push to history."""
         out = np.clip(new_data.astype(np.float32, copy=False), 0.0, 1.0)
@@ -713,6 +773,7 @@ class WorkspaceState:
             mask_snapshot=applied_mask,
             mask_inverted=used_inverted,
             mask_spec=applied_spec,
+            meta=meta,
         )
         return doc
 

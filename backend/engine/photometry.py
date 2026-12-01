@@ -20,6 +20,7 @@ from typing import Any, Sequence
 
 import cv2
 import numpy as np
+from astropy.time import Time, TimeDelta
 from PIL import Image, ImageDraw
 
 
@@ -125,6 +126,54 @@ def measure_aperture_flux(
     }
 
 
+def observation_metadata(
+    headers: Sequence[dict[str, Any]],
+    times_jd: Sequence[float] | None = None,
+    filter_band: str | None = None,
+) -> tuple[list[float], str]:
+    """Resolve UTC exposure midpoints and the filter for a single-band sequence."""
+    if not headers:
+        raise ValueError("测光图像序列为空")
+    if times_jd is None:
+        times_jd = []
+        for i, header in enumerate(headers, start=1):
+            try:
+                scale = str(header.get("TIMESYS", "UTC")).strip().lower()
+                for key, fmt in (
+                    ("MJD-AVG", "mjd"), ("JD-AVG", "jd"), ("DATE-AVG", "fits"),
+                    ("MJD-OBS", "mjd"), ("JD-OBS", "jd"), ("DATE-OBS", "fits"),
+                ):
+                    value = header.get(key)
+                    if value is None or value == "":
+                        continue
+                    timestamp = str(value).strip().removesuffix("Z") if fmt == "fits" else float(value)
+                    t = Time(timestamp, format=fmt, scale=scale)
+                    if key.endswith("-OBS"):
+                        exp = float(header.get("EXPTIME", header.get("EXPOSURE", 0.0)))
+                        if not math.isfinite(exp) or exp < 0:
+                            raise ValueError("无效的曝光时长")
+                        t += TimeDelta(exp / 2.0, format="sec")
+                    times_jd.append(float(t.utc.jd))
+                    break
+                else:
+                    raise ValueError("缺少观测时间，请补充 FITS 时间头或显式指定 UTC JD")
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"第 {i} 帧时间元数据无效: {exc}") from exc
+
+    jds = [float(t) for t in times_jd]
+    if len(jds) != len(headers) or any(not math.isfinite(t) or t <= 0 for t in jds):
+        raise ValueError("每帧必须对应一个有效 UTC JD")
+    if filter_band is None:
+        bands = [str(h.get("FILTER") or h.get("FILTER1") or "").strip() for h in headers]
+        if not all(bands) or len({band.casefold() for band in bands}) != 1:
+            raise ValueError("缺少滤镜信息或序列包含多个滤镜，请提供同一波段及其滤镜名称")
+        filter_band = bands[0]
+    filter_band = filter_band.strip()
+    if not filter_band or any(c in filter_band for c in ",\r\n"):
+        raise ValueError("滤镜名称无效")
+    return jds, filter_band
+
+
 def run_differential_photometry_sequence(
     frames: Sequence[np.ndarray],
     target_xy: tuple[float, float],
@@ -148,12 +197,18 @@ def run_differential_photometry_sequence(
 
     n_frames = len(frames)
     n_comp = len(comp_xys)
-    c_mags = [float(m) for m in comp_mags] if (comp_mags and len(comp_mags) == n_comp) else [12.0] * n_comp
+    c_mags = [float(m) for m in comp_mags] if comp_mags is not None else [12.0] * n_comp
+    if len(c_mags) != n_comp or not all(math.isfinite(m) for m in c_mags):
+        raise ValueError("每颗参考星必须对应一个有效星等")
     # Ensemble zero-point magnitude corresponding to sum of reference fluxes
     ens_ref_flux_norm = sum(10.0 ** (-0.4 * m) for m in c_mags)
     m_ens_zero = -2.5 * math.log10(max(ens_ref_flux_norm, 1e-30))
 
-    jds = [float(t) for t in times_jd] if (times_jd and len(times_jd) == n_frames) else [2460645.0 + i * (120.0 / 86400.0) for i in range(n_frames)]
+    if times_jd is None:
+        raise ValueError("每帧必须提供观测 UTC JD")
+    jds = [float(t) for t in times_jd]
+    if len(jds) != n_frames or any(not math.isfinite(t) or t <= 0 for t in jds):
+        raise ValueError("每帧必须对应一个有效 UTC JD")
     jd0 = jds[0]
 
     cur_tx, cur_ty = float(target_xy[0]), float(target_xy[1])
@@ -222,7 +277,7 @@ def run_differential_photometry_sequence(
         )
 
     mags = [p["mag"] for p in points]
-    csv_text = export_light_curve_csv(points)
+    csv_text = export_light_curve_csv(points, filter_band=filter_band)
     aavso_text = export_light_curve_aavso(points, target_name=target_name, filter_band=filter_band, obscode=obscode)
 
     return {
@@ -238,14 +293,17 @@ def run_differential_photometry_sequence(
     }
 
 
-def export_light_curve_csv(points: Sequence[dict[str, Any]]) -> str:
+def export_light_curve_csv(points: Sequence[dict[str, Any]], filter_band: str | None = None) -> str:
     """Export differential photometry table to standard CSV."""
     lines = ["JD,RelHours,Mag,MagErr,CheckMag,FWHM_px,Aperture_px,CloudTransmission,SNR"]
+    if filter_band is not None:
+        lines[0] += ",Filter"
     for p in points:
         km = "" if p.get("check_mag") is None else f"{p['check_mag']:.5f}"
         lines.append(
             f"{p['jd']:.6f},{p['rel_hours']:.5f},{p['mag']:.5f},{p['mag_err']:.5f},"
             f"{km},{p['fwhm_px']:.3f},{p['aperture_px']:.2f},{p['cloud_transmission']:.4f},{p['snr']:.2f}"
+            + (f",{filter_band}" if filter_band is not None else "")
         )
     return "\n".join(lines) + "\n"
 

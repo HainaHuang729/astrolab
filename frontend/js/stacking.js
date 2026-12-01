@@ -13,12 +13,23 @@ export function initStackingModal(onDocumentsUpdated) {
   const diagBody = document.getElementById("stack-diag-body");
   const statusEl = document.getElementById("stack-status");
 
-  const openModal = () => modal.classList.remove("hidden");
-  const closeModal = () => modal.classList.add("hidden");
+  let opener;
+  const openModal = (event) => {
+    opener = event.currentTarget;
+    modal.classList.remove("hidden");
+    document.getElementById("stack-lights").focus();
+  };
+  const closeModal = () => {
+    modal.classList.add("hidden");
+    opener?.focus();
+  };
 
   openBtn?.addEventListener("click", openModal);
   emptyOpenBtn?.addEventListener("click", openModal);
   closeBtn?.addEventListener("click", closeModal);
+  modal.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeModal();
+  });
 
   let lastRows = [];
   let plottedPoints = [];
@@ -43,7 +54,7 @@ export function initStackingModal(onDocumentsUpdated) {
     if (!rows || !rows.length) {
       ctx.fillStyle = "#6e7a8c";
       ctx.font = "11px -apple-system, sans-serif";
-      ctx.fillText("执行叠加后显示逐帧 FWHM vs 拉线 Eccentricity 散点分布（点击散点可手动剔除/恢复废片）", pad.l + 8, h * 0.55);
+      ctx.fillText("叠加后可点击散点，剔除或恢复单帧", pad.l + 8, h * 0.55);
       return;
     }
 

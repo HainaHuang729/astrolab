@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 import ast
 import math
+from collections import defaultdict
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import cv2
@@ -12,6 +14,8 @@ import numpy as np
 from scipy.ndimage import gaussian_filter, maximum_filter, median_filter
 from scipy.optimize import minimize_scalar
 from scipy.spatial import cKDTree
+
+from backend.engine.wbpp_inputs import FrameSource, read_wbpp_frame, save_wbpp_frame
 
 
 def build_master_frame(frames: list[np.ndarray], method: str = "median") -> np.ndarray:
@@ -592,6 +596,8 @@ def integrate_frames(
     stack = np.stack([f.astype(np.float32, copy=False) for f in frames], axis=0)
     n_frames = stack.shape[0]
     m = method.lower()
+    if m == "calibration_median":
+        return np.median(stack, axis=0).astype(np.float32)
 
     if weights is not None and len(weights) == n_frames:
         w_arr = np.asarray(weights, dtype=np.float32)
@@ -734,31 +740,36 @@ def integrate_frames(
 
 
 def drizzle_integrate(
-    frames: list[np.ndarray],
+    frames: Sequence[FrameSource],
     scale: int = 2,
     method: str = "winsorized_sigma",
     sigma_low: float = 2.8,
     sigma_high: float = 2.8,
     weights: list[float] | None = None,
+    scratch_dir: Path | None = None,
 ) -> np.ndarray:
     """2x Fast Drizzle upsampled Lanczos integration for sub-pixel detail recovery."""
     sc = max(2, min(3, int(scale)))
-    upscaled: list[np.ndarray] = []
-    for f in frames:
+    from backend.engine.jobs import check_cancel
+    from backend.engine.wbpp_streaming import integrate_frames_streaming
+
+    upscaled: list[FrameSource] = []
+    for idx, source in enumerate(frames):
+        check_cancel()
+        f = read_wbpp_frame(source)
         h, w = f.shape[:2]
-        up = cv2.resize(f, (w * sc, h * sc), interpolation=cv2.INTER_LANCZOS4)
-        upscaled.append(np.clip(up, 0.0, 1.0).astype(np.float32))
-    return integrate_frames(
-        upscaled,
-        method=method,
-        sigma_low=sigma_low,
-        sigma_high=sigma_high,
-        weights=weights,
-    )
+        up = cv2.resize(f.astype(np.float32, copy=False), (w * sc, h * sc), interpolation=cv2.INTER_LANCZOS4)
+        np.clip(up, 0.0, 1.0, out=up)
+        upscaled.append(save_wbpp_frame(scratch_dir / f"drizzle_{idx}.npy", up) if scratch_dir else up)
+    options = dict(method=method, sigma_low=sigma_low, sigma_high=sigma_high, weights=weights)
+    if scratch_dir:
+        result, _ = integrate_frames_streaming(upscaled, progress_range=(0.85, 0.93), **options)
+        return result
+    return integrate_frames(upscaled, **options)
 
 
 def cfa_drizzle_integrate(
-    cfa_frames: list[np.ndarray],
+    cfa_frames: Sequence[FrameSource],
     matrices: list[np.ndarray],
     pattern: str = "RGGB",
     scale: int = 2,
@@ -768,7 +779,7 @@ def cfa_drizzle_integrate(
     if not cfa_frames:
         raise ValueError("CFA Drizzle 帧列表为空")
     sc = max(2, min(3, int(scale)))
-    h, w = cfa_frames[0].shape[:2]
+    h, w = read_wbpp_frame(cfa_frames[0]).shape[:2]
     out_h, out_w = h * sc, w * sc
     pat = pattern.upper()
     pat_map = {
@@ -785,7 +796,11 @@ def cfa_drizzle_integrate(
     acc_num = np.zeros((out_h, out_w, 3), dtype=np.float64)
     acc_den = np.zeros((out_h, out_w, 3), dtype=np.float64)
 
-    for idx, frame in enumerate(cfa_frames):
+    from backend.engine.jobs import check_cancel
+
+    for idx, source in enumerate(cfa_frames):
+        check_cancel()
+        frame = read_wbpp_frame(source)
         f2d = frame if frame.ndim == 2 else (0.2126 * frame[..., 0] + 0.7152 * frame[..., 1] + 0.0722 * frame[..., 2])
         m = np.asarray(matrices[idx], dtype=np.float32)
         wt = max(w_arr[idx], 1e-4)
@@ -834,11 +849,11 @@ def cfa_drizzle_integrate(
 
 
 def run_wbpp_pipeline(
-    light_items: list[tuple[str, np.ndarray]],
-    darks: list[np.ndarray] | None = None,
-    flats: list[np.ndarray] | None = None,
-    flat_darks: list[np.ndarray] | None = None,
-    biases: list[np.ndarray] | None = None,
+    light_items: list[tuple[str, FrameSource]],
+    darks: list[FrameSource] | None = None,
+    flats: list[FrameSource] | None = None,
+    flat_darks: list[FrameSource] | None = None,
+    biases: list[FrameSource] | None = None,
     do_cosmetic: bool = True,
     debayer_pattern: str | None = None,
     do_align: bool = True,
@@ -858,24 +873,37 @@ def run_wbpp_pipeline(
     sigma_high: float = 2.8,
     weight_formula: str | None = None,
     drop_size: float = 1.0,
+    scratch_dir: Path | None = None,
 ) -> tuple[np.ndarray, list[dict[str, Any]]]:
     """Execute full WBPP 3.0: Calibration -> Cosmetic -> Debayer / CFA Drizzle -> SubframeSelector -> Alignment -> LocalNorm -> Integration/Drizzle."""
     if not light_items:
         raise ValueError("请至少提供 1 张亮场 (Light) 图像")
 
-    master_bias = build_master_frame(biases) if biases else None
-    master_dark = build_master_frame(darks) if darks else None
-    master_flat = build_master_frame(flats) if flats else None
-    master_flat_dark = build_master_frame(flat_darks) if flat_darks else None
-
     from backend.engine.jobs import check_cancel, report_job_progress
+    from backend.engine.wbpp_streaming import integrate_frames_streaming
+
+    def master_frame(frames: list[FrameSource] | None) -> np.ndarray | None:
+        if not frames:
+            return None
+        if scratch_dir is None:
+            return build_master_frame(frames)
+        master, _ = integrate_frames_streaming(frames, method="calibration_median", progress_range=None)
+        return master
+
+    def stage(kind: str, idx: int, pixels: np.ndarray) -> FrameSource:
+        return save_wbpp_frame(scratch_dir / f"{kind}_{idx}.npy", pixels) if scratch_dir else pixels
+
+    master_bias = master_frame(biases)
+    master_dark = master_frame(darks)
+    master_flat = master_frame(flats)
+    master_flat_dark = master_frame(flat_darks)
 
     report_job_progress(0.15, "合成主校准场并校准单帧", f"共 {len(light_items)} 帧")
     use_cfa_drizzle = bool(cfa_drizzle and debayer_pattern and int(drizzle_scale) >= 2)
     use_drop_shrink = int(drizzle_scale) >= 2 and drop_size < 0.99
-    calibrated: list[tuple[str, np.ndarray]] = []
-    raw_cfa_list: list[np.ndarray] = []
-    for f_i, (fname, frame) in enumerate(light_items):
+    calibrated: list[tuple[str, FrameSource]] = []
+    raw_cfa: dict[int, FrameSource] = {}
+    for f_i, (fname, source) in enumerate(light_items):
         check_cancel()
         report_job_progress(
             0.15 + 0.30 * ((f_i + 1) / max(len(light_items), 1)),
@@ -883,7 +911,7 @@ def run_wbpp_pipeline(
             fname,
         )
         cal = calibrate_light(
-            frame,
+            read_wbpp_frame(source),
             master_bias=master_bias,
             master_dark=master_dark,
             master_flat=master_flat,
@@ -894,16 +922,20 @@ def run_wbpp_pipeline(
         if do_cosmetic:
             cal = cosmetic_correction(cal)
         if use_cfa_drizzle and cal.ndim == 2:
-            raw_cfa_list.append(cal.copy())
+            raw_cfa[f_i] = stage("cfa", f_i, cal)
         if debayer_pattern and cal.ndim == 2:
             cal = debayer(cal, pattern=debayer_pattern)
-        calibrated.append((fname, cal))
+        calibrated.append((fname, stage("calibrated", f_i, cal)))
+        del cal
+    del master_bias, master_dark, master_flat, master_flat_dark
 
     # Measure subframe quality to pick best reference frame & compute quality weights
     frame_stars: list[list[dict[str, float]]] = []
     frame_qualities: list[dict[str, Any]] = []
     custom_formula = (weight_formula or "").strip()
-    for _, img in calibrated:
+    for _, source in calibrated:
+        check_cancel()
+        img = read_wbpp_frame(source)
         stars = detect_stars(img) if (do_align or max_fwhm > 0 or max_eccentricity > 0 or use_quality_weights or custom_formula) else []
         qual = measure_subframe_quality(img, stars=stars)
         if custom_formula:
@@ -915,18 +947,19 @@ def run_wbpp_pipeline(
     # Pick best non-excluded frame as registration/normalization reference
     candidates = [i for i, (fn, _) in enumerate(calibrated) if fn not in excl] or list(range(len(calibrated)))
     ref_idx = max(candidates, key=lambda i: frame_qualities[i].get("formula_weight", frame_qualities[i]["quality_score"]))
-    ref_name, ref_img = calibrated[ref_idx]
+    _, ref_source = calibrated[ref_idx]
+    ref_img = read_wbpp_frame(ref_source)
     ref_shape = (ref_img.shape[0], ref_img.shape[1])
     ref_stars = frame_stars[ref_idx]
 
-    aligned_frames: list[np.ndarray] = []
-    drop_frames: list[tuple[np.ndarray, tuple[float, float], float]] = []
-    accepted_cfa: list[np.ndarray] = []
+    aligned_frames: list[FrameSource] = []
+    drop_frames: list[tuple[FrameSource, tuple[float, float], float]] = []
+    accepted_cfa: list[FrameSource] = []
     accepted_mats: list[np.ndarray] = []
     accepted_weights: list[float] = []
     diagnostics: list[dict[str, Any]] = []
 
-    for idx, (fname, img) in enumerate(calibrated):
+    for idx, (fname, source) in enumerate(calibrated):
         check_cancel()
         report_job_progress(
             0.50 + 0.35 * ((idx + 1) / max(len(calibrated), 1)),
@@ -969,6 +1002,7 @@ def run_wbpp_pipeline(
             )
             continue
 
+        img = read_wbpp_frame(source)
         mat_id = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)
         if not do_align or idx == ref_idx:
             frame_out = img
@@ -979,9 +1013,8 @@ def run_wbpp_pipeline(
             mat = mat_id
         else:
             align_fn = align_frame_tps if distortion_correction else align_frame
-            warped, info = align_fn(img, ref_stars, stars, ref_shape)
+            frame_out, info = align_fn(img, ref_stars, stars, ref_shape)
             ok = bool(info["success"])
-            frame_out = warped
             dx, dy, ang, inl = info["dx"], info["dy"], info["angle_deg"], info["inliers"]
             mat = np.asarray(info.get("matrix", mat_id), dtype=np.float32)
             role = ("TPS配准" if info.get("tps_applied") else "已配准") if ok else "配准失败(跳过)"
@@ -990,9 +1023,10 @@ def run_wbpp_pipeline(
         if ok:
             if do_local_norm and idx != ref_idx:
                 frame_out = local_normalize(frame_out, ref_img)
-            aligned_frames.append(frame_out)
-            if use_cfa_drizzle and idx < len(raw_cfa_list):
-                accepted_cfa.append(raw_cfa_list[idx])
+            aligned = source if frame_out is img else stage("aligned", idx, frame_out)
+            aligned_frames.append(aligned)
+            if idx in raw_cfa:
+                accepted_cfa.append(raw_cfa[idx])
                 accepted_mats.append(mat)
             weight = q_score if use_quality_weights else 1.0
             accepted_weights.append(weight)
@@ -1000,9 +1034,9 @@ def run_wbpp_pipeline(
                 # Drizzle translated samples on the finer grid before resampling.
                 # Rotation, distortion and local normalization use the aligned data.
                 if not distortion_correction and not do_local_norm and img.shape == ref_img.shape and np.allclose(mat[:, :2], mat_id[:, :2]):
-                    entry = (img, (float(mat[0, 2]), float(mat[1, 2])), weight)
+                    entry = (source, (float(mat[0, 2]), float(mat[1, 2])), weight)
                 else:
-                    entry = (frame_out, (0.0, 0.0), weight)
+                    entry = (aligned, (0.0, 0.0), weight)
                 if idx == ref_idx:
                     drop_frames.insert(0, entry)
                 else:
@@ -1025,11 +1059,13 @@ def run_wbpp_pipeline(
         )
 
     if not aligned_frames:
-        aligned_frames = [ref_img]
+        aligned_frames = [ref_source]
         accepted_weights = [1.0]
-        if use_cfa_drizzle and ref_idx < len(raw_cfa_list):
-            accepted_cfa = [raw_cfa_list[ref_idx]]
+        if ref_idx in raw_cfa:
+            accepted_cfa = [raw_cfa[ref_idx]]
             accepted_mats = [np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32)]
+
+    del img, ref_img, frame_out
 
     # Normalize weights for display & integration
     w_sum = sum(accepted_weights) or 1.0
@@ -1060,6 +1096,16 @@ def run_wbpp_pipeline(
             sigma_low=sigma_low,
             sigma_high=sigma_high,
             weights=norm_weights if use_quality_weights else None,
+            scratch_dir=scratch_dir,
+        )
+    elif scratch_dir:
+        master, _ = integrate_frames_streaming(
+            aligned_frames,
+            method=integration_method,
+            sigma_low=sigma_low,
+            sigma_high=sigma_high,
+            weights=norm_weights if use_quality_weights else None,
+            progress_range=(0.85, 0.93),
         )
     else:
         master = integrate_frames(
@@ -1089,18 +1135,18 @@ def _parse_exptime(header: dict[str, Any]) -> float | None:
 
 
 def run_wbpp_grouped_pipeline(
-    light_entries: list[tuple[str, np.ndarray, dict[str, Any]]],
-    dark_entries: list[tuple[str, np.ndarray, dict[str, Any]]] | None = None,
-    flat_entries: list[tuple[str, np.ndarray, dict[str, Any]]] | None = None,
-    flat_dark_entries: list[tuple[str, np.ndarray, dict[str, Any]]] | None = None,
-    bias_entries: list[tuple[str, np.ndarray, dict[str, Any]]] | None = None,
+    light_entries: list[tuple[str, FrameSource, dict[str, Any]]],
+    dark_entries: list[tuple[str, FrameSource, dict[str, Any]]] | None = None,
+    flat_entries: list[tuple[str, FrameSource, dict[str, Any]]] | None = None,
+    flat_dark_entries: list[tuple[str, FrameSource, dict[str, Any]]] | None = None,
+    bias_entries: list[tuple[str, FrameSource, dict[str, Any]]] | None = None,
     **wbpp_kwargs: Any,
 ) -> dict[str, tuple[np.ndarray, list[dict[str, Any]]]]:
     """Group lights by FITS FILTER, match Flats by filter and Darks by closest EXPTIME, and stack each group."""
     if not light_entries:
         raise ValueError("请至少提供 1 张亮场 (Light) 图像")
 
-    grouped_lights: dict[str, list[tuple[str, np.ndarray, dict[str, Any]]]] = defaultdict(list)
+    grouped_lights: dict[str, list[tuple[str, FrameSource, dict[str, Any]]]] = defaultdict(list)
     for item in light_entries:
         grouped_lights[_norm_filter_name(item[2])].append(item)
 
@@ -1118,7 +1164,7 @@ def run_wbpp_grouped_pipeline(
 
         # Match Darks by closest EXPTIME to group's median exposure
         light_exps = [e for e in (_parse_exptime(h) for _, _, h in items) if e is not None]
-        matched_darks: list[np.ndarray] = []
+        matched_darks: list[FrameSource] = []
         if dark_entries:
             if light_exps:
                 target_exp = float(np.median(light_exps))
@@ -1273,7 +1319,7 @@ def normalized_scale_gradient(
 
 
 def drizzle_integrate_drop_shrink(
-    frames: list[np.ndarray],
+    frames: Sequence[FrameSource],
     shifts: list[tuple[float, float]] | None = None,
     scale: int = 2,
     drop_size: float = 0.7,
@@ -1290,14 +1336,18 @@ def drizzle_integrate_drop_shrink(
 
     sc = max(2, min(3, int(scale)))
     drop = float(np.clip(drop_size, 0.35, 1.0))
-    h, w = frames[0].shape[:2]
-    is_rgb = frames[0].ndim == 3
+    from backend.engine.jobs import check_cancel
+
+    reference = read_wbpp_frame(frames[0])
+    h, w = reference.shape[:2]
+    is_rgb = reference.ndim == 3
     out_h, out_w = h * sc, w * sc
 
     if shifts is None:
-        ref_stars = detect_stars(frames[0], threshold_sigma=4.5, max_stars=60)
+        ref_stars = detect_stars(reference, threshold_sigma=4.5, max_stars=60)
         est_shifts: list[tuple[float, float]] = [(0.0, 0.0)]
-        for arr in frames[1:]:
+        for source in frames[1:]:
+            arr = read_wbpp_frame(source)
             tgt_stars = detect_stars(arr, threshold_sigma=4.5, max_stars=60)
             if len(ref_stars) >= 4 and len(tgt_stars) >= 4:
                 _, info = align_frame(arr, ref_stars, tgt_stars, (h, w))
@@ -1308,13 +1358,15 @@ def drizzle_integrate_drop_shrink(
     else:
         shifts_list = [(float(dx), float(dy)) for dx, dy in shifts]
 
-    out_acc = np.zeros((out_h, out_w, frames[0].shape[2]) if is_rgb else (out_h, out_w), dtype=np.float64)
+    out_acc = np.zeros((out_h, out_w, reference.shape[2]) if is_rgb else (out_h, out_w), dtype=np.float64)
     w_acc = np.zeros((out_h, out_w), dtype=np.float64)
 
     drop_w = drop * sc
     half_d = 0.5 * drop_w
 
-    for arr, (dx, dy), weight in zip(frames, shifts_list, frame_weights):
+    for source, (dx, dy), weight in zip(frames, shifts_list, frame_weights):
+        check_cancel()
+        arr = read_wbpp_frame(source)
         f_arr = np.clip(arr.astype(np.float64, copy=False), 0.0, 1.0)
         # Drop interval center for input pixel idx=0 is (0.5 + dx)*sc; shift relative to grid scale*x
         cx0 = (0.5 + dx) * sc
@@ -1355,10 +1407,10 @@ def drizzle_integrate_drop_shrink(
     cov_pct = float(np.mean(w_acc > 1e-6) * 100.0)
     # Fallback fill any uncovered subpixel gaps using smooth bicubic reference of frame 0
     if is_rgb:
-        fb = cv2.resize(frames[0].astype(np.float32), (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+        fb = cv2.resize(reference.astype(np.float32), (out_w, out_h), interpolation=cv2.INTER_CUBIC)
         out = np.where(w_acc[..., None] > 1e-6, out_acc / np.maximum(w_acc[..., None], 1e-8), fb)
     else:
-        fb = cv2.resize(frames[0].astype(np.float32), (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+        fb = cv2.resize(reference.astype(np.float32), (out_w, out_h), interpolation=cv2.INTER_CUBIC)
         out = np.where(w_acc > 1e-6, out_acc / np.maximum(w_acc, 1e-8), fb)
 
     return np.clip(out, 0.0, 1.0).astype(np.float32), {

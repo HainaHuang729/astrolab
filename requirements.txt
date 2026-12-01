@@ -13,6 +13,4 @@ numba>=0.60.0
 onnxruntime>=1.19.0
 pytest>=8.0.0
 httpx>=0.27.0
-
-# Optional (direct camera RAW decoding)
-# rawpy>=0.21.0
+rawpy>=0.21.0

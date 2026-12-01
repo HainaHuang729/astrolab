@@ -6,12 +6,14 @@ import io
 import os
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from backend.api.downloads import attachment_headers
+from backend.engine.image_wcs import image_wcs, replace_image_wcs
 from backend.engine.io_handler import (
     RAW_EXTS,
     SUPPORTED_IMAGE_EXTS,
@@ -100,17 +102,17 @@ def switch_document_raw_mode(doc_id: str, req: RawModeSwitchRequest) -> dict[str
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"RAW 模式重解码失败: {exc}") from exc
 
-    # Preserve solved WCS keys if dimensions did not change
-    if new_data.shape[:2] == (doc.height, doc.width):
-        for wk in ("CRVAL1", "CRVAL2", "CRPIX1", "CRPIX2", "CD1_1", "CD1_2", "CD2_1", "CD2_2", "CTYPE1", "CTYPE2", "PIXSCALE"):
-            if wk in doc.header and wk not in new_hdr:
-                new_hdr[wk] = doc.header[wk]
+    # RAW mode switching starts over on the original pixel grid.
+    original = doc.history[0]
+    doc.capture_current_wcs()
+    if new_data.shape[:2] == original.data.shape[:2]:
+        new_hdr = {**original.wcs, **new_hdr}
 
     for e in doc.history:
         e.cleanup()
     doc.header = new_hdr
     doc.data = new_data
-    doc.history = [HistoryEntry(label=f"原始图像 ({new_hdr.get('RAW_MODE', req.raw_mode)})", params={}, data=new_data.copy())]
+    doc.history = [HistoryEntry(label=f"原始图像 ({new_hdr.get('RAW_MODE', req.raw_mode)})", params={}, data=new_data.copy(), wcs=image_wcs(new_hdr))]
     doc.history_index = 0
     doc.stf_enabled = True
     doc.stf_linked = True
@@ -120,7 +122,11 @@ def switch_document_raw_mode(doc_id: str, req: RawModeSwitchRequest) -> dict[str
 
 
 @router.post("/demo")
-def create_demo_document() -> dict[str, Any]:
+def create_demo_document(sample: Literal["nebula", "m51"] = "nebula") -> dict[str, Any]:
+    if sample == "m51":
+        from backend.engine.demo import create_m51_demo
+
+        return {"sample": sample, "document": create_m51_demo().summary()}
     data, header = generate_synthetic_nebula()
     doc = workspace.create_document(
         name="M42_Synthetic_Linear.fits",
@@ -166,7 +172,7 @@ def save_document_project(doc_id: str) -> Response:
     doc = _get_doc_or_404(doc_id)
     raw = save_project_bytes(doc)
     base = doc.name.rsplit(".", 1)[0]
-    headers = {"Content-Disposition": f'attachment; filename="{base}.astrolab"'}
+    headers = attachment_headers(f"{base}.astrolab")
     return Response(content=raw, media_type="application/octet-stream", headers=headers)
 
 
@@ -430,7 +436,7 @@ def fork_snapshot_as_document(doc_id: str, snap_id: str) -> dict[str, Any]:
     fork_doc = workspace.create_document(
         name=f"{base}_{snap.name}",
         data=snap.entry.data.copy(),
-        header=dict(doc.header),
+        header=replace_image_wcs(doc.header, snap.entry.wcs),
         stf_enabled=snap.stf_enabled,
         stf_linked=snap.stf_linked,
     )
@@ -456,12 +462,13 @@ def batch_export_snapshots(doc_id: str, req: SnapshotBatchExportRequest) -> Resp
         raise HTTPException(status_code=400, detail="没有匹配的可导出快照分支")
 
     base = doc.name.rsplit(".", 1)[0]
+    base = base.replace("/", "_").replace("\\", "_")
     zip_buf = io.BytesIO()
     with zipfile.ZipFile(zip_buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
         for idx, snap in enumerate(targets, start=1):
             raw, _, ext = export_image_bytes(
                 snap.entry.data,
-                doc.header,
+                replace_image_wcs(doc.header, snap.entry.wcs),
                 fmt=req.fmt,
                 stf_enabled=req.apply_stf and snap.stf_enabled,
                 stf_params=snap.stf_params,
@@ -480,7 +487,7 @@ def batch_export_snapshots(doc_id: str, req: SnapshotBatchExportRequest) -> Resp
             )
             zf.writestr(f"{base}_current.{ext_c}", raw_c)
 
-    headers = {"Content-Disposition": f'attachment; filename="{base}_snapshots_{req.fmt.lower()}.zip"'}
+    headers = attachment_headers(f"{base}_snapshots_{req.fmt.lower()}.zip")
     return Response(content=zip_buf.getvalue(), media_type="application/zip", headers=headers)
 
 
@@ -512,8 +519,8 @@ def get_preview(
             if version != "current" and use_stf
             else doc.stf_params
         )
-    mask_arr = workspace.resolve_mask(doc) if version == "current" else None
     show_m = (doc.mask_show_overlay if show_mask is None else bool(show_mask)) and (version == "current")
+    mask_arr = workspace.resolve_mask(doc) if show_m else None
     png_bytes = render_preview_png(
         arr,
         stf_enabled=use_stf,
@@ -619,7 +626,7 @@ def export_document(
         raise HTTPException(status_code=400, detail=f"导出失败: {exc}") from exc
 
     base = doc.name.rsplit(".", 1)[0]
-    headers = {"Content-Disposition": f'attachment; filename="{base}_astrolab.{ext}"'}
+    headers = attachment_headers(f"{base}_astrolab.{ext}")
     return Response(content=raw, media_type=media_type, headers=headers)
 
 
@@ -718,5 +725,5 @@ def export_annotated_document(
         subtitle=subtitle,
     )
     base = doc.name.rsplit(".", 1)[0]
-    headers = {"Content-Disposition": f'attachment; filename="{base}_annotated.png"'}
+    headers = attachment_headers(f"{base}_annotated.png")
     return Response(content=png_bytes, media_type="image/png", headers=headers)

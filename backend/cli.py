@@ -38,9 +38,10 @@ from backend.engine.preprocess import (
     run_wbpp_pipeline,
     star_align_standalone,
 )
-from backend.engine.photometry import render_light_curve_png, run_differential_photometry_sequence
+from backend.engine.photometry import observation_metadata, render_light_curve_png, run_differential_photometry_sequence
 from backend.engine.plugin_sandbox import discover_and_register_plugins
 from backend.engine.stf import compute_auto_stf
+from backend.engine.wbpp_inputs import WBPPStaging
 from backend.registry import PROCESS_SPECS, get_process
 
 SUPPORTED_EXTS = SUPPORTED_IMAGE_EXTS
@@ -204,34 +205,40 @@ def cmd_stack(args: argparse.Namespace) -> int:
         print("错误: 未找到亮场 (Light) 图像。", file=sys.stderr)
         return 1
 
-    light_items = [(p.name, _load_file(p)[0]) for p in light_paths]
-    darks = [_load_file(p)[0] for p in _expand_inputs(args.darks)] if args.darks else None
-    flats = [_load_file(p)[0] for p in _expand_inputs(args.flats)] if args.flats else None
-    flat_darks = [_load_file(p)[0] for p in _expand_inputs(args.flat_darks)] if args.flat_darks else None
-    biases = [_load_file(p)[0] for p in _expand_inputs(args.biases)] if args.biases else None
-
     pattern = None if args.debayer.upper() == "NONE" else args.debayer.upper()
-    master, diag = run_wbpp_pipeline(
-        light_items=light_items,
-        darks=darks,
-        flats=flats,
-        flat_darks=flat_darks,
-        biases=biases,
-        do_cosmetic=not args.no_cosmetic,
-        debayer_pattern=pattern,
-        do_align=not args.no_align,
-        distortion_correction=args.tps_distort,
-        dark_optimization=args.dark_opt,
-        pedestal=args.pedestal,
-        do_local_norm=args.local_norm,
-        drizzle_scale=args.drizzle,
-        use_quality_weights=not args.equal_weights,
-        max_fwhm=args.max_fwhm,
-        max_eccentricity=args.max_ecc,
-        integration_method=args.method,
-        sigma_low=args.sigma_low,
-        sigma_high=args.sigma_high,
-    )
+    staging = WBPPStaging()
+    with staging:
+        def stage_frames(paths: list[Path]) -> list[Path]:
+            return [path for _, path, _ in staging.stage(((p.name, p) for p in paths), raw_cfa=pattern is not None)]
+
+        lights = staging.stage(((p.name, p) for p in light_paths), raw_cfa=pattern is not None)
+        darks = stage_frames(_expand_inputs(args.darks or []))
+        flats = stage_frames(_expand_inputs(args.flats or []))
+        flat_darks = stage_frames(_expand_inputs(args.flat_darks or []))
+        biases = stage_frames(_expand_inputs(args.biases or []))
+        staging.prepare()
+        master, diag = run_wbpp_pipeline(
+            light_items=[(name, path) for name, path, _ in lights],
+            scratch_dir=staging.root,
+            darks=darks,
+            flats=flats,
+            flat_darks=flat_darks,
+            biases=biases,
+            do_cosmetic=not args.no_cosmetic,
+            debayer_pattern=pattern,
+            do_align=not args.no_align,
+            distortion_correction=args.tps_distort,
+            dark_optimization=args.dark_opt,
+            pedestal=args.pedestal,
+            do_local_norm=args.local_norm,
+            drizzle_scale=args.drizzle,
+            use_quality_weights=not args.equal_weights,
+            max_fwhm=args.max_fwhm,
+            max_eccentricity=args.max_ecc,
+            integration_method=args.method,
+            sigma_low=args.sigma_low,
+            sigma_high=args.sigma_high,
+        )
 
     print(f"{'帧文件':26s} {'角色':10s} {'星点':>5s} {'FWHM':>6s} {'拉线':>6s} {'权重':>7s} {'ΔX':>7s} {'ΔY':>7s} {'状态':8s}")
     print("-" * 92)
@@ -244,7 +251,7 @@ def cmd_stack(args: argparse.Namespace) -> int:
 
     out_p = _save_file(
         master,
-        {"OBJECT": "AstroLab CLI Master", "NFRAMES": str(len(light_items))},
+        {**staging.master_header(), "OBJECT": "AstroLab CLI Master", "NFRAMES": str(len(light_paths))},
         Path(args.output),
         fmt=args.format,
     )
@@ -276,7 +283,7 @@ def _batch_run_steps(
 
     for source, target in outputs:
         data, hdr = _load_file(source)
-        out_data, log = execute_recipe(data, steps)
+        out_data, log = execute_recipe(data, steps, header=hdr)
         total_ms = sum(item["elapsed_ms"] for item in log)
         try:
             saved = _save_file(out_data, hdr, target, fmt=target_fmt, overwrite=False)
@@ -976,6 +983,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_phot.add_argument("--demo", action="store_true", help="运行内置 40 帧视宁度/薄云凌星测光演示")
     p_phot.add_argument("--target", default="48,48", help="目标变星坐标 x,y")
     p_phot.add_argument("--comps", nargs="+", default=["20,22", "76,24", "24,74"], help="参考星坐标列表 x,y")
+    p_phot.add_argument("--times-jd", nargs="+", type=float, help="按输入顺序指定各帧曝光中点的 UTC JD")
+    p_phot.add_argument("--filter", dest="filter_band", help="覆盖 FITS FILTER 波段")
+    p_phot.add_argument("--comp-mags", nargs="+", type=float, help="按参考星顺序指定星等")
+    p_phot.add_argument("--obscode", default="ALAB", help="AAVSO 观测者代码")
     p_phot.add_argument("--name", default="TARGET-VAR", help="AAVSO 目标星名称")
     p_phot.add_argument("--csv", default=None, help="导出 CSV 路径")
     p_phot.add_argument("--aavso", default=None, help="导出 AAVSO Extended 路径")
@@ -994,10 +1005,22 @@ def _cmd_photometry(args: argparse.Namespace) -> int:
         if len(paths) < 2:
             print("错误: 差分测光至少需要 2 帧图像（或使用 --demo）", file=sys.stderr)
             return 1
-        frames = [_load_file(p)[0] for p in paths]
-        txy = _parse_xy(args.target) or (48.0, 48.0)
-        cxys = [_parse_xy(c) or (20.0, 20.0) for c in args.comps]
-        res = run_differential_photometry_sequence(frames, target_xy=txy, comp_xys=cxys, target_name=args.name)
+        try:
+            frames, headers = zip(*[_load_file(p) for p in paths])
+            times_jd, band = observation_metadata(headers, args.times_jd, args.filter_band)
+            txy = _parse_xy(args.target)
+            cxys = [_parse_xy(c) for c in args.comps]
+            if txy is None or any(xy is None for xy in cxys):
+                raise ValueError("请提供目标和参考星坐标")
+            order = sorted(range(len(frames)), key=times_jd.__getitem__)
+            res = run_differential_photometry_sequence(
+                [frames[i] for i in order], target_xy=txy, comp_xys=cxys,
+                comp_mags=args.comp_mags, times_jd=[times_jd[i] for i in order],
+                target_name=args.name, filter_band=band, obscode=args.obscode,
+            )
+        except (ValueError, OSError) as exc:
+            print(f"测光失败: {exc}", file=sys.stderr)
+            return 1
     if args.csv:
         Path(args.csv).write_text(res["csv"], encoding="utf-8")
     if args.aavso:

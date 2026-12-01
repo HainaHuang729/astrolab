@@ -16,6 +16,8 @@ import tifffile
 from astropy.io import fits
 from PIL import Image, ImageCms
 
+from backend.engine.image_wcs import fits_wcs_card_value
+
 try:
     import rawpy  # type: ignore
 
@@ -128,11 +130,12 @@ def convert_fits_bytes(raw_bytes: bytes) -> bytes:
         return _write_fits_image(data, target_hdu.header.copy())
 
 
-def _load_fits(raw_bytes: bytes) -> tuple[np.ndarray, dict[str, Any]]:
-    with fits.open(io.BytesIO(raw_bytes), memmap=False) as hdul:
+def _load_fits(source: io.BytesIO | Path, *, normalize: bool = True) -> tuple[np.ndarray, dict[str, Any]]:
+    with fits.open(source, memmap=False) as hdul:
         target_hdu = _first_fits_image(hdul)
         data = _normalize_shape(np.asarray(target_hdu.data))
-        data = _normalize_array_to_float32(data)
+        if normalize:
+            data = _normalize_array_to_float32(data)
         header = {
             str(k): str(v) if isinstance(v, (complex, fits.card.Undefined)) else v
             for k, v in target_hdu.header.items()
@@ -652,7 +655,7 @@ def load_image_bytes(
         eff_mode = "astro_linear"
 
     if ext in FITS_EXTS:
-        data, hdr = _load_fits(raw_bytes)
+        data, hdr = _load_fits(io.BytesIO(raw_bytes))
         enrich_header_optics(hdr, int(data.shape[1]), int(data.shape[0]))
         return data, hdr
     if ext == ".xisf":
@@ -745,6 +748,24 @@ def load_image_bytes(
     return _normalize_array_to_float32(_normalize_shape(arr)), {"FORMAT": ext.lstrip(".").upper()}
 
 
+def load_calibration_frame(path: Path, filename: str, *, raw_cfa: bool = False) -> tuple[np.ndarray, dict[str, Any], float | None]:
+    """Read a WBPP input and indicate the minimum common FITS scale, if applicable."""
+    if Path(filename).suffix.lower() not in FITS_EXTS:
+        data, header = load_image_bytes(filename, path.read_bytes(), raw_cfa=raw_cfa)
+        return data, header, None
+    data, header = _load_fits(path, normalize=False)
+    # Maintain conventional integer FITS scaling while retaining headroom for larger physical samples.
+    integer_scale = {1: 255.0, 2: 65535.0, 4: 65535.0, 8: 65535.0}
+    scale = integer_scale[data.dtype.itemsize] if data.dtype.kind in "iu" else 1.0
+    if "WBPPFSCL" in header:
+        stored_scale = float(header["WBPPFSCL"])
+        if not np.isfinite(stored_scale) or stored_scale <= 0:
+            raise ValueError("FITS WBPPFSCL 必须为有限正数")
+        data = np.multiply(data, stored_scale, dtype=np.float32)
+        scale = max(scale, stored_scale)
+    return data, header, scale
+
+
 def _build_xisf_bytes(data: np.ndarray, header: dict[str, Any]) -> bytes:
     """Serialize float32 image to uncompressed XISF 1.0 monolithic binary."""
     f32 = np.ascontiguousarray(data.astype("<f4"))
@@ -832,7 +853,8 @@ def export_image_bytes(
         for k, v in header.items():
             if len(k) <= 8 and k.isascii() and k not in ("SIMPLE", "BITPIX", "NAXIS", "EXTEND"):
                 try:
-                    fits_header[k] = v.item() if isinstance(v, np.generic) else v
+                    value = v.item() if isinstance(v, np.generic) else v
+                    fits_header[k] = fits_wcs_card_value(k, value)
                 except (TypeError, ValueError):
                     pass
         return _write_fits_image(fits_data, fits_header), "application/fits", "fits"

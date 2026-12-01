@@ -3,7 +3,8 @@
 export const store = {
   documents: [],
   activeDocId: null,
-  activeProcessId: "gc",
+  activeProcessId: "auto_crop",
+  workspaceTools: { develop: "auto_crop", edit: "mas", pro: "auto_crop" },
   rawImportMode: "astro_linear", // astro_linear | photo_wb | cfa
   workspaceTab: (() => {
     try {
@@ -15,8 +16,9 @@ export const store = {
   })(),
   leftPanelOpen: true,
   rightDrawerOpen: false,
+  reviewTab: "images",
   processSearch: "",
-  collapsedCats: {},
+  processCategory: null,
   histogramData: null,
   histLogScale: true,
   histZoom: 1,

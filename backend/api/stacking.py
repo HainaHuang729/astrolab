@@ -2,41 +2,50 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from backend.engine.io_handler import (
     SUPPORTED_IMAGE_EXTS,
     generate_synthetic_stack_dataset,
-    load_image_bytes,
 )
 from backend.engine.preprocess import (
     run_wbpp_grouped_pipeline,
     run_wbpp_pipeline,
 )
+from backend.engine.wbpp_inputs import StagedEntry, WBPPStaging
 from backend.state import workspace
 
 router = APIRouter(prefix="/api/stacking", tags=["stacking"])
 
 
-async def _decode_uploads(
+async def spool_wbpp_uploads(
     files: list[UploadFile] | None,
-    raw_cfa: bool = False,
-) -> list[tuple[str, Any, dict[str, Any]]]:
-    items: list[tuple[str, Any, dict[str, Any]]] = []
-    if not files:
-        return items
-    for f in files:
-        raw = await f.read()
-        if not raw:
-            continue
-        fname = f.filename or "frame.fits"
-        arr, hdr = load_image_bytes(fname, raw, raw_cfa=raw_cfa)
-        items.append((fname, arr, hdr))
-    return items
+    directory: Path,
+) -> list[tuple[str, Path]]:
+    paths = []
+    for file in files or []:
+        with NamedTemporaryFile(dir=directory, prefix="upload_", delete=False) as destination:
+            await run_in_threadpool(shutil.copyfileobj, file.file, destination, 1024 * 1024)
+            path = Path(destination.name)
+            if destination.tell():
+                paths.append((file.filename or "frame.fits", path))
+    return paths
+
+
+async def _decode_uploads(
+    staging: WBPPStaging,
+    files: list[UploadFile] | None,
+    raw_cfa: bool,
+) -> list[StagedEntry]:
+    paths = await spool_wbpp_uploads(files, staging.root)
+    return await run_in_threadpool(staging.stage, paths, raw_cfa=raw_cfa)
 
 
 @router.post("/run")
@@ -67,22 +76,79 @@ async def run_stacking(
     output_name: str = Form(default="Master_Light.fits"),
 ) -> dict[str, Any]:
     try:
-        pattern = None if debayer_pattern.upper() == "NONE" else debayer_pattern.upper()
-        use_cfa = pattern is not None or cfa_drizzle
-        light_entries = await _decode_uploads(lights, raw_cfa=use_cfa)
-        dark_entries = await _decode_uploads(darks, raw_cfa=use_cfa)
-        flat_entries = await _decode_uploads(flats, raw_cfa=use_cfa)
-        fd_entries = await _decode_uploads(flat_darks, raw_cfa=use_cfa)
-        bias_entries = await _decode_uploads(biases, raw_cfa=use_cfa)
-        excl_set = {s.strip() for s in excluded_filenames.split(",") if s.strip()}
+        staging = WBPPStaging()
+        with staging:
+            pattern = None if debayer_pattern.upper() == "NONE" else debayer_pattern.upper()
+            use_cfa = pattern is not None or cfa_drizzle
+            light_entries = await _decode_uploads(staging, lights, raw_cfa=use_cfa)
+            dark_entries = await _decode_uploads(staging, darks, raw_cfa=use_cfa)
+            flat_entries = await _decode_uploads(staging, flats, raw_cfa=use_cfa)
+            fd_entries = await _decode_uploads(staging, flat_darks, raw_cfa=use_cfa)
+            bias_entries = await _decode_uploads(staging, biases, raw_cfa=use_cfa)
+            await run_in_threadpool(staging.prepare)
+            excl_set = {s.strip() for s in excluded_filenames.split(",") if s.strip()}
 
-        if auto_group_filters:
-            groups = run_wbpp_grouped_pipeline(
-                light_entries=light_entries,
-                dark_entries=dark_entries or None,
-                flat_entries=flat_entries or None,
-                flat_dark_entries=fd_entries or None,
-                bias_entries=bias_entries or None,
+            if auto_group_filters:
+                groups = await run_in_threadpool(
+                    run_wbpp_grouped_pipeline,
+                    scratch_dir=staging.root,
+                    light_entries=light_entries,
+                    dark_entries=dark_entries or None,
+                    flat_entries=flat_entries or None,
+                    flat_dark_entries=fd_entries or None,
+                    bias_entries=bias_entries or None,
+                    do_cosmetic=do_cosmetic,
+                    debayer_pattern=pattern,
+                    do_align=do_align,
+                    distortion_correction=distortion_correction,
+                    dark_optimization=dark_optimization,
+                    pedestal=pedestal,
+                    do_local_norm=do_local_norm,
+                    drizzle_scale=drizzle_scale,
+                    cfa_drizzle=cfa_drizzle,
+                    use_quality_weights=use_quality_weights,
+                    max_fwhm=max_fwhm,
+                    max_eccentricity=max_eccentricity,
+                    excluded_filenames=excl_set or None,
+                    integration_method=integration_method,
+                    sigma_low=sigma_low,
+                    sigma_high=sigma_high,
+                    weight_formula=weight_formula,
+                )
+                created_docs = []
+                combined_diag: list[dict[str, Any]] = []
+                for filt, (master, diag) in groups.items():
+                    d = workspace.create_document(
+                        name=f"Master_{filt}.fits",
+                        data=master,
+                        header={
+                            **staging.master_header(),
+                            "OBJECT": "Stacked Master",
+                            "FILTER": filt,
+                            "NFRAMES": str(len(diag)),
+                            "DRIZZLE": f"{drizzle_scale}x",
+                            "CFADRIZ": str(cfa_drizzle),
+                        },
+                        stf_enabled=True,
+                        stf_linked=True,
+                    )
+                    created_docs.append(d.summary())
+                    combined_diag.extend(diag)
+                return {
+                    "document": created_docs[0],
+                    "created_documents": created_docs,
+                    "filter_groups": list(groups.keys()),
+                    "diagnostics": combined_diag,
+                }
+
+            master, diagnostics = await run_in_threadpool(
+                run_wbpp_pipeline,
+                scratch_dir=staging.root,
+                light_items=[(fn, arr) for fn, arr, _ in light_entries],
+                darks=[arr for _, arr, _ in dark_entries] or None,
+                flats=[arr for _, arr, _ in flat_entries] or None,
+                flat_darks=[arr for _, arr, _ in fd_entries] or None,
+                biases=[arr for _, arr, _ in bias_entries] or None,
                 do_cosmetic=do_cosmetic,
                 debayer_pattern=pattern,
                 do_align=do_align,
@@ -101,55 +167,7 @@ async def run_stacking(
                 sigma_high=sigma_high,
                 weight_formula=weight_formula,
             )
-            created_docs = []
-            combined_diag: list[dict[str, Any]] = []
-            for filt, (master, diag) in groups.items():
-                d = workspace.create_document(
-                    name=f"Master_{filt}.fits",
-                    data=master,
-                    header={
-                        "OBJECT": "Stacked Master",
-                        "FILTER": filt,
-                        "NFRAMES": str(len(diag)),
-                        "DRIZZLE": f"{drizzle_scale}x",
-                        "CFADRIZ": str(cfa_drizzle),
-                    },
-                    stf_enabled=True,
-                    stf_linked=True,
-                )
-                created_docs.append(d.summary())
-                combined_diag.extend(diag)
-            return {
-                "document": created_docs[0],
-                "created_documents": created_docs,
-                "filter_groups": list(groups.keys()),
-                "diagnostics": combined_diag,
-            }
-
-        master, diagnostics = run_wbpp_pipeline(
-            light_items=[(fn, arr) for fn, arr, _ in light_entries],
-            darks=[arr for _, arr, _ in dark_entries] or None,
-            flats=[arr for _, arr, _ in flat_entries] or None,
-            flat_darks=[arr for _, arr, _ in fd_entries] or None,
-            biases=[arr for _, arr, _ in bias_entries] or None,
-            do_cosmetic=do_cosmetic,
-            debayer_pattern=pattern,
-            do_align=do_align,
-            distortion_correction=distortion_correction,
-            dark_optimization=dark_optimization,
-            pedestal=pedestal,
-            do_local_norm=do_local_norm,
-            drizzle_scale=drizzle_scale,
-            cfa_drizzle=cfa_drizzle,
-            use_quality_weights=use_quality_weights,
-            max_fwhm=max_fwhm,
-            max_eccentricity=max_eccentricity,
-            excluded_filenames=excl_set or None,
-            integration_method=integration_method,
-            sigma_low=sigma_low,
-            sigma_high=sigma_high,
-            weight_formula=weight_formula,
-        )
+            master_header = staging.master_header()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"叠加处理失败: {exc}") from exc
 
@@ -157,6 +175,7 @@ async def run_stacking(
         name=output_name or "Master_Light.fits",
         data=master,
         header={
+            **master_header,
             "OBJECT": "Stacked Master",
             "NFRAMES": str(len(light_entries)),
             "DRIZZLE": f"{drizzle_scale}x",
@@ -189,21 +208,16 @@ class LocalWBPPRequest(BaseModel):
     output_name: str = "Local_Master_Light.fits"
 
 
-def _load_dir_entries(
-    directory: str | None,
-    raw_cfa: bool = False,
-) -> list[tuple[str, Any, dict[str, Any]]]:
+def _directory_paths(directory: str | None) -> list[tuple[str, Path]]:
     if not directory:
         return []
-    d = Path(directory).expanduser().resolve()
-    if not d.is_dir():
-        raise HTTPException(status_code=404, detail=f"本地目录不存在: {d}")
-    entries = []
-    for f in sorted(d.iterdir()):
-        if f.is_file() and f.suffix.lower() in SUPPORTED_IMAGE_EXTS:
-            arr, hdr = load_image_bytes(f.name, f.read_bytes(), raw_cfa=raw_cfa)
-            entries.append((f.name, arr, hdr))
-    return entries
+    path = Path(directory).expanduser().resolve()
+    if not path.is_dir():
+        raise HTTPException(status_code=404, detail=f"本地目录不存在: {path}")
+    return [
+        (file.name, file) for file in sorted(path.iterdir())
+        if file.is_file() and file.suffix.lower() in SUPPORTED_IMAGE_EXTS
+    ]
 
 
 @router.post("/wbpp-local")
@@ -211,36 +225,40 @@ def run_wbpp_local(req: LocalWBPPRequest) -> dict[str, Any]:
     """Run WBPP directly from local macOS disk directories without browser file uploads."""
     pattern = None if req.debayer_pattern.upper() == "NONE" else req.debayer_pattern.upper()
     use_cfa = pattern is not None or req.cfa_drizzle
-    light_entries = _load_dir_entries(req.lights_dir, raw_cfa=use_cfa)
-    if not light_entries:
-        raise HTTPException(status_code=400, detail="亮场目录内未找到可用图像文件")
-    dark_entries = _load_dir_entries(req.darks_dir, raw_cfa=use_cfa)
-    flat_entries = _load_dir_entries(req.flats_dir, raw_cfa=use_cfa)
-    bias_entries = _load_dir_entries(req.biases_dir, raw_cfa=use_cfa)
+    staging = WBPPStaging()
+    with staging:
+        light_entries = staging.stage(_directory_paths(req.lights_dir), raw_cfa=use_cfa)
+        if not light_entries:
+            raise HTTPException(status_code=400, detail="亮场目录内未找到可用图像文件")
+        dark_entries = staging.stage(_directory_paths(req.darks_dir), raw_cfa=use_cfa)
+        flat_entries = staging.stage(_directory_paths(req.flats_dir), raw_cfa=use_cfa)
+        bias_entries = staging.stage(_directory_paths(req.biases_dir), raw_cfa=use_cfa)
 
-    master, diag = run_wbpp_pipeline(
-        light_items=[(fn, arr) for fn, arr, _ in light_entries],
-        darks=[arr for _, arr, _ in dark_entries] or None,
-        flats=[arr for _, arr, _ in flat_entries] or None,
-        biases=[arr for _, arr, _ in bias_entries] or None,
-        debayer_pattern=pattern,
-        cfa_drizzle=req.cfa_drizzle,
-        distortion_correction=req.distortion_correction,
-        dark_optimization=req.dark_optimization,
-        do_local_norm=req.do_local_norm,
-        drizzle_scale=req.drizzle_scale,
-        use_quality_weights=req.use_quality_weights,
-        integration_method=req.integration_method,
-        sigma_low=req.sigma_low,
-        sigma_high=req.sigma_high,
-        weight_formula=req.weight_formula,
-        drop_size=req.drop_size,
-    )
+        staging.prepare()
+        master, diag = run_wbpp_pipeline(
+            scratch_dir=staging.root,
+            light_items=[(fn, arr) for fn, arr, _ in light_entries],
+            darks=[arr for _, arr, _ in dark_entries] or None,
+            flats=[arr for _, arr, _ in flat_entries] or None,
+            biases=[arr for _, arr, _ in bias_entries] or None,
+            debayer_pattern=pattern,
+            cfa_drizzle=req.cfa_drizzle,
+            distortion_correction=req.distortion_correction,
+            dark_optimization=req.dark_optimization,
+            do_local_norm=req.do_local_norm,
+            drizzle_scale=req.drizzle_scale,
+            use_quality_weights=req.use_quality_weights,
+            integration_method=req.integration_method,
+            sigma_low=req.sigma_low,
+            sigma_high=req.sigma_high,
+            weight_formula=req.weight_formula,
+            drop_size=req.drop_size,
+        )
 
     doc = workspace.create_document(
         name=req.output_name or "Local_Master_Light.fits",
         data=master,
-        header={"OBJECT": "Local Zero-Copy Master", "NFRAMES": str(len(light_entries))},
+        header={**staging.master_header(), "OBJECT": "Local Master", "NFRAMES": str(len(light_entries))},
         stf_enabled=True,
         stf_linked=True,
     )

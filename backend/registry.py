@@ -165,7 +165,18 @@ def _run_fft_notch(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dic
 
 
 def _run_auto_crop(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
-    return auto_crop_valid_rect(data, **p)
+    out, meta = auto_crop_valid_rect(data, **p)
+    meta["pixel_transform"] = [[1, 0, meta["x0"]], [0, 1, meta["y0"]], [0, 0, 1]]
+    return out, meta
+
+
+def _run_geometry(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
+    meta: dict[str, Any] = {}
+    out = geometry_transform(
+        data, crop_x=p["crop_x"], crop_y=p["crop_y"], crop_w=p["crop_w"], crop_h=p["crop_h"],
+        rotate_deg=p["rotate_deg"], flip_h=p["flip_h"], flip_v=p["flip_v"], bin_factor=int(p["bin_factor"]), meta=meta,
+    )
+    return out, meta
 
 
 def _run_dbe(data: np.ndarray, p: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]:
@@ -287,20 +298,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
                 ],
             ),
         ],
-        fn=lambda d, p: (
-            geometry_transform(
-                d,
-                crop_x=p["crop_x"],
-                crop_y=p["crop_y"],
-                crop_w=p["crop_w"],
-                crop_h=p["crop_h"],
-                rotate_deg=p["rotate_deg"],
-                flip_h=p["flip_h"],
-                flip_v=p["flip_v"],
-                bin_factor=int(p["bin_factor"]),
-            ),
-            {},
-        ),
+        fn=_run_geometry,
     ),
     ProcessSpec(
         id="linear_fit",

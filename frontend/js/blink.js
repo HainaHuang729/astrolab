@@ -44,7 +44,7 @@ export function initBlinkModal() {
 
   function renderList() {
     if (!frames.length) {
-      listEl.innerHTML = `<div class="empty-hint">请加载本地多张亮场或从当前文档导入</div>`;
+      listEl.innerHTML = `<div class="empty-hint">暂无图像帧</div>`;
       nameEl.textContent = "未选择帧";
       metricsEl.textContent = "FWHM: — · 拉线: — · 星点: —";
       imgEl.classList.add("hidden");
@@ -189,7 +189,7 @@ export function initBlinkModal() {
     const docIds = kept.map((f) => f.doc_id).filter(Boolean);
     const paths = kept.map((f) => f.path).filter(Boolean);
     if (!docIds.length && !paths.length) {
-      return showToast("请通过「从当前打开图像加载」或「从 macOS 目录直读」加载后导出 GIF", "warn");
+      return showToast("请从工作区或文件夹载入图像后再导出 GIF", "warn");
     }
     try {
       const ms = parseInt(speedInput?.value || "350", 10) || 350;

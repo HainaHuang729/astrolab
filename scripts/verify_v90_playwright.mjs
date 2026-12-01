@@ -41,20 +41,23 @@ async function main() {
 
       await page.goto(BASE_URL, { waitUntil: "networkidle" });
 
-      // 1. Verify zero topbar & footer overflow at 1280x800 and 1440x900
+      // Check the file bar, workflow navigation and canvas footer.
       const overflow = await page.evaluate(() => {
         const top = document.querySelector(".topbar");
+        const workflow = document.querySelector(".workflow-bar");
         const foot = document.querySelector(".probe-bar");
         return {
           topOverflow: top ? top.scrollWidth - top.clientWidth : 0,
+          workflowOverflow: workflow.scrollWidth - workflow.clientWidth,
           footOverflow: foot ? foot.scrollWidth - foot.clientWidth : 0,
         };
       });
-      if (overflow.topOverflow > 1 || overflow.footOverflow > 1) {
+      if (Object.values(overflow).some((width) => width > 1)) {
         throw new Error(`Layout overflow at ${vw}x${vh}: ${JSON.stringify(overflow)}`);
       }
 
       // 2. Load synthetic nebula & verify WebGL2 >= 45 FPS slider drag + <= 30ms 1:1 pan latency
+      await page.click("#btn-file-menu");
       await page.click("#btn-load-demo");
       await page.waitForFunction(() => Boolean(window.__astrolabStore?.activeDocId), null, { timeout: 8000 });
 
@@ -85,6 +88,8 @@ async function main() {
       // 3. Verify Local Mask UI & Virtual Snapshot creation
       await page.click("#btn-quick-local-mask");
       await page.click("#btn-apply-local-mask");
+      const reviewToggle = page.locator("#btn-toggle-right");
+      if (await reviewToggle.getAttribute("aria-expanded") === "false") await reviewToggle.click();
       await page.click("#btn-open-snapshots");
       await page.fill("#snapshot-name-input", "自然版");
       await page.click("#btn-create-snapshot");

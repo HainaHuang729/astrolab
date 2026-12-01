@@ -2,7 +2,8 @@
 """Real-world multi-brand camera RAW & deep-sky FITS end-to-end stress test for AstroLab.
 
 Downloads compact public samples from PIXLS.US (CR3, NEF, RAF, ORF, DNG) and CDS HiPS2FITS
-(M42, NGC7000) into gitignored `samples_cache/`, plus tests local Sony ARW if present.
+(M42, NGC7000) into gitignored `samples_cache/`. Set ASTROLAB_TEST_SONY_ARW to include
+an optional Sony sample.
 Verifies all 3 RAW decode modes, EXIF extraction, linear processing pipelines, 16-bit TIFF export,
 and multi-frame WBPP stacking without NaN/Inf or OOM.
 """
@@ -29,16 +30,12 @@ from backend.engine.bxt_lite import bxt_lite_deconvolution  # noqa: E402
 from backend.engine.color import spcc_calibrate  # noqa: E402
 from backend.engine.dehaze import linear_physical_dehaze  # noqa: E402
 from backend.engine.io_handler import export_image_bytes, load_image_bytes  # noqa: E402
-from backend.engine.lucky_imaging import load_video_frames, run_lucky_imaging_pipeline  # noqa: E402
+from backend.engine.lucky_imaging import SER_HEADER_BYTES, SERSequenceReader  # noqa: E402
 from backend.engine.preprocess import run_wbpp_pipeline  # noqa: E402
 from backend.engine.starscape_stack import run_sky_ground_dual_stack  # noqa: E402
 from backend.engine.stretch import mas_stretch  # noqa: E402
 
 CACHE_DIR = REPO_ROOT / "samples_cache"
-LOCAL_ARW = Path(
-    "/Users/amadeus/Library/Containers/com.tencent.xinWeChat/Data/Documents/"
-    "xwechat_files/huanghai19990729_d441/msg/file/2026-11/DSC03315(1).ARW"
-)
 
 
 def _download(url: str, dst: Path, timeout: int = 30) -> bool:
@@ -188,26 +185,57 @@ def test_deepsky_fits(path: Path) -> dict:
     }
 
 
-def test_planetary_video(path: Path) -> dict:
+def test_planetary_video(path: Path, expected_ser_depth: int | None = None) -> dict:
+    from fastapi.testclient import TestClient
+
+    from backend.main import app
+    from backend.state import workspace
+
     t0 = time.perf_counter()
-    frames = load_video_frames(path, max_frames=200)
-    assert len(frames) >= 2, f"{path.name}: expected >=2 frames, got {len(frames)}"
-    stacked, info = run_lucky_imaging_pipeline(
-        frames,
-        keep_fraction=0.5,
-        ap_size=48,
-        ap_overlap=0.5,
-    )
-    _assert_clean_array(stacked, f"{path.name}[LuckyImaging]")
-    assert info["kept_frames"] >= 1
-    assert info["ap_count"] >= 1
-    tiff_bytes, _, _ = export_image_bytes(stacked, {"OBJECT": path.stem}, fmt="tiff16", icc_profile="srgb")
-    assert len(tiff_bytes) > 10_000
+    if expected_ser_depth is not None:
+        reader = SERSequenceReader(path)
+        assert reader.header.channels == 1, f"{path.name}: expected a monochrome reference sample"
+        assert reader.header.pixel_depth == expected_ser_depth
+        dtype = "<u2" if expected_ser_depth == 16 else "u1"
+        with path.open("rb") as stream:
+            stream.seek(SER_HEADER_BYTES)
+            samples = np.frombuffer(stream.read(reader.header.frame_bytes), dtype=dtype)
+        if expected_ser_depth == 16:
+            assert np.unique(samples).size > 256, f"{path.name}: reference has no >8-bit detail"
+        maximum = (1 << expected_ser_depth) - 1
+        decoded = np.rint(reader.get_frame(0) * maximum).astype(dtype)
+        np.testing.assert_array_equal(decoded.ravel(), samples)
+
+    with TestClient(app) as client, path.open("rb") as stream:
+        response = client.post("/api/v95/lucky/stack", files={"files": (path.name, stream)}, data={
+            "keep_fraction": "0.5", "ap_size": "48",
+        })
+        assert response.is_success, response.text
+        result = response.json()
+        info = result["lucky_info"]
+        document = result["document"]
+        try:
+            assert info["total_frames"] >= 2
+            if expected_ser_depth is not None:
+                assert info["source_pixel_depth"] == expected_ser_depth
+                assert info["total_frames"] == len(reader)
+            assert info["kept_frames"] >= 1
+            assert info["ap_count"] >= 1
+            _assert_clean_array(workspace.get_doc(document["id"]).data, f"{path.name}[LuckyImaging]")
+            tiff = client.get(f"/api/documents/{document['id']}/export", params={"fmt": "tiff16"})
+            assert tiff.is_success and len(tiff.content) > 10_000
+        finally:
+            client.delete(f"/api/documents/{document['id']}")
+
+    shape = [document["height"], document["width"]]
+    if document["channels"] > 1:
+        shape.append(document["channels"])
     return {
         "file": path.name,
-        "frames": len(frames),
+        "source_pixel_depth": info.get("source_pixel_depth"),
+        "frames": info["total_frames"],
         "kept": info["kept_frames"],
-        "shape": list(stacked.shape),
+        "shape": shape,
         "ap_count": info["ap_count"],
         "mtf_gain": info["mtf_gain"],
         "elapsed_s": round(time.perf_counter() - t0, 2),
@@ -273,8 +301,9 @@ def main() -> int:
 
     print("1) Fetching & testing multi-brand real camera RAWs...")
     raw_targets: list[Path] = []
-    if LOCAL_ARW.exists():
-        raw_targets.append(LOCAL_ARW)
+    sony_sample = os.environ.get("ASTROLAB_TEST_SONY_ARW")
+    if sony_sample:
+        raw_targets.append(Path(sony_sample).expanduser())
 
     for fn, url in _pick_pixls_samples():
         dst = CACHE_DIR / fn
@@ -311,21 +340,24 @@ def main() -> int:
         (
             "16bit_mono.ser",
             "https://raw.githubusercontent.com/Rolf-Hempel/PlanetarySystemStacker/master/planetary_system_stacker/Videos/16bit_mono.ser",
+            16,
         ),
         (
             "8bit_mono.ser",
             "https://raw.githubusercontent.com/Rolf-Hempel/PlanetarySystemStacker/master/planetary_system_stacker/Videos/8bit_mono.ser",
+            8,
         ),
         (
             "short_video.avi",
             "https://raw.githubusercontent.com/Rolf-Hempel/PlanetarySystemStacker/master/planetary_system_stacker/Videos/short_video.avi",
+            None,
         ),
     ]
-    for fn, url in planetary_targets:
+    for fn, url, expected_depth in planetary_targets:
         dst = CACHE_DIR / fn
         print(f"  - downloading {fn}...")
         if _download(url, dst, timeout=45):
-            res = test_planetary_video(dst)
+            res = test_planetary_video(dst, expected_depth)
             results_planetary.append(res)
             print(f"  [PASS PLANETARY] {res}")
 
@@ -341,7 +373,7 @@ def main() -> int:
         f"\nSUMMARY: RAW={len(results_raw)} passed, FITS={len(results_fits)} passed, "
         f"PLANETARY={len(results_planetary)} passed, STARSCAPE={len(results_starscape)} passed, Peak RSS={rss_gb} GB"
     )
-    if not results_raw or not results_fits or not results_planetary or not results_starscape:
+    if not results_raw or not results_fits or len(results_planetary) != len(planetary_targets) or not results_starscape:
         return 1
     return 0
 

@@ -280,7 +280,7 @@ def run_batch_container(req: BatchApplyRequest) -> dict[str, Any]:
         for step in req.steps:
             op = str(step.get("op", ""))
             params = step.get("params") or {}
-            out, _ = apply_single_step(doc.data, op, params)
+            out, meta = apply_single_step(doc.data, op, params)
             workspace.apply_with_mask(
                 doc,
                 str(step.get("label") or op),
@@ -288,6 +288,7 @@ def run_batch_container(req: BatchApplyRequest) -> dict[str, Any]:
                 out,
                 respect_mask=False,
                 op=op,
+                meta=meta,
             )
         if doc.stf_enabled:
             doc.refresh_auto_stf()

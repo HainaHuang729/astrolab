@@ -72,8 +72,9 @@ def _commit(
     out: Any,
     respect_mask: bool = True,
     op: str = "",
+    meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    workspace.apply_with_mask(doc, label, params, out, respect_mask=respect_mask, op=op)
+    workspace.apply_with_mask(doc, label, params, out, respect_mask=respect_mask, op=op, meta=meta)
     if doc.stf_enabled:
         doc.refresh_auto_stf()
     return {"document": doc.summary()}
@@ -597,6 +598,7 @@ def run_pixelmath(req: PixelMathRequest) -> dict[str, Any]:
     for other in workspace.documents.values():
         named[_safe_identifier(other.name)] = other.data
         named[other.id] = other.data
+    external_images: set[str] = set()
     try:
         out = evaluate_pixelmath(
             doc.data,
@@ -606,6 +608,7 @@ def run_pixelmath(req: PixelMathRequest) -> dict[str, Any]:
             req.expr_r,
             req.expr_g,
             req.expr_b,
+            used_images=external_images,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -628,7 +631,8 @@ def run_pixelmath(req: PixelMathRequest) -> dict[str, Any]:
             "expr_b": req.expr_b,
         },
         out,
-        op="pixelmath",
+        # An operation that reads other documents is saved as a materialized history step.
+        op="" if external_images else "pixelmath",
     )
 
 
@@ -840,8 +844,8 @@ def run_auto_pipeline(req: AutoPipelineRequest) -> dict[str, Any]:
     for step in preset["steps"]:
         op = step["op"]
         params = step.get("params") or {}
-        out, _ = apply_single_step(doc.data, op, params)
-        workspace.apply_with_mask(doc, step["label"], params, out, respect_mask=False, op=op)
+        out, meta = apply_single_step(doc.data, op, params)
+        workspace.apply_with_mask(doc, step["label"], params, out, respect_mask=False, op=op, meta=meta)
         if op in ("mas", "arcsinh", "ghs", "histogram"):
             doc.stf_enabled = False
     doc.refresh_auto_stf()
@@ -858,8 +862,8 @@ def run_recipe_steps(req: RecipeRunRequest) -> dict[str, Any]:
             op = str(step.get("op", ""))
             params = step.get("params") or {}
             label = str(step.get("label") or op)
-            out, _ = apply_single_step(doc.data, op, params)
-            workspace.apply_with_mask(doc, label, params, out, respect_mask=True, op=op)
+            out, meta = apply_single_step(doc.data, op, params)
+            workspace.apply_with_mask(doc, label, params, out, respect_mask=True, op=op, meta=meta)
             if op in ("mas", "arcsinh", "ghs", "histogram"):
                 doc.stf_enabled = False
     except ValueError as exc:
@@ -900,7 +904,7 @@ def run_generic_process(req: GenericProcessRequest) -> dict[str, Any]:
 
     if spec.disables_stf:
         doc.stf_enabled = False
-    res = _commit(doc, spec.name, req.params, out, op=spec.id)
+    res = _commit(doc, spec.name, req.params, out, op=spec.id, meta=meta)
     res["meta"] = meta
     return res
 

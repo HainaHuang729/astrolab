@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import socket
@@ -134,11 +135,39 @@ def export_16bit_tiff(path: Path, data_f32: np.ndarray) -> Path:
     return path
 
 
+def verify_camera_raw_decoder() -> None:
+    """Exercise the installed LibRaw decoder with a small lossless Bayer DNG."""
+    import tifffile
+
+    from backend.engine.io_handler import load_image_bytes
+
+    samples = np.arange(64 * 64, dtype=np.uint16).reshape(64, 64)
+    dng = io.BytesIO()
+    tifffile.imwrite(
+        dng, samples, photometric=32803, metadata=None,
+        extratags=[
+            (50706, "B", 4, (1, 4, 0, 0), False),  # DNGVersion
+            (50707, "B", 4, (1, 1, 0, 0), False),  # DNGBackwardVersion
+            (50708, "s", 0, "AstroLab Test Camera", False),
+            (271, "s", 0, "AstroLab", False),
+            (272, "s", 0, "Test Camera", False),
+            (33421, "H", 2, (2, 2), False),  # CFARepeatPatternDim
+            (33422, "B", 4, (0, 1, 1, 2), False),  # CFAPattern
+            (50717, "I", 1, 4095, False),  # WhiteLevel
+        ],
+    )
+    cfa, header = load_image_bytes("probe.dng", dng.getvalue(), raw_cfa=True)
+    if not header.get("RAW_LIB") or header.get("RAW_MODE") != "CFA":
+        raise RuntimeError("LibRaw camera decoding is unavailable")
+    np.testing.assert_array_equal(np.rint(cfa * 4095).astype(np.uint16), samples)
+
+
 def run_clean_env_standalone_smoke_test() -> dict[str, Any]:
     t0 = time.perf_counter()
     from backend.engine.gpu_metal import detect_compute_backend, gpu_linear_dehaze
     from backend.engine.v95_benchmarks import calibrate_raw_cfa_frame
 
+    verify_camera_raw_decoder()
     rng = np.random.default_rng(10)
     with tempfile.TemporaryDirectory(prefix="astrolab_clean_home_") as clean_home:
         home_p = Path(clean_home)

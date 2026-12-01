@@ -9,16 +9,18 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from backend.api.downloads import attachment_headers
+from backend.api.stacking import spool_wbpp_uploads
 from backend.engine.ai_onnx import run_ai_task
 from backend.engine.io_handler import (
     export_image_bytes,
     generate_synthetic_stack_dataset,
-    load_image_bytes,
 )
 from backend.engine.jobs import JobContext, job_manager
 from backend.engine.mosaic import generate_synthetic_mosaic_panels, stitch_mosaic
 from backend.engine.pipeline import AUTO_PRESETS, apply_single_step
 from backend.engine.preprocess import run_wbpp_pipeline
+from backend.engine.wbpp_inputs import WBPPStaging
 from backend.registry import get_process, run_registered_process
 from backend.state import workspace
 
@@ -92,7 +94,7 @@ def download_job_artifact(job_id: str) -> Response:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    headers = {"Content-Disposition": f'attachment; filename="{fname}"'}
+    headers = attachment_headers(fname)
     return Response(content=raw, media_type=media_type, headers=headers)
 
 
@@ -119,7 +121,7 @@ def submit_async_job(req: JobSubmitRequest) -> dict[str, Any]:
             ctx.report(0.88, "应用遮罩并写入非破坏式历史栈", doc.name)
             if spec.disables_stf:
                 doc.stf_enabled = False
-            workspace.apply_with_mask(doc, spec.name, params_copy, out, op=spec.id)
+            workspace.apply_with_mask(doc, spec.name, params_copy, out, op=spec.id, meta=meta)
             if doc.stf_enabled:
                 doc.refresh_auto_stf()
             return {"document": doc.summary(), "meta": meta}
@@ -143,9 +145,9 @@ def submit_async_job(req: JobSubmitRequest) -> dict[str, Any]:
                 ctx.report(idx / (len(steps) + 1), f"执行预设第 {idx}/{len(steps)} 步", step["label"])
                 op = step["op"]
                 s_params = step.get("params") or {}
-                out, _ = apply_single_step(doc.data, op, s_params)
+                out, meta = apply_single_step(doc.data, op, s_params)
                 ctx.check()
-                workspace.apply_with_mask(doc, step["label"], s_params, out, respect_mask=False, op=op)
+                workspace.apply_with_mask(doc, step["label"], s_params, out, respect_mask=False, op=op, meta=meta)
                 if op in ("mas", "arcsinh", "ghs", "histogram"):
                     doc.stf_enabled = False
             doc.refresh_auto_stf()
@@ -373,40 +375,35 @@ async def submit_stacking_upload_job(
     use_cfa = pattern is not None or cfa_drizzle
     excl_set = {s.strip() for s in (excluded_filenames or "").split(",") if s.strip()}
 
-    async def _read_raw(files: list[UploadFile] | None) -> list[tuple[str, bytes]]:
-        out: list[tuple[str, bytes]] = []
-        for f in files or []:
-            b = await f.read()
-            if b:
-                out.append((f.filename or "frame.fits", b))
-        return out
-
-    l_bytes = await _read_raw(lights)
-    d_bytes = await _read_raw(darks)
-    f_bytes = await _read_raw(flats)
-    fd_bytes = await _read_raw(flat_darks)
-    b_bytes = await _read_raw(biases)
+    staging = WBPPStaging()
+    try:
+        l_paths = await spool_wbpp_uploads(lights, staging.root)
+        d_paths = await spool_wbpp_uploads(darks, staging.root)
+        f_paths = await spool_wbpp_uploads(flats, staging.root)
+        fd_paths = await spool_wbpp_uploads(flat_darks, staging.root)
+        b_paths = await spool_wbpp_uploads(biases, staging.root)
+    except BaseException:
+        staging.cleanup()
+        raise
 
     def _run_stack(ctx: JobContext) -> dict[str, Any]:
-        ctx.report(0.08, "解码上传亮场与校准帧", f"{len(l_bytes)} 亮场")
-        l_items = [
-            (fn, load_image_bytes(fn, raw, raw_cfa=use_cfa)[0])
-            for fn, raw in l_bytes
-            if fn not in excl_set
-        ]
-        if not l_items:
+        ctx.report(0.08, "解码上传亮场与校准帧", f"{len(l_paths)} 亮场")
+        l_entries = staging.stage(((name, path) for name, path in l_paths if name not in excl_set), raw_cfa=use_cfa)
+        if not l_entries:
             raise ValueError("所有亮场均被手动剔除，至少保留 1 帧")
-        d_items = [load_image_bytes(fn, raw, raw_cfa=use_cfa)[0] for fn, raw in d_bytes] or None
-        f_items = [load_image_bytes(fn, raw, raw_cfa=use_cfa)[0] for fn, raw in f_bytes] or None
-        fd_items = [load_image_bytes(fn, raw, raw_cfa=use_cfa)[0] for fn, raw in fd_bytes] or None
-        b_items = [load_image_bytes(fn, raw, raw_cfa=use_cfa)[0] for fn, raw in b_bytes] or None
+        d_entries = staging.stage(d_paths, raw_cfa=use_cfa)
+        f_entries = staging.stage(f_paths, raw_cfa=use_cfa)
+        fd_entries = staging.stage(fd_paths, raw_cfa=use_cfa)
+        b_entries = staging.stage(b_paths, raw_cfa=use_cfa)
+        staging.prepare()
 
         master, diagnostics = run_wbpp_pipeline(
-            light_items=l_items,
-            darks=d_items,
-            flats=f_items,
-            flat_darks=fd_items,
-            biases=b_items,
+            light_items=[(name, path) for name, path, _ in l_entries],
+            darks=[path for _, path, _ in d_entries],
+            flats=[path for _, path, _ in f_entries],
+            flat_darks=[path for _, path, _ in fd_entries],
+            biases=[path for _, path, _ in b_entries],
+            scratch_dir=staging.root,
             debayer_pattern=pattern,
             drizzle_scale=drizzle_scale,
             cfa_drizzle=cfa_drizzle,
@@ -428,11 +425,16 @@ async def submit_stacking_upload_job(
         doc = workspace.create_document(
             name=output_name or "Master_Light.fits",
             data=master,
-            header={"OBJECT": "Stacked Master", "NFRAMES": str(len(l_items))},
+            header={**staging.master_header(), "OBJECT": "Stacked Master", "NFRAMES": str(len(l_entries))},
             stf_enabled=True,
             stf_linked=True,
         )
         return {"document": doc.summary(), "diagnostics": diagnostics}
 
-    rec = job_manager.submit(kind="wbpp_upload", title=f"WBPP 叠加 ({len(l_bytes)} 帧)", fn=_run_stack)
+    try:
+        rec = job_manager.submit(kind="wbpp_upload", title=f"WBPP 叠加 ({len(l_paths)} 帧)", fn=_run_stack)
+    except Exception:
+        staging.cleanup()
+        raise
+    rec.future.add_done_callback(lambda _: staging.cleanup())
     return rec.snapshot()

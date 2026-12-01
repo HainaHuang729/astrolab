@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from backend.engine.image_wcs import image_wcs, replace_image_wcs
 from backend.state import Document, HistoryEntry, SnapshotBranch
 
 
@@ -25,6 +26,7 @@ def _decode_npy(raw: bytes) -> np.ndarray:
 
 def save_project_bytes(doc: Document) -> bytes:
     """Serialize a Document's initial frame, header, STF, parametric/raster masks, history, and snapshots into `.astrolab` ZIP."""
+    doc.capture_current_wcs()
     buf = io.BytesIO()
     steps_meta: list[dict[str, Any]] = []
     snapshots_meta: list[dict[str, Any]] = []
@@ -48,6 +50,7 @@ def save_project_bytes(doc: Document) -> bytes:
                     "mask_spec": entry.mask_spec,
                     "has_mask": has_mask,
                     "has_data": has_data,
+                    "wcs": entry.wcs,
                 }
             )
 
@@ -63,6 +66,7 @@ def save_project_bytes(doc: Document) -> bytes:
                     "stf_params": snap.stf_params,
                     "viewport_adjust": snap.viewport_adjust,
                     "steps_meta": snap.steps_meta,
+                    "wcs": snap.entry.wcs,
                     "file": f"snap_{s_idx}.npy",
                 }
             )
@@ -71,6 +75,7 @@ def save_project_bytes(doc: Document) -> bytes:
             "version": "9.0",
             "name": doc.name,
             "header": doc.header,
+            "initial_wcs": doc.history[0].wcs,
             "stf_enabled": doc.stf_enabled,
             "stf_linked": doc.stf_linked,
             "stf_params": doc.stf_params,
@@ -101,66 +106,88 @@ def load_project_bytes(raw: bytes, workspace_registry: Any) -> Document:
         manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
         initial_data = _decode_npy(zf.read("initial.npy"))
 
+        steps = manifest.get("steps") or []
+        has_history_wcs = "initial_wcs" in manifest
+        source_header = dict(manifest.get("header") or {})
+        if not has_history_wcs:
+            # Older archives only stored the active WCS. It may describe the source or
+            # a subsequently solved geometry. An enabled crop or rotation makes that ambiguous.
+            spatial_history = [*steps]
+            for snapshot in manifest.get("snapshots") or []:
+                spatial_history.extend(snapshot.get("steps_meta") or [])
+            if any(step.get("enabled", True) and step.get("op") in {"geometry", "auto_crop"}
+                   for step in spatial_history):
+                source_header = replace_image_wcs(source_header, {})
+
         doc = workspace_registry.create_document(
             name=str(manifest.get("name", "Restored_Project.fits")),
             data=initial_data,
-            header=dict(manifest.get("header") or {}),
+            header=source_header,
             stf_enabled=bool(manifest.get("stf_enabled", True)),
             stf_linked=bool(manifest.get("stf_linked", True)),
         )
-        if manifest.get("stf_params"):
-            doc.stf_params = manifest["stf_params"]
-        if manifest.get("mask_spec"):
-            doc.mask_spec = dict(manifest["mask_spec"])
-        doc.mask_enabled = bool(manifest.get("mask_enabled", True))
-        doc.mask_inverted = bool(manifest.get("mask_inverted", False))
-        doc.mask_show_overlay = bool(manifest.get("mask_show_overlay", False))
+        try:
+            if has_history_wcs:
+                doc.history[0].wcs = dict(manifest["initial_wcs"])
+            if manifest.get("stf_params"):
+                doc.stf_params = manifest["stf_params"]
+            if manifest.get("mask_spec"):
+                doc.mask_spec = dict(manifest["mask_spec"])
+            doc.mask_enabled = bool(manifest.get("mask_enabled", True))
+            doc.mask_inverted = bool(manifest.get("mask_inverted", False))
+            doc.mask_show_overlay = bool(manifest.get("mask_show_overlay", False))
 
-        steps = manifest.get("steps") or []
-        for idx, st in enumerate(steps, start=1):
-            mask_snap = None
-            if st.get("has_mask") and f"mask_{idx}.npy" in names:
-                mask_snap = _decode_npy(zf.read(f"mask_{idx}.npy"))
-            step_data = (
-                _decode_npy(zf.read(f"step_{idx}.npy"))
-                if st.get("has_data") and f"step_{idx}.npy" in names
-                else initial_data.copy()
-            )
-            doc.history.append(
-                HistoryEntry(
-                    label=str(st.get("label", st.get("op", f"Step {idx}"))),
-                    params=dict(st.get("params") or {}),
-                    data=step_data,
-                    op=str(st.get("op", "")),
-                    enabled=bool(st.get("enabled", True)),
-                    mask_snapshot=mask_snap,
-                    mask_inverted=bool(st.get("mask_inverted", False)),
-                    mask_spec=dict(st["mask_spec"]) if st.get("mask_spec") else None,
+            for idx, st in enumerate(steps, start=1):
+                mask_snap = None
+                if st.get("has_mask") and f"mask_{idx}.npy" in names:
+                    mask_snap = _decode_npy(zf.read(f"mask_{idx}.npy"))
+                step_data = (
+                    _decode_npy(zf.read(f"step_{idx}.npy"))
+                    if st.get("has_data") and f"step_{idx}.npy" in names
+                    else initial_data
                 )
-            )
-
-        for sm in manifest.get("snapshots") or []:
-            s_file = sm.get("file", "")
-            if s_file and s_file in names:
-                s_arr = _decode_npy(zf.read(s_file))
-                s_entry = HistoryEntry(label=str(sm.get("name", "快照")), params={}, data=s_arr)
-                doc.snapshots.append(
-                    SnapshotBranch(
-                        id=str(sm.get("id", "snap")),
-                        name=str(sm.get("name", "快照")),
-                        created_at=float(sm.get("created_at", 0.0)),
-                        entry=s_entry,
-                        stf_enabled=bool(sm.get("stf_enabled", True)),
-                        stf_linked=bool(sm.get("stf_linked", True)),
-                        stf_params=dict(sm.get("stf_params") or {}),
-                        viewport_adjust=dict(sm.get("viewport_adjust") or {}),
-                        steps_meta=list(sm.get("steps_meta") or []),
+                doc.history.append(
+                    HistoryEntry(
+                        label=str(st.get("label", st.get("op", f"Step {idx}"))),
+                        params=dict(st.get("params") or {}),
+                        data=step_data,
+                        op=str(st.get("op", "")),
+                        enabled=bool(st.get("enabled", True)),
+                        mask_snapshot=mask_snap,
+                        mask_inverted=bool(st.get("mask_inverted", False)),
+                        mask_spec=dict(st["mask_spec"]) if st.get("mask_spec") else None,
+                        wcs=st.get("wcs", image_wcs(doc.header)),
                     )
                 )
 
-        target_idx = int(manifest.get("history_index", len(doc.history) - 1))
-        doc.history_index = max(0, min(target_idx, len(doc.history) - 1))
-        doc.replay_pipeline()
-        if doc.stf_enabled and not manifest.get("stf_params"):
-            doc.refresh_auto_stf()
+            for sm in manifest.get("snapshots") or []:
+                s_file = sm.get("file", "")
+                if s_file and s_file in names:
+                    s_arr = _decode_npy(zf.read(s_file))
+                    s_entry = HistoryEntry(
+                        label=str(sm.get("name", "快照")), params={}, data=s_arr,
+                        wcs=sm.get("wcs", image_wcs(doc.header) if s_arr.shape[:2] == initial_data.shape[:2] else {}),
+                    )
+                    doc.snapshots.append(
+                        SnapshotBranch(
+                            id=str(sm.get("id", "snap")),
+                            name=str(sm.get("name", "快照")),
+                            created_at=float(sm.get("created_at", 0.0)),
+                            entry=s_entry,
+                            stf_enabled=bool(sm.get("stf_enabled", True)),
+                            stf_linked=bool(sm.get("stf_linked", True)),
+                            stf_params=dict(sm.get("stf_params") or {}),
+                            viewport_adjust=dict(sm.get("viewport_adjust") or {}),
+                            steps_meta=list(sm.get("steps_meta") or []),
+                        )
+                    )
+
+            target_idx = int(manifest.get("history_index", len(doc.history) - 1))
+            doc.history_index = max(0, min(target_idx, len(doc.history) - 1))
+            doc.replay_pipeline(rebuild_wcs=not has_history_wcs)
+            if doc.stf_enabled and not manifest.get("stf_params"):
+                doc.refresh_auto_stf()
+        except Exception:
+            workspace_registry.delete_doc(doc.id)
+            raise
         return doc

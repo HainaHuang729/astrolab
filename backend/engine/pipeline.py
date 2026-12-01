@@ -7,6 +7,7 @@ from typing import Any
 
 import numpy as np
 
+from backend.engine.image_wcs import image_wcs, replace_image_wcs, transform_image_wcs
 from backend.registry import run_registered_process
 
 AUTO_PRESETS: dict[str, dict[str, Any]] = {
@@ -57,15 +58,20 @@ def apply_single_step(
 def execute_recipe(
     data: np.ndarray,
     steps: list[dict[str, Any]],
+    *,
+    header: dict[str, Any] | None = None,
 ) -> tuple[np.ndarray, list[dict[str, Any]]]:
     """Run a list of recipe steps sequentially and return (result, execution_log)."""
+    wcs = image_wcs(header or {})
     work = data.astype(np.float32, copy=True)
     log: list[dict[str, Any]] = []
     for idx, step in enumerate(steps):
         op = str(step.get("op", ""))
         params = step.get("params") or {}
         t0 = time.perf_counter()
+        before = work.shape
         work, meta = apply_single_step(work, op, params)
+        wcs = transform_image_wcs(wcs, before, work.shape, meta)
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         log.append(
             {
@@ -76,4 +82,8 @@ def execute_recipe(
                 "meta": meta,
             }
         )
+    if header is not None:
+        updated_header = replace_image_wcs(header, wcs)
+        header.clear()
+        header.update(updated_header)
     return work, log

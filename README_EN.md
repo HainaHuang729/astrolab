@@ -46,7 +46,7 @@ python3 -m venv .venv
 ## 3-Minute Workflow Guide
 
 ### A. Deep-Sky FITS / XISF Pipeline
-1. **Stacking (`叠加`)**: Open WBPP 3.0, load Lights / Darks / Biases / Flats (supports zero-copy local macOS folder ingest, multi-filter grouping, and CFA Drizzle).
+1. **Stacking (`叠加`)**: Open WBPP 3.0, load Lights / Darks / Biases / Flats (supports direct macOS folder ingest, multi-filter grouping, and CFA Drizzle).
 2. **Linear Develop (`冲洗` tab)**: `AutoCrop` → `GC` / `MGC` gradient removal → `SPCC` / `SPFC` + `SCNR` → continuous radial `BXT-Lite` + `MLT` / `MultiscaleTGV`. Or click **`⚡ 一键处理 ▾`** in the topbar for one-click presets.
 3. **Nonlinear Edit (`编辑` tab)**: `MAS` / `GHS` stretch → `Curves` / `HDRMT` / `LHE` → `SelectiveColor` → starless separation & `Ha` continuum-subtracted blending.
 4. **Export (`导出`)**: Export 16/32-bit TIFF, FITS, XISF, or JPEG/PNG with `Display P3 / AdobeRGB / sRGB` ICC profiles.
@@ -71,6 +71,9 @@ make release-check
 ./astrolab auto input.fits -o output.fits --preset broadband_nebula
 ./astrolab benchmark
 ```
+
+WBPP stages intermediate frames on disk and uses a shared scale for FITS inputs. The master FITS header records the divisor in `WBPPFSCL`.
+The photometry CLI reads FITS timestamps and filter metadata. Use `--times-jd` for explicit UTC exposure midpoints and `--filter` for an explicit band.
 
 ## Contributing & License
 Released under the [MIT License](LICENSE). Contributions and real camera RAW/FITS compatibility samples are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).

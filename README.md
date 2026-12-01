@@ -46,7 +46,7 @@ python3 -m venv .venv
 ## 三分钟出片指南
 
 ### 场景 A：深空 FITS / XISF 全链路后期
-1. **叠加校准**：点击顶栏 **`叠加`** 打开 WBPP 3.0，导入亮场 / 暗场 / 偏置 / 平场（支持 macOS 目录零拷贝直读及 `.SER` / `CFA Drizzle` / 多滤镜自动分组）。
+1. **叠加校准**：点击顶栏 **`叠加`** 打开 WBPP 3.0，导入亮场 / 暗场 / 偏置 / 平场（支持 macOS 本地目录直读及 `.SER` / `CFA Drizzle` / 多滤镜自动分组）。
 2. **线性冲洗（顶栏 `冲洗` 标签）**：
    - `1 裁边`（`AutoCrop` 自动净切黑边）→ `2 去光害`（`GC` 多尺度 / `MGC` 巡天参考）→ `3 校色`（`SPCC` / `SPFC` + `SCNR`）→ `4 复原降噪`（连续径向 `BXT-Lite` 像差复原 + `MLT` / `MultiscaleTGV`）。
    - 也可直接点击顶栏 **`⚡ 一键处理 ▾`** 跑完「宽带星云 / 窄带 SHO / 星系细节」预设。
@@ -86,6 +86,9 @@ make release-check
 ./astrolab bxt-lite target.fits -o target_bxt.fits
 ./astrolab benchmark
 ```
+
+WBPP 将中间帧暂存到磁盘。流程采用共同的 FITS 像素缩放，主图头中的 `WBPPFSCL` 记录缩放除数。
+测光 CLI 读取 FITS 时间和滤镜，时间也可用 `--times-jd` 指定为曝光中点的 UTC JD，滤镜可用 `--filter` 指定。
 
 ---
 

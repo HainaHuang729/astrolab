@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from backend.engine.photometry import (
+    observation_metadata,
     render_light_curve_png,
     run_differential_photometry_sequence,
 )
@@ -38,7 +39,7 @@ class PhotometryDocsRequest(BaseModel):
     check_xy: tuple[float, float] | None = None
     times_jd: list[float] | None = None
     target_name: str = "TARGET-VAR"
-    filter_band: str = "V"
+    filter_band: str | None = None
     obscode: str = "ALAB"
 
 
@@ -70,18 +71,25 @@ def install_plugin_endpoint(req: InstallPluginRequest) -> dict[str, Any]:
 
 @router.post("/photometry/run-docs")
 def run_photometry_on_docs_endpoint(req: PhotometryDocsRequest) -> dict[str, Any]:
-    frames = [workspace.get_doc(did).data for did in req.doc_ids]
-    res = run_differential_photometry_sequence(
-        frames,
-        target_xy=req.target_xy,
-        comp_xys=req.comp_xys,
-        comp_mags=req.comp_mags,
-        check_xy=req.check_xy,
-        times_jd=req.times_jd,
-        target_name=req.target_name,
-        filter_band=req.filter_band,
-        obscode=req.obscode,
-    )
+    try:
+        docs = [workspace.get_doc(did) for did in req.doc_ids]
+        times_jd, band = observation_metadata([doc.header for doc in docs], req.times_jd, req.filter_band)
+        order = sorted(range(len(docs)), key=times_jd.__getitem__)
+        res = run_differential_photometry_sequence(
+            [docs[i].data for i in order],
+            target_xy=req.target_xy,
+            comp_xys=req.comp_xys,
+            comp_mags=req.comp_mags,
+            check_xy=req.check_xy,
+            times_jd=[times_jd[i] for i in order],
+            target_name=req.target_name,
+            filter_band=band,
+            obscode=req.obscode,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     png_b64 = base64.b64encode(render_light_curve_png(res)).decode("ascii")
     res["plot_png_base64"] = f"data:image/png;base64,{png_b64}"
     return res

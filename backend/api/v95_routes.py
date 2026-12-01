@@ -72,12 +72,15 @@ async def stack_lucky_imaging_upload(
     from backend.engine.io_handler import load_image_bytes
 
     frames: list[np.ndarray] = []
+    source_pixel_depth = None
     first_name = files[0].filename or "Planetary.ser"
     if len(files) == 1 and os.path.splitext(first_name)[1].lower() in (".ser", ".avi", ".mp4", ".mov"):
         raw = await files[0].read()
         ext = os.path.splitext(first_name)[1].lower()
         if ext == ".ser":
-            frames = SERSequenceReader(raw).read_all()
+            reader = SERSequenceReader(raw)
+            source_pixel_depth = reader.header.pixel_depth
+            frames = reader.read_all()
         else:
             with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tf:
                 tf.write(raw)
@@ -104,6 +107,8 @@ async def stack_lucky_imaging_upload(
         rgb_align=rgb_align,
     )
     info_clean = {k: v for k, v in info.items() if k != "raw_stacked"}
+    if source_pixel_depth is not None:
+        info_clean["source_pixel_depth"] = source_pixel_depth
     doc = workspace.create_document(
         name=f"{os.path.splitext(first_name)[0]}_LuckyAP.fits",
         data=out,

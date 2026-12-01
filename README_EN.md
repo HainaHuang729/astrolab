@@ -1,5 +1,7 @@
 # AstroLab — 32-bit Linear Astrophotography & RAW Darkroom
 
+[Documentation](docs/Documentation.md) · [Function Wiki](docs/reference/README.md) · [Basic examples](docs/examples/README.md)
+
 > **[中文](README.md)** | **English**  
 > **License**: [MIT License](LICENSE) · **Version**: `v11.5.0` · **Platform**: macOS Apple Silicon (`.dmg`) / Linux & Windows (Web Source Mode)
 

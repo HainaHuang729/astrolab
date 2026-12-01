@@ -1,0 +1,13 @@
+# AstroLab
+
+> AstroLab is a macOS astrophotography workbench with FITS and RAW ingest, image stacking, a non-destructive process history, astrometry, local model inference and scientific calibration. The CLI reuses the same processing registry.
+
+## Versioned documentation and examples
+
+- [Documentation home](https://github.com/HainaHuang729/astrolab/blob/main/docs/Documentation.md): 32-bit linear astrophotography and scientific calibration
+- [Function Wiki](https://github.com/HainaHuang729/astrolab/blob/main/docs/reference/README.md): signatures, source links and example call sites
+- [Basic feature examples](https://github.com/HainaHuang729/astrolab/blob/main/docs/examples/README.md): starting inputs, commands and expected results
+- [中文首页](https://github.com/HainaHuang729/astrolab/blob/main/README.md)
+- [English readme](https://github.com/HainaHuang729/astrolab/blob/main/README_EN.md)
+- [路线图](https://github.com/HainaHuang729/astrolab/blob/main/ROADMAP.md)
+- [macOS 下载](https://github.com/HainaHuang729/astrolab/releases)

@@ -53,6 +53,96 @@ def test_cli_fits_conversion_preserves_physical_data(tmp_path):
         np.testing.assert_allclose(WCS(header).pixel_to_world_values(2, 2), [90, 30])
 
 
+def run_cli_convert(inputs, output, fmt="fits"):
+    return subprocess.run(
+        [sys.executable, "-m", "backend.cli", "convert", *map(str, inputs),
+         "--to", fmt, "-o", str(output)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize("same_directory", [False, True])
+def test_cli_fits_conversion_rejects_collisions_before_writing(tmp_path, same_directory):
+    night_a = tmp_path / "night-a"
+    night_b = night_a if same_directory else tmp_path / "night-b"
+    night_a.mkdir()
+    night_b.mkdir(exist_ok=True)
+    first = night_a / ("M42.fit" if same_directory else "M42.fits")
+    second = night_b / "M42.fits"
+    fits.writeto(first, np.full((4, 4), 0.25))
+    fits.writeto(second, np.full((4, 4), 0.75))
+    original = {path: path.read_bytes() for path in (first, second)}
+    output = night_a if same_directory else tmp_path / "export"
+
+    result = run_cli_convert([first, second], output)
+
+    assert result.returncode != 0
+    assert "冲突" in result.stderr
+    assert not result.stdout
+    assert all(path.read_bytes() == raw for path, raw in original.items())
+    if same_directory:
+        assert set(output.iterdir()) == set(original)
+    else:
+        assert not output.exists()
+
+
+def test_cli_convert_preserves_dotted_stems_and_existing_outputs(tmp_path):
+    first = tmp_path / "M42.v1.fits"
+    second = tmp_path / "M42.v2.fits"
+    fits.writeto(first, np.full((4, 4), 0.25, dtype=np.float32))
+    fits.writeto(second, np.full((4, 4), 0.75, dtype=np.float32))
+    output = tmp_path / "export"
+    result = run_cli_convert([first, second], output, "png")
+    assert result.returncode == 0, result.stderr
+    assert {path.name for path in output.iterdir()} == {"M42.v1.png", "M42.v2.png"}
+    levels = []
+    for version in (1, 2):
+        with Image.open(output / f"M42.v{version}.png") as png:
+            assert png.format == "PNG"
+            levels.append(np.asarray(png).mean())
+    assert levels[0] < levels[1]
+
+    existing = output / "M42.v2.png"
+    original = existing.read_bytes()
+    (output / "M42.v1.png").unlink()
+    result = run_cli_convert([first, second], output, "png")
+    assert result.returncode != 0
+    assert "冲突" in result.stderr
+    assert set(output.iterdir()) == {existing}
+    assert existing.read_bytes() == original
+
+
+def test_cli_fits_conversion_preserves_science_extensions(tmp_path):
+    source = tmp_path / "observation.fits"
+    science = np.arange(16, dtype=np.float32).reshape(4, 4) - 8
+    flags = np.array([0, 1, 256, 32768] * 4, dtype=np.uint16).reshape(4, 4)
+    errors = np.full((4, 4), 0.125, dtype=np.float32)
+    fits.HDUList([
+        fits.PrimaryHDU(header=fits.Header({"TELESCOP": "Fixture"})),
+        fits.ImageHDU(science, header=fits.Header({"BUNIT": "Jy/beam", "EXTVER": 2}), name="SCI"),
+        fits.ImageHDU(flags, name="DQ"),
+        fits.ImageHDU(errors, header=fits.Header({"BUNIT": "Jy/beam"}), name="ERR"),
+        fits.BinTableHDU.from_columns([fits.Column(name="EXPTIME", format="E", array=[60.0])], name="META"),
+    ]).writeto(source, checksum=True)
+    output = tmp_path / "converted"
+    result = run_cli_convert([source], output)
+    assert result.returncode == 0, result.stderr
+    converted = output / source.name
+    with fits.open(converted, checksum=True) as hdul:
+        assert [hdu.name for hdu in hdul] == ["PRIMARY", "SCI", "DQ", "ERR", "META"]
+        assert hdul[0].data is None
+        assert hdul[0].header["TELESCOP"] == "Fixture"
+        assert hdul["SCI"].header["EXTVER"] == 2
+        assert hdul["SCI"].header["BUNIT"] == hdul["ERR"].header["BUNIT"] == "Jy/beam"
+        np.testing.assert_array_equal(hdul["SCI"].data, science)
+        np.testing.assert_array_equal(hdul["DQ"].data, flags)
+        np.testing.assert_array_equal(hdul["ERR"].data, errors)
+        np.testing.assert_array_equal(hdul["META"].data["EXPTIME"], [60.0])
+    assert converted.read_bytes() == source.read_bytes()
+
+
 def test_nonfinite_fits_preview_preserves_finite_pixels():
     buf = io.BytesIO()
     fits.writeto(buf, np.array([[0.25, 0.5, 0.75], [np.inf, -np.inf, np.nan]], dtype=np.float32))

@@ -329,7 +329,8 @@ def gpu_linear_dehaze(
             air_t = torch.from_numpy(airlight).to(dev, dtype=torch.float32).view(1, 1, 3)
             rec_t = (rgb_t - air_t) / eff_t_t + air_t
             out = torch.clamp((rec_t - veil_floor) * inv_scale, 0.0, 1.0).cpu().numpy().astype(np.float32)
-    elif prefer_gpu and _HAS_NUMBA and _fused_dehaze_reconstruct_numba is not None:
+    # OpenCV finishes small crops before the parallel kernel could compile on first use.
+    elif prefer_gpu and h * w >= 1_000_000 and _HAS_NUMBA and _fused_dehaze_reconstruct_numba is not None:
         out = _fused_dehaze_reconstruct_numba(
             rgb, mean_a_sub, mean_b_sub, guide_sub, airlight, veil_floor, inv_scale, t_min_f
         )

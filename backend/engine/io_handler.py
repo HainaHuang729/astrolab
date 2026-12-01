@@ -221,6 +221,16 @@ def _ratio_to_float(val: Any) -> float | None:
         return None
 
 
+def _tiff_numeric_values(tag: tifffile.TiffTag) -> list[float | None]:
+    values = tag.value
+    if not isinstance(values, (list, tuple)):
+        return [_ratio_to_float(values)]
+    if tag.dtype in (tifffile.DATATYPE.RATIONAL, tifffile.DATATYPE.SRATIONAL) and len(values) == 2 * tag.count:
+        # tifffile exposes TIFF rationals as consecutive numerator/denominator pairs.
+        return [_ratio_to_float(pair) for pair in zip(values[::2], values[1::2])]
+    return [_ratio_to_float(value) for value in values]
+
+
 def _apply_exif_fields(meta: dict[str, Any], tags: dict[str, Any]) -> None:
     """Populate standardized FITS-style header fields from TIFF/EXIF tags."""
     make = str(tags.get("Make", "")).strip().rstrip("\x00")
@@ -565,11 +575,11 @@ def _try_decode_dng_tiff_fallback(
                 elif tname == "ExifTag" and isinstance(tag.value, dict):
                     flat_tags.update(tag.value)
                 elif tname in ("AsShotNeutral", "50728") or tag.code == 50728:
-                    vals = [_ratio_to_float(v) for v in (tag.value if isinstance(tag.value, (list, tuple)) else [])]
+                    vals = _tiff_numeric_values(tag)
                     if len(vals) >= 3 and all(v and v > 0 for v in vals[:3]):
                         as_shot_neutral = [1.0 / float(vals[0]), 1.0 / float(vals[1]), 1.0 / float(vals[2])]
                 elif tname in ("ColorMatrix1", "50721") or tag.code == 50721:
-                    vals = [_ratio_to_float(v) for v in (tag.value if isinstance(tag.value, (list, tuple)) else [])]
+                    vals = _tiff_numeric_values(tag)
                     if len(vals) == 9 and all(v is not None for v in vals):
                         color_mat = np.array(vals, dtype=np.float32).reshape(3, 3)
                 elif tname in ("CFAPattern", "33422") or tag.code == 33422:
@@ -578,8 +588,8 @@ def _try_decode_dng_tiff_fallback(
                         cmap = {0: "R", 1: "G", 2: "B"}
                         bayer_cfa = "".join(cmap.get(int(x), "G") for x in raw_pat[-4:])
                 elif tname in ("BlackLevel", "50714") or tag.code == 50714:
-                    v0 = tag.value[0] if isinstance(tag.value, (list, tuple)) and tag.value else tag.value
-                    bf = _ratio_to_float(v0)
+                    values = _tiff_numeric_values(tag)
+                    bf = values[0] if values else None
                     if bf is not None:
                         black_level = bf
                 elif tname in ("WhiteLevel", "50717") or tag.code == 50717:

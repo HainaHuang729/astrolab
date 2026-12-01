@@ -8,6 +8,14 @@
 def _lum2d(img: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+if img.ndim == 2:
+    return img.astype(np.float32, copy=False)
+return (0.2126 * img[..., 0] + 0.7152 * img[..., 1] + 0.0722 * img[..., 2]).astype(np.float32)
+~~~
+
 [Source](../../../../../backend/engine/advanced.py#L17-L20)
 
 ## `_match_linear_scale`
@@ -25,6 +33,16 @@ def _match_linear_scale( ref: np.ndarray, src: np.ndarray, ov_mask: np.ndarray, 
 ```python
 def _fit_1c(r_vals: np.ndarray, s_vals: np.ndarray) -> tuple[float, float]
 ```
+
+Implementation excerpt
+
+~~~python
+if len(r_vals) < 16 or float(np.std(s_vals)) < 1e-5:
+    ratio = float(np.median(r_vals) / max(float(np.median(s_vals)), 1e-5))
+    return float(np.clip(ratio, 0.25, 32.0)), 0.0
+# Robust IRLS/two-pass linear regression
+…
+~~~
 
 [Source](../../../../../backend/engine/advanced.py#L35-L49)
 
@@ -84,6 +102,16 @@ def generate_synthetic_comet_sequence( n_frames: int = 5, width: int = 280, heig
 def _fit_similarity_pts(src: np.ndarray, dst: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+s_mean = np.mean(src, axis=0)
+d_mean = np.mean(dst, axis=0)
+sc = src - s_mean
+dc = dst - d_mean
+…
+~~~
+
 [Source](../../../../../backend/engine/advanced.py#L330-L340)
 
 ## `_fit_affine_pts`
@@ -91,6 +119,15 @@ def _fit_similarity_pts(src: np.ndarray, dst: np.ndarray) -> np.ndarray
 ```python
 def _fit_affine_pts(src: np.ndarray, dst: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+A = np.column_stack([src[:, 0], src[:, 1], np.ones(len(src), dtype=np.float64)])
+cx, _, _, _ = np.linalg.lstsq(A, dst[:, 0], rcond=None)
+cy, _, _, _ = np.linalg.lstsq(A, dst[:, 1], rcond=None)
+return np.vstack([cx, cy]).astype(np.float64)
+~~~
 
 [Source](../../../../../backend/engine/advanced.py#L343-L347)
 
@@ -130,6 +167,16 @@ def apply_defect_map( data: np.ndarray, defect_cols: list[int], defect_rows: lis
 def _deband_1d_horizontal( ch: np.ndarray, amount: float, sigma_protect: float, protect_highlights: bool, ) -> tuple[np.ndarray, float, float]
 ```
 
+Implementation excerpt
+
+~~~python
+h, w = ch.shape
+g_med = float(np.median(ch))
+g_mad = max(1.4826 * float(np.median(np.abs(ch - g_med))), 1e-5)
+bg_thresh = g_med + sigma_protect * g_mad
+…
+~~~
+
 [Source](../../../../../backend/engine/advanced.py#L515-L550)
 
 ## `debanding_reduction`
@@ -147,5 +194,15 @@ def debanding_reduction( data: np.ndarray, amount: float = 0.8, direction: str =
 ```python
 def _run_2d(ch2: np.ndarray) -> tuple[np.ndarray, float, float]
 ```
+
+Implementation excerpt
+
+~~~python
+r_b_all: list[float] = []
+r_a_all: list[float] = []
+cur = ch2
+if dir_norm in ("horizontal", "both"):
+…
+~~~
 
 [Source](../../../../../backend/engine/advanced.py#L566-L579)

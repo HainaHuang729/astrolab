@@ -253,6 +253,20 @@ ImageBlend 多混合模式 32-bit 图像融合。
 
 ## 原生和 Web 工作台
 
+### 导出、坐标与 WBPP 输入
+
+下面的样例在临时目录生成输入图像，可从仓库根目录直接运行。
+
+```sh
+.venv/bin/python -m pytest -q backend/tests/test_delivery_regressions.py -k 'geometry_wcs_survives or unicode_attachment_names or wbpp_entrypoints_stream'
+```
+
+- **裁剪后导出 WCS**。样例把一颗合成星放在赤经 90°、赤纬 30°，裁剪、旋转并重新打开工程。导出的 FITS 应在新像素位置给出相同天球坐标。
+- **带中文名的附件**。下载图像及工程等附件，检查响应头能还原文件名。
+- **WBPP 批处理**。样例生成亮场和暗场，分别通过本地目录、上传、异步任务和 CLI 叠加。读取输出 FITS，像素乘以 `WBPPFSCL` 后应等于输入亮场减去暗场。
+
+[示例输入、操作与断言](../../backend/tests/test_delivery_regressions.py)
+
 | 功能 | 最小操作 | 验证入口 |
 | --- | --- | --- |
 | 文件导入、线性预览、像素探针与历史 | 导入 FITS 或 RAW 的副本，打开 Auto-STF 并检查像素探针；应用一次反相，再撤销。导出配方重放。 | [科学 I/O 回归](../../backend/tests/test_fits_regressions.py) |

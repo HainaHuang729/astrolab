@@ -8,6 +8,16 @@
 async function requestJSON(url, options = {})
 ```
 
+Implementation excerpt
+
+~~~javascript
+const res = await fetch(url, options);
+if (!res.ok) {
+  let msg = `请求失败 (${res.status})`;
+  try {
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L3-L22)
 
 ## `listDocuments`
@@ -15,6 +25,12 @@ async function requestJSON(url, options = {})
 ```javascript
 listDocuments: ()
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/documents")
+~~~
 
 [Source](../../../../../frontend/js/api.js#L25)
 
@@ -24,6 +40,15 @@ listDocuments: ()
 uploadDocument: (file, rawMode = "astro_linear")
 ```
 
+Implementation excerpt
+
+~~~javascript
+const fd = new FormData();
+fd.append("file", file);
+fd.append("raw_mode", rawMode);
+return requestJSON("/api/documents/upload", { method: "POST", body: fd });
+~~~
+
 [Source](../../../../../frontend/js/api.js#L27-L32)
 
 ## `switchRawMode`
@@ -31,6 +56,16 @@ uploadDocument: (file, rawMode = "astro_linear")
 ```javascript
 switchRawMode: (docId, rawMode)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/raw-mode`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ raw_mode: rawMode }),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L34-L39)
 
@@ -40,6 +75,12 @@ switchRawMode: (docId, rawMode)
 createDemoDocument: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/documents/demo", { method: "POST" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L41-L42)
 
 ## `getDocument`
@@ -47,6 +88,12 @@ createDemoDocument: ()
 ```javascript
 getDocument: (docId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}`)
+~~~
 
 [Source](../../../../../frontend/js/api.js#L44)
 
@@ -56,6 +103,12 @@ getDocument: (docId)
 getDocumentQuality: (docId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/quality`)
+~~~
+
 [Source](../../../../../frontend/js/api.js#L46)
 
 ## `getDocumentRecipe`
@@ -63,6 +116,12 @@ getDocumentQuality: (docId)
 ```javascript
 getDocumentRecipe: (docId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/recipe`)
+~~~
 
 [Source](../../../../../frontend/js/api.js#L48)
 
@@ -72,6 +131,12 @@ getDocumentRecipe: (docId)
 getRecipe: (docId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/recipe`)
+~~~
+
 [Source](../../../../../frontend/js/api.js#L50)
 
 ## `deleteDocument`
@@ -79,6 +144,12 @@ getRecipe: (docId)
 ```javascript
 deleteDocument: (docId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}`, { method: "DELETE" })
+~~~
 
 [Source](../../../../../frontend/js/api.js#L52-L53)
 
@@ -88,6 +159,12 @@ deleteDocument: (docId)
 duplicateDocument: (docId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/duplicate`, { method: "POST" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L55-L56)
 
 ## `undo`
@@ -96,13 +173,25 @@ duplicateDocument: (docId)
 undo: (docId)
 ```
 
-[Source](../../../../../frontend/js/api.js#L58-L59) · [Call site in test_v55.py](../../../../../backend/tests/test_v55.py#L123)
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/undo`, { method: "POST" })
+~~~
+
+[Source](../../../../../frontend/js/api.js#L58-L59)
 
 ## `redo`
 
 ```javascript
 redo: (docId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/redo`, { method: "POST" })
+~~~
 
 [Source](../../../../../frontend/js/api.js#L61-L62)
 
@@ -112,6 +201,12 @@ redo: (docId)
 jumpHistory: (docId, idx)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/history/${idx}`, { method: "POST" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L64-L65)
 
 ## `toggleHistoryStep`
@@ -119,6 +214,12 @@ jumpHistory: (docId, idx)
 ```javascript
 toggleHistoryStep: (docId, idx)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/history/${idx}/toggle`, { method: "POST" })
+~~~
 
 [Source](../../../../../frontend/js/api.js#L67-L68)
 
@@ -128,6 +229,16 @@ toggleHistoryStep: (docId, idx)
 editHistoryStep: (docId, idx, params)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/history/${idx}/edit`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ params }),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L70-L75)
 
 ## `deleteHistoryStep`
@@ -135,6 +246,12 @@ editHistoryStep: (docId, idx, params)
 ```javascript
 deleteHistoryStep: (docId, idx)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/history/${idx}`, { method: "DELETE" })
+~~~
 
 [Source](../../../../../frontend/js/api.js#L77-L78)
 
@@ -144,6 +261,12 @@ deleteHistoryStep: (docId, idx)
 getHistogram: (docId, xMin = 0, xMax = 1)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/histogram?x_min=${encodeURIComponent(xMin)}&x_max=${encodeURIComponent(xMax)}`)
+~~~
+
 [Source](../../../../../frontend/js/api.js#L80-L81)
 
 ## `probePixel`
@@ -151,6 +274,12 @@ getHistogram: (docId, xMin = 0, xMax = 1)
 ```javascript
 probePixel: (docId, x, y)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/probe?x=${x}&y=${y}`)
+~~~
 
 [Source](../../../../../frontend/js/api.js#L83-L84)
 
@@ -160,6 +289,16 @@ probePixel: (docId, x, y)
 updateSTF: (docId, payload)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/stf`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L86-L91)
 
 ## `bakeSTF`
@@ -167,6 +306,12 @@ updateSTF: (docId, payload)
 ```javascript
 bakeSTF: (docId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/stf/apply`, { method: "POST" })
+~~~
 
 [Source](../../../../../frontend/js/api.js#L93-L94)
 
@@ -176,6 +321,12 @@ bakeSTF: (docId)
 previewUrl: (docId, version = "current", nonce = Date.now())
 ```
 
+Implementation excerpt
+
+~~~javascript
+`/api/documents/${docId}/preview?version=${encodeURIComponent(version)}&t=${nonce}`
+~~~
+
 [Source](../../../../../frontend/js/api.js#L96-L97)
 
 ## `exportUrl`
@@ -183,6 +334,12 @@ previewUrl: (docId, version = "current", nonce = Date.now())
 ```javascript
 exportUrl: (docId, fmt, applyStf, iccProfile = "srgb")
 ```
+
+Implementation excerpt
+
+~~~javascript
+`/api/documents/${docId}/export?fmt=${encodeURIComponent(fmt)}&apply_stf=${applyStf ? "true" : "false"}&icc_profile=${encodeURIComponent(iccProfile)}`
+~~~
 
 [Source](../../../../../frontend/js/api.js#L99-L100)
 
@@ -192,6 +349,12 @@ exportUrl: (docId, fmt, applyStf, iccProfile = "srgb")
 listSnapshots: (docId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/snapshots`)
+~~~
+
 [Source](../../../../../frontend/js/api.js#L104)
 
 ## `createSnapshot`
@@ -199,6 +362,16 @@ listSnapshots: (docId)
 ```javascript
 createSnapshot: (docId, name, viewportAdjust = null)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/snapshots`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ name, viewport_adjust: viewportAdjust }),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L106-L111)
 
@@ -208,6 +381,14 @@ createSnapshot: (docId, name, viewportAdjust = null)
 restoreSnapshot: (docId, snapId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/snapshots/${encodeURIComponent(snapId)}/restore`, {
+  method: "POST",
+})
+~~~
+
 [Source](../../../../../frontend/js/api.js#L113-L116)
 
 ## `forkSnapshot`
@@ -215,6 +396,14 @@ restoreSnapshot: (docId, snapId)
 ```javascript
 forkSnapshot: (docId, snapId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/snapshots/${encodeURIComponent(snapId)}/fork`, {
+  method: "POST",
+})
+~~~
 
 [Source](../../../../../frontend/js/api.js#L118-L121)
 
@@ -224,6 +413,14 @@ forkSnapshot: (docId, snapId)
 deleteSnapshot: (docId, snapId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/snapshots/${encodeURIComponent(snapId)}`, {
+  method: "DELETE",
+})
+~~~
+
 [Source](../../../../../frontend/js/api.js#L123-L126)
 
 ## `batchExportSnapshotsBlob`
@@ -231,6 +428,16 @@ deleteSnapshot: (docId, snapId)
 ```javascript
 batchExportSnapshotsBlob: async (docId, payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+const res = await fetch(`/api/documents/${docId}/snapshots/batch-export`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L128-L143)
 
@@ -240,6 +447,16 @@ batchExportSnapshotsBlob: async (docId, payload)
 submitJob: (payload)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/jobs/submit", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L147-L152)
 
 ## `submitStackingUploadJob`
@@ -247,6 +464,15 @@ submitJob: (payload)
 ```javascript
 submitStackingUploadJob: (formData)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/jobs/stacking-upload", {
+  method: "POST",
+  body: formData,
+})
+~~~
 
 [Source](../../../../../frontend/js/api.js#L154-L158)
 
@@ -256,6 +482,12 @@ submitStackingUploadJob: (formData)
 getJob: (jobId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/jobs/${encodeURIComponent(jobId)}`)
+~~~
+
 [Source](../../../../../frontend/js/api.js#L160)
 
 ## `cancelJob`
@@ -263,6 +495,14 @@ getJob: (jobId)
 ```javascript
 cancelJob: (jobId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+  method: "POST",
+})
+~~~
 
 [Source](../../../../../frontend/js/api.js#L162-L165)
 
@@ -272,6 +512,12 @@ cancelJob: (jobId)
 jobDownloadUrl: (jobId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+`/api/jobs/${encodeURIComponent(jobId)}/download`
+~~~
+
 [Source](../../../../../frontend/js/api.js#L167)
 
 ## `watchJobSSE`
@@ -279,6 +525,16 @@ jobDownloadUrl: (jobId)
 ```javascript
 watchJobSSE: (jobId, onUpdate)
 ```
+
+Implementation excerpt
+
+~~~javascript
+new Promise((resolve, reject) => {
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+  let settled = false;
+  const finish = (fn, arg) => {
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L169-L216)
 
@@ -288,6 +544,15 @@ watchJobSSE: (jobId, onUpdate)
 finish = (fn, arg)
 ```
 
+Implementation excerpt
+
+~~~javascript
+if (settled) return;
+settled = true;
+es.close();
+fn(arg);
+~~~
+
 [Source](../../../../../frontend/js/api.js#L173-L178)
 
 ## `watchJobSSE.handlePayload`
@@ -295,6 +560,16 @@ finish = (fn, arg)
 ```javascript
 handlePayload = (e)
 ```
+
+Implementation excerpt
+
+~~~javascript
+try {
+  const data = JSON.parse(e.data);
+  if (onUpdate) onUpdate(data);
+  if (data.status === "completed") {
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L180-L194)
 
@@ -304,6 +579,16 @@ handlePayload = (e)
 es.onerror = async ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+if (settled) return;
+try {
+  const st = await requestJSON(`/api/jobs/${encodeURIComponent(jobId)}`);
+  if (onUpdate) onUpdate(st);
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L199-L215)
 
 ## `runWithJobHUD`
@@ -311,6 +596,16 @@ es.onerror = async ()
 ```javascript
 runWithJobHUD: async (submitFn, fallbackTitle = "后台任务")
 ```
+
+Implementation excerpt
+
+~~~javascript
+const bar = document.getElementById("job-progress-bar");
+const titleEl = document.getElementById("job-title-text");
+const stageEl = document.getElementById("job-stage-text");
+const pctEl = document.getElementById("job-pct-text");
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L218-L275)
 
@@ -320,6 +615,16 @@ runWithJobHUD: async (submitFn, fallbackTitle = "后台任务")
 syncHud = (data)
 ```
 
+Implementation excerpt
+
+~~~javascript
+if (!bar) return;
+bar.classList.remove("hidden");
+const pct = Math.max(0, Math.min(100, Math.round((Number(data.progress) || 0) * 100)));
+if (titleEl) titleEl.textContent = data.title || fallbackTitle;
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L231-L245)
 
 ## `runWithJobHUD.cancelBtn.onclick`
@@ -327,6 +632,16 @@ syncHud = (data)
 ```javascript
 cancelBtn.onclick = async ()
 ```
+
+Implementation excerpt
+
+~~~javascript
+cancelBtn.disabled = true;
+cancelBtn.textContent = "取消中...";
+try {
+  await requestJSON(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L251-L257)
 
@@ -336,6 +651,16 @@ cancelBtn.onclick = async ()
 attachLocalMask: (docId, spec, inverted = false, showOverlay = true, enabled = true)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/processes/mask/local", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L279-L290)
 
 ## `runProcess`
@@ -343,6 +668,16 @@ attachLocalMask: (docId, spec, inverted = false, showOverlay = true, enabled = t
 ```javascript
 runProcess: (endpoint, payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/processes/${endpoint}`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L292-L297)
 
@@ -352,6 +687,12 @@ runProcess: (endpoint, payload)
 getCatalog: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/processes/catalog")
+~~~
+
 [Source](../../../../../frontend/js/api.js#L299)
 
 ## `runGenericProcess`
@@ -359,6 +700,16 @@ getCatalog: ()
 ```javascript
 runGenericProcess: (docId, op, params)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/processes/run", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ doc_id: docId, op, params }),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L301-L306)
 
@@ -368,6 +719,16 @@ runGenericProcess: (docId, op, params)
 previewGenericProcess: async (docId, op, params, maxDim = 900, previewRoi = null)
 ```
 
+Implementation excerpt
+
+~~~javascript
+const body = { doc_id: docId, op, params, max_dim: maxDim };
+if (previewRoi) body.preview_roi = previewRoi;
+const res = await fetch("/api/processes/preview", {
+  method: "POST",
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L308-L318)
 
 ## `getDynamicPsf`
@@ -375,6 +736,16 @@ previewGenericProcess: async (docId, op, params, maxDim = 900, previewRoi = null
 ```javascript
 getDynamicPsf: (docId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/processes/dynamic-psf", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ doc_id: docId }),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L320-L325)
 
@@ -384,6 +755,12 @@ getDynamicPsf: (docId)
 runBenchmark: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/benchmark/run", { method: "POST" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L327)
 
 ## `blinkInspect`
@@ -391,6 +768,14 @@ runBenchmark: ()
 ```javascript
 blinkInspect: (files)
 ```
+
+Implementation excerpt
+
+~~~javascript
+const fd = new FormData();
+for (const f of files) fd.append("files", f);
+return requestJSON("/api/blink/inspect", { method: "POST", body: fd });
+~~~
 
 [Source](../../../../../frontend/js/api.js#L329-L333)
 
@@ -400,6 +785,12 @@ blinkInspect: (files)
 getAstrometryCatalog: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/astrometry/catalog")
+~~~
+
 [Source](../../../../../frontend/js/api.js#L335)
 
 ## `solveAstrometry`
@@ -407,6 +798,16 @@ getAstrometryCatalog: ()
 ```javascript
 solveAstrometry: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/astrometry/solve", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L337-L342)
 
@@ -416,6 +817,16 @@ solveAstrometry: (payload)
 getAnnotations: (docId, layers = null)
 ```
 
+Implementation excerpt
+
+~~~javascript
+if (!layers) return requestJSON(`/api/astrometry/annotations/${docId}`);
+const cats = ["messier", "caldwell_ngc", "sharpless", "barnard", "custom"].filter((k) => layers[k] !== false).join(",");
+const q = new URLSearchParams({
+  grid: layers.grid !== false ? "true" : "false",
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L344-L354)
 
 ## `queryGaia`
@@ -423,6 +834,12 @@ getAnnotations: (docId, layers = null)
 ```javascript
 queryGaia: (docId, radiusDeg = 0.8)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/astrometry/gaia-query/${docId}?radius_deg=${radiusDeg}`, { method: "POST" })
+~~~
 
 [Source](../../../../../frontend/js/api.js#L356-L357)
 
@@ -432,6 +849,12 @@ queryGaia: (docId, radiusDeg = 0.8)
 getCatalogDbStats: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/catalog/db/stats")
+~~~
+
 [Source](../../../../../frontend/js/api.js#L359)
 
 ## `importCatalogCsv`
@@ -439,6 +862,16 @@ getCatalogDbStats: ()
 ```javascript
 importCatalogCsv: (file, catalogName = "custom", kind = "stars")
 ```
+
+Implementation excerpt
+
+~~~javascript
+const fd = new FormData();
+fd.append("file", file);
+fd.append("catalog_name", catalogName);
+fd.append("kind", kind);
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L361-L367)
 
@@ -448,6 +881,12 @@ importCatalogCsv: (file, catalogName = "custom", kind = "stars")
 clearCustomCatalog: (catalogName = "custom")
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/catalog/db/custom?catalog_name=${encodeURIComponent(catalogName)}`, { method: "DELETE" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L369-L370)
 
 ## `exportAnnotatedUrl`
@@ -455,6 +894,16 @@ clearCustomCatalog: (catalogName = "custom")
 ```javascript
 exportAnnotatedUrl: (docId, layers = null, nameplate = false)
 ```
+
+Implementation excerpt
+
+~~~javascript
+const cats = layers
+  ? ["messier", "caldwell_ngc", "sharpless", "barnard", "custom"].filter((k) => layers[k] !== false).join(",")
+  : "messier,caldwell_ngc,sharpless,barnard,custom";
+const q = new URLSearchParams({
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L372-L384)
 
@@ -464,6 +913,12 @@ exportAnnotatedUrl: (docId, layers = null, nameplate = false)
 stitchMosaicForm: (formData)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/mosaic/stitch", { method: "POST", body: formData })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L386-L387)
 
 ## `hdrCompose`
@@ -471,6 +926,16 @@ stitchMosaicForm: (formData)
 ```javascript
 hdrCompose: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/hdr/compose", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L389-L394)
 
@@ -480,6 +945,12 @@ hdrCompose: (payload)
 hdrDemo: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/hdr/demo", { method: "POST" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L396)
 
 ## `cometAlign`
@@ -487,6 +958,16 @@ hdrDemo: ()
 ```javascript
 cometAlign: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/comet/align", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L398-L403)
 
@@ -496,6 +977,12 @@ cometAlign: (payload)
 cometDemo: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/comet/demo", { method: "POST" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L405)
 
 ## `dynamicAlign`
@@ -503,6 +990,16 @@ cometDemo: ()
 ```javascript
 dynamicAlign: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/align/dynamic", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L407-L412)
 
@@ -512,6 +1009,16 @@ dynamicAlign: (payload)
 measureDistance: (payload)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/astrometry/measure", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L414-L419)
 
 ## `cacheStats`
@@ -519,6 +1026,12 @@ measureDistance: (payload)
 ```javascript
 cacheStats: ()
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/system/cache")
+~~~
 
 [Source](../../../../../frontend/js/api.js#L421)
 
@@ -528,6 +1041,12 @@ cacheStats: ()
 aberrationInspector: (docId, tileSize = 128)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/diagnostics/aberration/${docId}?tile_size=${tileSize}`, { method: "POST" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L423-L424)
 
 ## `tiltHeatmapUrl`
@@ -535,6 +1054,12 @@ aberrationInspector: (docId, tileSize = 128)
 ```javascript
 tiltHeatmapUrl: (docId, nonce = Date.now())
 ```
+
+Implementation excerpt
+
+~~~javascript
+`/api/diagnostics/tilt-heatmap/${docId}?t=${nonce}`
+~~~
 
 [Source](../../../../../frontend/js/api.js#L426-L427)
 
@@ -544,6 +1069,12 @@ tiltHeatmapUrl: (docId, nonce = Date.now())
 smartAdvisor: (docId)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/diagnostics/advisor/${docId}`)
+~~~
+
 [Source](../../../../../frontend/js/api.js#L429)
 
 ## `aiStatus`
@@ -551,6 +1082,12 @@ smartAdvisor: (docId)
 ```javascript
 aiStatus: ()
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/ai/status")
+~~~
 
 [Source](../../../../../frontend/js/api.js#L431)
 
@@ -560,6 +1097,14 @@ aiStatus: ()
 aiUploadModel: (file)
 ```
 
+Implementation excerpt
+
+~~~javascript
+const fd = new FormData();
+fd.append("file", file);
+return requestJSON("/api/ai/models/upload", { method: "POST", body: fd });
+~~~
+
 [Source](../../../../../frontend/js/api.js#L433-L437)
 
 ## `aiDeleteModel`
@@ -567,6 +1112,12 @@ aiUploadModel: (file)
 ```javascript
 aiDeleteModel: (name)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/ai/models/${encodeURIComponent(name)}`, { method: "DELETE" })
+~~~
 
 [Source](../../../../../frontend/js/api.js#L439-L440)
 
@@ -576,6 +1127,16 @@ aiDeleteModel: (name)
 aiRun: (payload)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/ai/run", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L442-L447)
 
 ## `getAccelStatus`
@@ -583,6 +1144,12 @@ aiRun: (payload)
 ```javascript
 getAccelStatus: ()
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/system/accel")
+~~~
 
 [Source](../../../../../frontend/js/api.js#L449)
 
@@ -592,6 +1159,16 @@ getAccelStatus: ()
 pickLocalPath: (mode = "file", prompt = "选择天文图像")
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/system/pick-path", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ mode, prompt }),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L451-L456)
 
 ## `buildMacApp`
@@ -599,6 +1176,16 @@ pickLocalPath: (mode = "file", prompt = "选择天文图像")
 ```javascript
 buildMacApp: (outputDir = null)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/system/build-app", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ output_dir: outputDir }),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L458-L463)
 
@@ -608,6 +1195,16 @@ buildMacApp: (outputDir = null)
 blinkInspectLocal: (directory)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/blink/inspect-local", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ directory }),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L465-L470)
 
 ## `blinkTimelapseBlob`
@@ -615,6 +1212,16 @@ blinkInspectLocal: (directory)
 ```javascript
 blinkTimelapseBlob: async (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+const res = await fetch("/api/blink/timelapse", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L472-L483)
 
@@ -624,6 +1231,16 @@ blinkTimelapseBlob: async (payload)
 starAlign: (payload)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/align/star", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L485-L490)
 
 ## `nsgNormalize`
@@ -631,6 +1248,16 @@ starAlign: (payload)
 ```javascript
 nsgNormalize: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/align/nsg", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L492-L497)
 
@@ -640,6 +1267,16 @@ nsgNormalize: (payload)
 updateHeader: (docId, payload)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/documents/${docId}/header`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L499-L504)
 
 ## `openLocalFile`
@@ -647,6 +1284,16 @@ updateHeader: (docId, payload)
 ```javascript
 openLocalFile: (path, rawMode = "astro_linear")
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/documents/open-local", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ path, raw_mode: rawMode }),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L506-L511)
 
@@ -656,6 +1303,16 @@ openLocalFile: (path, rawMode = "astro_linear")
 scanLocalDir: (directory)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/documents/scan-local-dir", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ directory }),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L513-L518)
 
 ## `runLocalWbpp`
@@ -663,6 +1320,16 @@ scanLocalDir: (directory)
 ```javascript
 runLocalWbpp: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/stacking/wbpp-local", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L520-L525)
 
@@ -672,6 +1339,15 @@ runLocalWbpp: (payload)
 runMosaicDemo: (featherPx = 48, matchGradients = true, blendMode = "feather")
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON(
+  `/api/mosaic/demo?feather_px=${featherPx}&match_gradients=${matchGradients ? "true" : "false"}&blend_mode=${encodeURIComponent(blendMode)}`,
+  { method: "POST" }
+)
+~~~
+
 [Source](../../../../../frontend/js/api.js#L527-L531)
 
 ## `projectSaveUrl`
@@ -679,6 +1355,12 @@ runMosaicDemo: (featherPx = 48, matchGradients = true, blendMode = "feather")
 ```javascript
 projectSaveUrl: (docId)
 ```
+
+Implementation excerpt
+
+~~~javascript
+`/api/documents/${docId}/project/save`
+~~~
 
 [Source](../../../../../frontend/js/api.js#L533)
 
@@ -688,6 +1370,14 @@ projectSaveUrl: (docId)
 loadProjectFile: (file)
 ```
 
+Implementation excerpt
+
+~~~javascript
+const fd = new FormData();
+fd.append("file", file);
+return requestJSON("/api/documents/project/load", { method: "POST", body: fd });
+~~~
+
 [Source](../../../../../frontend/js/api.js#L535-L539)
 
 ## `runBatchApply`
@@ -695,6 +1385,16 @@ loadProjectFile: (file)
 ```javascript
 runBatchApply: (docIds, steps)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/batch/apply", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ doc_ids: docIds, steps }),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L541-L546)
 
@@ -704,6 +1404,12 @@ runBatchApply: (docIds, steps)
 getMgcSurveys: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/mgc/surveys")
+~~~
+
 [Source](../../../../../frontend/js/api.js#L548)
 
 ## `runMgc`
@@ -711,6 +1417,16 @@ getMgcSurveys: ()
 ```javascript
 runMgc: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/processes/mgc", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L550-L555)
 
@@ -720,6 +1436,16 @@ runMgc: (payload)
 runSpfc: (payload)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/processes/spfc", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L557-L562)
 
 ## `runContinuumBlend`
@@ -727,6 +1453,16 @@ runSpfc: (payload)
 ```javascript
 runContinuumBlend: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/processes/continuum-blend", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L564-L569)
 
@@ -736,6 +1472,16 @@ runContinuumBlend: (payload)
 runImageBlend: (payload)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/processes/image-blend", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L571-L576)
 
 ## `starProbe`
@@ -743,6 +1489,16 @@ runImageBlend: (payload)
 ```javascript
 starProbe: (docId, x, y, boxRadius = 15)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/diagnostics/star-probe", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ doc_id: docId, x, y, box_radius: boxRadius }),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L578-L583)
 
@@ -752,6 +1508,12 @@ starProbe: (docId, x, y, boxRadius = 15)
 aiHub: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/ai/hub")
+~~~
+
 [Source](../../../../../frontend/js/api.js#L585)
 
 ## `aiDownloadModel`
@@ -759,6 +1521,16 @@ aiHub: ()
 ```javascript
 aiDownloadModel: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/ai/models/download", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L587-L592)
 
@@ -768,6 +1540,12 @@ aiDownloadModel: (payload)
 luckyStackUpload: (formData)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/v95/lucky/stack", { method: "POST", body: formData })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L594-L595)
 
 ## `luckyStackDemo`
@@ -775,6 +1553,12 @@ luckyStackUpload: (formData)
 ```javascript
 luckyStackDemo: (keepFraction = 0.30, apSize = 40)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON(`/api/v95/lucky/demo?keep_fraction=${keepFraction}&ap_size=${apSize}`, { method: "POST" })
+~~~
 
 [Source](../../../../../frontend/js/api.js#L597-L598)
 
@@ -784,6 +1568,12 @@ luckyStackDemo: (keepFraction = 0.30, apSize = 40)
 starscapeStackUpload: (formData)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/v95/starscape/dual-stack", { method: "POST", body: formData })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L600-L601)
 
 ## `starscapeStackDocs`
@@ -791,6 +1581,16 @@ starscapeStackUpload: (formData)
 ```javascript
 starscapeStackDocs: (payload)
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/v95/starscape/from-docs", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(payload),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L603-L608)
 
@@ -800,6 +1600,12 @@ starscapeStackDocs: (payload)
 starscapeStackDemo: ()
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/v95/starscape/demo", { method: "POST" })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L610-L611)
 
 ## `listGaiaPacks`
@@ -807,6 +1613,12 @@ starscapeStackDemo: ()
 ```javascript
 listGaiaPacks: ()
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/v95/gaia-packs")
+~~~
 
 [Source](../../../../../frontend/js/api.js#L613)
 
@@ -816,6 +1628,16 @@ listGaiaPacks: ()
 installGaiaPack: (packId, starCount = 1200)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/v95/gaia-packs/install", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ pack_id: packId, star_count: starCount }),
+…
+~~~
+
 [Source](../../../../../frontend/js/api.js#L615-L620)
 
 ## `getGpuV10Info`
@@ -823,6 +1645,12 @@ installGaiaPack: (packId, starCount = 1200)
 ```javascript
 getGpuV10Info: ()
 ```
+
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/v10/gpu/info")
+~~~
 
 [Source](../../../../../frontend/js/api.js#L622)
 
@@ -832,6 +1660,12 @@ getGpuV10Info: ()
 runStackingForm: (formData)
 ```
 
+Implementation excerpt
+
+~~~javascript
+requestJSON("/api/stacking/run", { method: "POST", body: formData })
+~~~
+
 [Source](../../../../../frontend/js/api.js#L624-L625)
 
 ## `runStackingDemo`
@@ -839,5 +1673,15 @@ runStackingForm: (formData)
 ```javascript
 runStackingDemo: (params = {})
 ```
+
+Implementation excerpt
+
+~~~javascript
+const q = new URLSearchParams({
+  integration_method: params.method || "winsorized_sigma",
+  sigma_low: String(params.sigma_low ?? 2.8),
+  sigma_high: String(params.sigma_high ?? 2.8),
+…
+~~~
 
 [Source](../../../../../frontend/js/api.js#L627-L638)

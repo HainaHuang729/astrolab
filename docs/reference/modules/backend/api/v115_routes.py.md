@@ -8,7 +8,13 @@
 def list_plugins_endpoint() -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/v115_routes.py#L46-L47)
+Implementation excerpt
+
+~~~python
+return discover_and_register_plugins(force_reload=False)
+~~~
+
+[Source](../../../../../backend/api/v115_routes.py#L47-L48)
 
 ## `reload_plugins_endpoint`
 
@@ -16,7 +22,13 @@ def list_plugins_endpoint() -> dict[str, Any]
 def reload_plugins_endpoint() -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/v115_routes.py#L51-L52)
+Implementation excerpt
+
+~~~python
+return discover_and_register_plugins(force_reload=True)
+~~~
+
+[Source](../../../../../backend/api/v115_routes.py#L52-L53)
 
 ## `install_plugin_endpoint`
 
@@ -24,7 +36,17 @@ def reload_plugins_endpoint() -> dict[str, Any]
 def install_plugin_endpoint(req: InstallPluginRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/v115_routes.py#L56-L68)
+Implementation excerpt
+
+~~~python
+try:
+    validate_plugin_source_ast(req.source_code, filename=req.filename)
+except PluginSecurityError as exc:
+    raise HTTPException(status_code=400, detail={"blocked": True, "reason": str(exc)}) from exc
+…
+~~~
+
+[Source](../../../../../backend/api/v115_routes.py#L57-L69)
 
 ## `run_photometry_on_docs_endpoint`
 
@@ -32,7 +54,17 @@ def install_plugin_endpoint(req: InstallPluginRequest) -> dict[str, Any]
 def run_photometry_on_docs_endpoint(req: PhotometryDocsRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/v115_routes.py#L72-L87)
+Implementation excerpt
+
+~~~python
+try:
+    docs = [workspace.get_doc(did) for did in req.doc_ids]
+    times_jd, band = observation_metadata([doc.header for doc in docs], req.times_jd, req.filter_band)
+    order = sorted(range(len(docs)), key=times_jd.__getitem__)
+…
+~~~
+
+[Source](../../../../../backend/api/v115_routes.py#L73-L95)
 
 ## `run_demo_exoplanet_transit_endpoint`
 
@@ -42,4 +74,4 @@ def run_demo_exoplanet_transit_endpoint(n_frames: int = 40) -> dict[str, Any]
 
 > Synthesize a realistic 40-frame exoplanet transit sequence with seeing & thin clouds and measure it.
 
-[Source](../../../../../backend/api/v115_routes.py#L91-L151)
+[Source](../../../../../backend/api/v115_routes.py#L99-L159)

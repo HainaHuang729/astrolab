@@ -8,6 +8,14 @@
 def _to_lum(img: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+if img.ndim == 2:
+    return img.astype(np.float32, copy=False)
+return (0.2126 * img[..., 0] + 0.7152 * img[..., 1] + 0.0722 * img[..., 2]).astype(np.float32)
+~~~
+
 [Source](../../../../../backend/engine/starscape_stack.py#L27-L30)
 
 ## `detect_horizon_mask`
@@ -36,6 +44,16 @@ def detect_sky_stars(lum: np.ndarray, sky_mask: np.ndarray, max_stars: int = 80)
 def _build_triangles(pts: np.ndarray, max_pts: int = 24) -> tuple[np.ndarray, np.ndarray]
 ```
 
+Implementation excerpt
+
+~~~python
+use = pts[: min(len(pts), max_pts)]
+n = len(use)
+descs: list[tuple[float, float, float]] = []
+tri_idx: list[tuple[int, int, int]] = []
+…
+~~~
+
 [Source](../../../../../backend/engine/starscape_stack.py#L142-L165)
 
 ## `_fit_rigid_2d`
@@ -43,6 +61,16 @@ def _build_triangles(pts: np.ndarray, max_pts: int = 24) -> tuple[np.ndarray, np
 ```python
 def _fit_rigid_2d(src: np.ndarray, dst: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+mu_s = np.mean(src, axis=0)
+mu_d = np.mean(dst, axis=0)
+xs = src - mu_s
+xd = dst - mu_d
+…
+~~~
 
 [Source](../../../../../backend/engine/starscape_stack.py#L168-L183)
 
@@ -52,6 +80,16 @@ def _fit_rigid_2d(src: np.ndarray, dst: np.ndarray) -> np.ndarray
 def estimate_sky_rigid_transform( ref_stars: np.ndarray, mov_stars: np.ndarray, ) -> tuple[np.ndarray, float, int]
 ```
 
+Implementation excerpt
+
+~~~python
+if len(ref_stars) < 4 or len(mov_stars) < 4:
+    return np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32), 99.0, 0
+
+pair_votes: dict[tuple[int, int], int] = {}
+…
+~~~
+
 [Source](../../../../../backend/engine/starscape_stack.py#L186-L279)
 
 ## `_inpaint_ground_with_sky_bg`
@@ -59,6 +97,16 @@ def estimate_sky_rigid_transform( ref_stars: np.ndarray, mov_stars: np.ndarray, 
 ```python
 def _inpaint_ground_with_sky_bg(frame: np.ndarray, sky_mask: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+h, _ = frame.shape[:2]
+work = frame.astype(np.float32, copy=True)
+smooth_bg = cv2.medianBlur(work, 5)
+yy = np.arange(h, dtype=np.float32)[:, None]
+…
+~~~
 
 [Source](../../../../../backend/engine/starscape_stack.py#L282-L295)
 
@@ -68,6 +116,16 @@ def _inpaint_ground_with_sky_bg(frame: np.ndarray, sky_mask: np.ndarray) -> np.n
 def _winsorized_sigma_stack(stack: np.ndarray, sigma: float = 2.6) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+if stack.shape[0] == 1:
+    return stack[0].astype(np.float32)
+med = np.median(stack, axis=0)
+mad = np.maximum(np.median(np.abs(stack - med[None, ...]), axis=0) * 1.4826, 1e-5)
+…
+~~~
+
 [Source](../../../../../backend/engine/starscape_stack.py#L298-L306)
 
 ## `measure_star_eccentricity`
@@ -75,6 +133,16 @@ def _winsorized_sigma_stack(stack: np.ndarray, sigma: float = 2.6) -> np.ndarray
 ```python
 def measure_star_eccentricity(img: np.ndarray, sky_mask: np.ndarray | None = None) -> float
 ```
+
+Implementation excerpt
+
+~~~python
+lum = _to_lum(img)
+eff_mask = np.ones_like(lum, dtype=np.float32) if sky_mask is None else sky_mask
+stars = detect_sky_stars(lum, eff_mask, max_stars=40)
+if len(stars) == 0:
+…
+~~~
 
 [Source](../../../../../backend/engine/starscape_stack.py#L309-L346)
 

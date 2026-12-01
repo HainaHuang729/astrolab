@@ -8,6 +8,16 @@
 def _resolve_default_catalog_db() -> Path
 ```
 
+Implementation excerpt
+
+~~~python
+user_dir = os.environ.get("ASTROLAB_USER_DATA_DIR")
+if user_dir:
+    return Path(user_dir).expanduser().resolve() / "data" / "catalog.sqlite"
+repo_data = Path(__file__).resolve().parents[2] / "data"
+…
+~~~
+
 [Source](../../../../../backend/engine/catalog_db.py#L14-L21)
 
 ## `_ang_sep_deg`
@@ -16,6 +26,14 @@ def _resolve_default_catalog_db() -> Path
 def _ang_sep_deg(ra1: float, dec1: float, ra2: float, dec2: float) -> float
 ```
 
+Implementation excerpt
+
+~~~python
+r1, d1, r2, d2 = map(math.radians, (ra1, dec1, ra2, dec2))
+cos_a = math.sin(d1) * math.sin(d2) + math.cos(d1) * math.cos(d2) * math.cos(r1 - r2)
+return math.degrees(math.acos(max(-1.0, min(1.0, cos_a))))
+~~~
+
 [Source](../../../../../backend/engine/catalog_db.py#L26-L29)
 
 ## `_connect`
@@ -23,6 +41,16 @@ def _ang_sep_deg(ra1: float, dec1: float, ra2: float, dec2: float) -> float
 ```python
 def _connect(db_path: Path | None = None) -> sqlite3.Connection
 ```
+
+Implementation excerpt
+
+~~~python
+path = Path(db_path) if db_path is not None else DEFAULT_CATALOG_DB
+path.parent.mkdir(parents=True, exist_ok=True)
+conn = sqlite3.connect(str(path), timeout=15.0)
+conn.row_factory = sqlite3.Row
+…
+~~~
 
 [Source](../../../../../backend/engine/catalog_db.py#L32-L37)
 
@@ -91,6 +119,15 @@ def upsert_gaia_stars(stars: list[dict[str, Any]], db_path: Path | None = None) 
 ```python
 def _pick_col(row_lower: dict[str, str], aliases: tuple[str, ...]) -> str | None
 ```
+
+Implementation excerpt
+
+~~~python
+for a in aliases:
+    if a in row_lower and row_lower[a] not in ("", None):
+        return row_lower[a].strip()
+return None
+~~~
 
 [Source](../../../../../backend/engine/catalog_db.py#L360-L364)
 

@@ -48,6 +48,16 @@ def gpu_linear_dehaze( data: np.ndarray, strength: float = 0.85, t_min: float = 
 def cpu_spatial_rl_baseline( data: np.ndarray, psf_sigma: float = 1.8, iterations: int = 6, ) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+work = np.clip(data.astype(np.float32, copy=False), 1e-5, 1.0)
+r = max(3, int(round(psf_sigma * 3.5)))
+ax = np.arange(-r, r + 1, dtype=np.float32)
+yy, xx = np.meshgrid(ax, ax, indexing="ij")
+…
+~~~
+
 [Source](../../../../../backend/engine/gpu_metal.py#L368-L385)
 
 ## `_fast_bxt_channel`
@@ -55,6 +65,16 @@ def cpu_spatial_rl_baseline( data: np.ndarray, psf_sigma: float = 1.8, iteration
 ```python
 def _fast_bxt_channel( ch: np.ndarray, psf_sigma: float, iterations: int, damping: float, backend: str, ) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+h, w = ch.shape
+if backend == "mlx_metal" and mx is not None:
+    fy = np.fft.fftfreq(h).astype(np.float32)[:, None]
+    fx = np.fft.rfftfreq(w).astype(np.float32)[None, :]
+…
+~~~
 
 [Source](../../../../../backend/engine/gpu_metal.py#L388-L444)
 
@@ -74,6 +94,16 @@ def gpu_bxt_lite_deconv( data: np.ndarray, psf_sigma: float = 1.8, iterations: i
 def gpu_multiscale_tgv_denoise( data: np.ndarray, strength: float = 0.045, iterations: int = 6, prefer_gpu: bool = True, ) -> tuple[np.ndarray, dict[str, Any]]
 ```
 
+Implementation excerpt
+
+~~~python
+t0 = time.perf_counter()
+info_b = detect_compute_backend(prefer_gpu=prefer_gpu)
+u0 = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+lam = float(np.clip(strength, 0.002, 0.25))
+…
+~~~
+
 [Source](../../../../../backend/engine/gpu_metal.py#L484-L526)
 
 ## `gpu_atrous_wavelet`
@@ -82,6 +112,16 @@ def gpu_multiscale_tgv_denoise( data: np.ndarray, strength: float = 0.045, itera
 def gpu_atrous_wavelet( data: np.ndarray, gains: tuple[float, ...] = (1.6, 1.35, 1.15, 1.0), denoise_sigma: float = 0.5, prefer_gpu: bool = True, ) -> tuple[np.ndarray, dict[str, Any]]
 ```
 
+Implementation excerpt
+
+~~~python
+t0 = time.perf_counter()
+info_b = detect_compute_backend(prefer_gpu=prefer_gpu)
+cur = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+acc = np.zeros_like(cur)
+…
+~~~
+
 [Source](../../../../../backend/engine/gpu_metal.py#L529-L552)
 
 ## `gpu_wbpp_phase_register`
@@ -89,6 +129,16 @@ def gpu_atrous_wavelet( data: np.ndarray, gains: tuple[float, ...] = (1.6, 1.35,
 ```python
 def gpu_wbpp_phase_register( ref_lum: np.ndarray, mov_lum: np.ndarray, prefer_gpu: bool = True, ) -> tuple[float, float, dict[str, Any]]
 ```
+
+Implementation excerpt
+
+~~~python
+t0 = time.perf_counter()
+info_b = detect_compute_backend(prefer_gpu=prefer_gpu)
+h, w = ref_lum.shape[:2]
+win = np.outer(np.hanning(h), np.hanning(w)).astype(np.float32)
+…
+~~~
 
 [Source](../../../../../backend/engine/gpu_metal.py#L555-L571)
 

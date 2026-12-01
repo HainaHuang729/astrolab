@@ -10,14 +10,14 @@ def apply_single_step( data: np.ndarray, op: str, params: dict[str, Any] | None 
 
 > Execute one canonical processing operation via the centralized Process Registry.
 
-[Source](../../../../../backend/engine/pipeline.py#L48-L54)
+[Source](../../../../../backend/engine/pipeline.py#L49-L55)
 
 ## `execute_recipe`
 
 ```python
-def execute_recipe( data: np.ndarray, steps: list[dict[str, Any]], ) -> tuple[np.ndarray, list[dict[str, Any]]]
+def execute_recipe( data: np.ndarray, steps: list[dict[str, Any]], *, header: dict[str, Any] | None = None, ) -> tuple[np.ndarray, list[dict[str, Any]]]
 ```
 
 > Run a list of recipe steps sequentially and return (result, execution_log).
 
-[Source](../../../../../backend/engine/pipeline.py#L57-L79) · [Call site in process_registry_demo.py](../../../../../examples/process_registry_demo.py#L44) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L175)
+[Source](../../../../../backend/engine/pipeline.py#L58-L89) · [Call site in process_registry_demo.py](../../../../../examples/process_registry_demo.py#L44) · [Call site in test_v2.py](../../../../../backend/tests/test_v2.py#L175)

@@ -18,6 +18,16 @@ def _extract_empirical_psf_patch( plane: np.ndarray, stars: list[dict[str, float
 def _pad_or_crop_psf(psf: np.ndarray, size: int) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+ph, pw = psf.shape[:2]
+if ph == size and pw == size:
+    return psf
+out = np.zeros((size, size), dtype=np.float32)
+…
+~~~
+
 [Source](../../../../../backend/engine/bxt_lite.py#L88-L105)
 
 ## `_estimate_psf_minor_sigma`
@@ -46,6 +56,13 @@ def _rotate_psf(psf: np.ndarray, angle_deg: float) -> np.ndarray
 def _tile_bounds(length: int, grid_n: int) -> list[tuple[int, int]]
 ```
 
+Implementation excerpt
+
+~~~python
+step = max(32, math.ceil(length / grid_n))
+return [(start, min(start + step, length)) for start in range(0, length, step)]
+~~~
+
 [Source](../../../../../backend/engine/bxt_lite.py#L143-L145)
 
 ## `_interpolate_radial_psf_grid`
@@ -73,6 +90,15 @@ def _regularized_rl_2d( plane: np.ndarray, psf: np.ndarray, iterations: int = 12
 ```python
 def _tiled_spatial_psf_deconv_plane( plane: np.ndarray, psf_grid: list[list[np.ndarray]], rows: list[tuple[int, int]], cols: list[tuple[int, int]], iterations: int, reg_weight: float = 0.0012, ) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+h, w = plane.shape[:2]
+if len(rows) == len(cols) == 1:
+    return _regularized_rl_2d(plane, psf_grid[0][0], iterations=iterations, reg_weight=reg_weight)
+…
+~~~
 
 [Source](../../../../../backend/engine/bxt_lite.py#L313-L374)
 

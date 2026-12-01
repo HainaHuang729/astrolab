@@ -8,6 +8,16 @@
 def _resolve_model_dir() -> Path
 ```
 
+Implementation excerpt
+
+~~~python
+user_dir = os.environ.get("ASTROLAB_USER_DATA_DIR")
+if user_dir:
+    return Path(user_dir).expanduser().resolve() / "models"
+repo_models = Path(__file__).resolve().parents[2] / "models"
+…
+~~~
+
 [Source](../../../../../backend/engine/ai_onnx.py#L21-L28)
 
 ## `register_external_ai_manifest`
@@ -36,6 +46,16 @@ def discover_external_ai_manifests(search_dir: Path | str | None = None) -> list
 def _pb_varint(val: int) -> bytes
 ```
 
+Implementation excerpt
+
+~~~python
+out = bytearray()
+v = int(val)
+while v >= 0x80:
+    out.append((v & 0x7F) | 0x80)
+…
+~~~
+
 [Source](../../../../../backend/engine/ai_onnx.py#L150-L157)
 
 ## `_pb_bytes`
@@ -43,6 +63,12 @@ def _pb_varint(val: int) -> bytes
 ```python
 def _pb_bytes(field_no: int, payload: bytes) -> bytes
 ```
+
+Implementation excerpt
+
+~~~python
+return _pb_varint((field_no << 3) | 2) + _pb_varint(len(payload)) + payload
+~~~
 
 [Source](../../../../../backend/engine/ai_onnx.py#L160-L161)
 
@@ -52,6 +78,12 @@ def _pb_bytes(field_no: int, payload: bytes) -> bytes
 def _pb_int64(field_no: int, val: int) -> bytes
 ```
 
+Implementation excerpt
+
+~~~python
+return _pb_varint((field_no << 3) | 0) + _pb_varint(val)
+~~~
+
 [Source](../../../../../backend/engine/ai_onnx.py#L164-L165)
 
 ## `_pb_str`
@@ -59,6 +91,12 @@ def _pb_int64(field_no: int, val: int) -> bytes
 ```python
 def _pb_str(field_no: int, text: str) -> bytes
 ```
+
+Implementation excerpt
+
+~~~python
+return _pb_bytes(field_no, text.encode("utf-8"))
+~~~
 
 [Source](../../../../../backend/engine/ai_onnx.py#L168-L169)
 
@@ -78,6 +116,12 @@ def build_minimal_onnx_test_model(channels: int = 3) -> bytes
 def _dim_param(name: str) -> bytes
 ```
 
+Implementation excerpt
+
+~~~python
+return _pb_str(2, name)
+~~~
+
 [Source](../../../../../backend/engine/ai_onnx.py#L174-L175)
 
 ## `build_minimal_onnx_test_model._dim_val`
@@ -86,6 +130,12 @@ def _dim_param(name: str) -> bytes
 def _dim_val(v: int) -> bytes
 ```
 
+Implementation excerpt
+
+~~~python
+return _pb_int64(1, v)
+~~~
+
 [Source](../../../../../backend/engine/ai_onnx.py#L177-L178)
 
 ## `_tile_weight_1d`
@@ -93,6 +143,16 @@ def _dim_val(v: int) -> bytes
 ```python
 def _tile_weight_1d(length: int, overlap: int, is_start: bool, is_end: bool) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+w = np.ones(length, dtype=np.float64)
+ov = min(int(overlap), length // 2)
+if ov <= 0:
+    return w
+…
+~~~
 
 [Source](../../../../../backend/engine/ai_onnx.py#L207-L218)
 
@@ -142,6 +202,16 @@ def delete_onnx_model(model_name: str) -> dict[str, Any]
 def _open_session(model_source: bytes | str | Path, prefer_coreml: bool = True)
 ```
 
+Implementation excerpt
+
+~~~python
+if ort is None:
+    raise RuntimeError("当前环境未安装 onnxruntime")
+src = str(model_source) if isinstance(model_source, Path) else model_source
+provs = ["CPUExecutionProvider"]
+…
+~~~
+
 [Source](../../../../../backend/engine/ai_onnx.py#L347-L359)
 
 ## `save_onnx_model`
@@ -169,6 +239,16 @@ def run_onnx_tiled( data: np.ndarray, model_source: bytes | str | Path, tile_siz
 ```python
 def _infer_tile(tile: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+was_mono = tile.ndim == 2
+t_in = tile
+if expected_c == 3 and was_mono:
+    t_in = np.repeat(t_in[..., np.newaxis], 3, axis=2)
+…
+~~~
 
 [Source](../../../../../backend/engine/ai_onnx.py#L428-L461)
 

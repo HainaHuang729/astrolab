@@ -8,6 +8,7 @@ import ast
 import os
 import re
 import subprocess
+import textwrap
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import cache
@@ -33,15 +34,9 @@ GRAMMARS = {
     ".sbatch": ("bash", "language", "bash"),
     ".command": ("bash", "language", "bash"),
 }
-SOURCE_ROOTS = {
-    "backend", "containers", "docker", "examples", "frontend", "include",
-    "m2p", "macos_app", "packages", "plugins", "python", "scripts", "slurm",
-    "src", "tree", "benchmarks",
-}
 BLOCKLIST = {"node_modules", "third_party", "vendor", "_data", "fixtures", "generated", "dist"}
 WRAPPERS = {"memo", "forwardRef", "React.memo", "React.forwardRef"}
 SCRIPT = re.compile(rb"<script\b([^>]*)>(.*?)</script\s*>", re.I | re.S)
-CALL = re.compile(r"\b([A-Za-z_][A-Za-z_0-9]*)\s*(?:\(|\[)")
 CUDA_ATTRIBUTES = re.compile(rb"\b(?:__global__|__device__|__host__|__forceinline__|__restrict__|__shared__|__constant__|__restrict)\b|__launch_bounds__\s*\([^)]*\)")
 
 
@@ -52,6 +47,7 @@ class Function:
     start: int
     end: int
     doc: str = ""
+    excerpt: str = ""
 
 
 @cache
@@ -187,6 +183,27 @@ def heading_text(node, owner, source: bytes) -> str:
     return flatten(source[owner.start_byte:end].decode()).rstrip(":{; ").removesuffix("=>").rstrip()
 
 
+def implementation_excerpt(node, source: bytes) -> str:
+    """Copy a short body excerpt for definitions without a source description."""
+    body = node.child_by_field_name("body")
+    if body is None:
+        return ""
+    text = as_text(body, source)
+    start_of_line = source.rfind(b"\n", 0, body.start_byte) + 1
+    indent = source[start_of_line:body.start_byte]
+    if not indent.strip():
+        text = indent.decode() + text
+    if body.type in {"statement_block", "compound_statement"}:
+        text = text.removeprefix("{").removesuffix("}")
+    lines = textwrap.dedent(text.strip("\n")).strip().splitlines()
+    if not lines:
+        return ""
+    excerpt = "\n".join(lines[:4])
+    if len(lines) > 4 or len(excerpt) > 400:
+        return excerpt[:400].rstrip() + "\n…"
+    return "\n".join(line.rstrip() for line in excerpt.splitlines())
+
+
 def enumerate_functions(data: bytes, suffix: str, offset: int = 0) -> list[Function]:
     grammar, getter, _ = GRAMMARS[suffix]
     parsed = CUDA_ATTRIBUTES.sub(lambda match: b" " * len(match[0]), data) if suffix in {".cu", ".cuh"} else data
@@ -241,9 +258,11 @@ def enumerate_functions(data: bytes, suffix: str, offset: int = 0) -> list[Funct
         signature = heading_text(node, owner, data)
         if grammar == "cpp" and comment_owner.type == "template_declaration":
             signature = flatten(data[comment_owner.start_byte:owner.start_byte].decode()) + " " + signature
+        description = str(doc or leading_comment(comment_owner, data)).strip()
+        excerpt = "" if description else implementation_excerpt(node, data)
         functions.append(Function(qualified, signature, offset + owner.start_point.row + 1,
                                   offset + owner.end_point.row + 1,
-                                  str(doc or leading_comment(comment_owner, data)).strip()))
+                                  description, excerpt))
     return sorted(set(functions), key=lambda fn: (fn.start, fn.end, fn.name, fn.signature))
 
 
@@ -251,8 +270,7 @@ def sources(root: Path, tracked: list[Path]):
     for path in tracked:
         if any(part in BLOCKLIST for part in path.parts):
             continue
-        in_scope = len(path.parts) == 1 or path.parts[0] in SOURCE_ROOTS
-        if not in_scope or any(
+        if any(
             part == "tests" or part.startswith("test_") or re.search(r"\.(test|spec)\.", part)
             for part in path.parts
         ):
@@ -270,24 +288,67 @@ def sources(root: Path, tracked: list[Path]):
             yield path, "javascript", found
 
 
-def usage_index(root: Path, tracked: list[Path]) -> dict[str, list[tuple[Path, int]]]:
-    """Collect candidate call sites in shipped examples and regression fixtures."""
+def usage_index(root: Path, tracked: list[Path], indexed):
+    """Link calls whose absolute Python import resolves to an indexed definition."""
+    symbols = defaultdict(set)
+    for path, _, functions in indexed:
+        if path.suffix != ".py":
+            continue
+        parts = list(path.with_suffix("").parts)
+        if parts[-1] == "__init__":
+            parts.pop()
+        # Repositories use either a top-level package or a src/python package layout.
+        if parts and parts[0] in {"src", "python"}:
+            parts = parts[1:]
+        for fn in functions:
+            if "." not in fn.name:
+                symbols[".".join([*parts, fn.name])].add((path, fn.name))
     calls = defaultdict(list)
     for path in sorted(tracked, key=lambda p: (p.parts[0] != "examples", p)):
-        if path.suffix not in GRAMMARS:
+        if path.suffix != ".py" or not (path.parts[0] == "examples" or "tests" in path.parts):
             continue
-        if path.parts[0] != "examples" and not any(
-            part == "tests" or part.startswith("test_") or ".test." in part for part in path.parts
-        ):
+        tree = ast.parse((root / path).read_text(), filename=str(path))
+        imports = defaultdict(set)
+        shadowed = set()
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for alias in node.names:
+                    binding = alias.asname or alias.name.split(".")[0]
+                    if node not in tree.body or getattr(node, "level", 0):
+                        shadowed.add(binding)
+                    elif isinstance(node, ast.Import):
+                        imports[binding].add(alias.name if alias.asname else binding)
+                    elif alias.name == "*":
+                        continue
+                    else:
+                        imports[binding].add(f"{node.module}.{alias.name}")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                shadowed.add(node.name)
+            elif isinstance(node, ast.arg):
+                shadowed.add(node.arg)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                shadowed.add(node.id)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                shadowed.add(node.name)
+        if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in tree.body):
             continue
         seen = set()
-        for line_no, line in enumerate((root / path).read_text(errors="replace").splitlines(), 1):
-            if re.match(r"\s*(?:async\s+)?def\s|\s*//|\s*# ", line):
+        for node in sorted((n for n in ast.walk(tree) if isinstance(n, ast.Call)), key=lambda n: n.lineno):
+            expr = node.func
+            parts = []
+            while isinstance(expr, ast.Attribute):
+                parts.append(expr.attr)
+                expr = expr.value
+            if not isinstance(expr, ast.Name) or expr.id in shadowed or len(imports[expr.id]) != 1:
                 continue
-            for name in CALL.findall(line):
-                if name not in seen and len(calls[name]) < 3:
-                    calls[name].append((path, line_no))
-                    seen.add(name)
+            imported, = imports[expr.id]
+            qualified = ".".join([imported, *reversed(parts)])
+            targets = symbols.get(qualified, ())
+            if len(targets) == 1 and qualified not in seen:
+                target, = targets
+                if len(calls[target]) < 3:
+                    calls[target].append((path, node.lineno))
+                seen.add(qualified)
     return calls
 
 
@@ -314,9 +375,11 @@ def render_module(output: Path, source: Path, language: str, fns, usage, project
                 # Keep source-native formatting literal, including comment markup.
                 items.append("> " + line if line else ">")
             items.append("")
+        elif fn.excerpt:
+            fence = "~" * max(3, max((len(run) + 1 for run in re.findall(r"~+", fn.excerpt)), default=0))
+            items.extend(["Implementation excerpt", "", f"{fence}{language}", fn.excerpt, fence, ""])
         links = [f"[Source]({source_link})"]
-        name = re.split(r"\.|::", fn.name)[-1]
-        for path, line in usage.get(name, []):
+        for path, line in usage.get((source, fn.name), []):
             links.append(f"[Call site in {path.name}]({relative_source(output, path, line)})")
         items += [" · ".join(links), ""]
     return "\n".join(items).rstrip() + "\n"
@@ -325,7 +388,7 @@ def render_module(output: Path, source: Path, language: str, fns, usage, project
 def build(root: Path, project: str):
     tracked = [Path(raw) for raw in subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0") if raw]
     indexed = [(p, lang, found) for p, lang, found in sources(root, tracked) if found]
-    usage = usage_index(root, tracked)
+    usage = usage_index(root, tracked, indexed)
     pages = {}
     sections = defaultdict(list)
     count = 0
@@ -341,7 +404,7 @@ def build(root: Path, project: str):
         "",
         f"Reference entries for **{count:,}** named functions, methods, and native declarations "
         f"in **{len(indexed)}** first-party source files. Each entry includes a signature and source link. "
-        "Source comments and matching example or test call sites are included where available.",
+        "Descriptions quote source comments. Definitions without comments show a short implementation excerpt where available. Example and test links resolve explicit imports.",
         "",
         "The reference includes internal helpers for contributors. Test definitions, imported fixtures, "
         "vendored dependencies, generated sources and anonymous callbacks are outside this index. "

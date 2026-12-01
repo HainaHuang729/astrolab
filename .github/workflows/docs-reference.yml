@@ -2,6 +2,8 @@ name: Documentation reference
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -18,4 +20,38 @@ jobs:
           cache: pip
           cache-dependency-path: scripts/function-reference-requirements.txt
       - run: python -m pip install -r scripts/function-reference-requirements.txt
+      - run: python -m unittest discover -s scripts -p 'test_function_reference.py'
       - run: python scripts/generate_function_reference.py --project AstroLab --check
+
+  publish-wiki:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.event.repository.has_wiki
+    needs: verify-reference
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: function-wiki-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Synchronize the native function index
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh auth setup-git --hostname github.com
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$current" != "$GITHUB_SHA" ]; then
+            echo "A newer main revision superseded this index."
+            exit 0
+          fi
+          wiki="$RUNNER_TEMP/native-wiki"
+          git clone --depth=1 "https://github.com/${GITHUB_REPOSITORY}.wiki.git" "$wiki"
+          python scripts/render_wiki_index.py "$GITHUB_REPOSITORY" "$wiki/Source-Function-Reference.md"
+          git -C "$wiki" add -- Source-Function-Reference.md
+          if ! git -C "$wiki" diff --cached --quiet; then
+            git -C "$wiki" -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Sync the main function index"
+            git -C "$wiki" push origin HEAD
+          fi

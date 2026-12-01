@@ -48,6 +48,16 @@ def auto_background_samples( data: np.ndarray, grid_x: int = 8, grid_y: int = 6,
 def _apply_bg_correction(data: np.ndarray, model: np.ndarray, correction: str) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+if correction == "divide":
+    out = np.empty_like(data, dtype=np.float32)
+    if data.ndim == 2:
+        med = float(np.median(model))
+…
+~~~
+
 [Source](../../../../../backend/engine/background.py#L121-L142)
 
 ## `abe`
@@ -75,6 +85,16 @@ def dbe( data: np.ndarray, samples: list[dict[str, Any]], sample_radius: int = 1
 ```python
 def build_channel_surface(col: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+if method == "poly" or len(pts) < 4:
+    return _fit_poly_surface(pts, col, w, h, max(1, min(4, int(poly_degree))))
+# Normalize coordinates to [0, 1] for numerically well-conditioned TPS RBF
+pts_norm = np.column_stack([pts[:, 0] / max(w - 1, 1), pts[:, 1] / max(h - 1, 1)])
+…
+~~~
 
 [Source](../../../../../backend/engine/background.py#L182-L201)
 

@@ -8,6 +8,12 @@
 def channels(self) -> int
 ```
 
+Implementation excerpt
+
+~~~python
+return 3 if self.color_id in (SER_RGB, SER_BGR) else 1
+~~~
+
 [Source](../../../../../backend/engine/lucky_imaging.py#L54-L55)
 
 ## `SERHeader.bytes_per_sample`
@@ -15,6 +21,12 @@ def channels(self) -> int
 ```python
 def bytes_per_sample(self) -> int
 ```
+
+Implementation excerpt
+
+~~~python
+return 2 if self.pixel_depth > 8 else 1
+~~~
 
 [Source](../../../../../backend/engine/lucky_imaging.py#L58-L59)
 
@@ -24,6 +36,12 @@ def bytes_per_sample(self) -> int
 def frame_bytes(self) -> int
 ```
 
+Implementation excerpt
+
+~~~python
+return self.image_width * self.image_height * self.channels * self.bytes_per_sample
+~~~
+
 [Source](../../../../../backend/engine/lucky_imaging.py#L62-L63)
 
 ## `parse_ser_header`
@@ -31,6 +49,16 @@ def frame_bytes(self) -> int
 ```python
 def parse_ser_header(raw_178: bytes) -> SERHeader
 ```
+
+Implementation excerpt
+
+~~~python
+if len(raw_178) < SER_HEADER_BYTES:
+    raise ValueError(f"SER 文件头不足 178 字节 (实际 {len(raw_178)}B)")
+file_id = raw_178[:14].decode("ascii", errors="ignore").strip("\x00 ")
+if not file_id.startswith("LUCAM"):
+…
+~~~
 
 [Source](../../../../../backend/engine/lucky_imaging.py#L66-L91)
 
@@ -40,6 +68,16 @@ def parse_ser_header(raw_178: bytes) -> SERHeader
 def build_ser_header_bytes( width: int, height: int, frame_count: int, pixel_depth: int = 16, color_id: int = SER_MONO, observer: str = "AstroLab", instrument: str = "PlanetaryCam", telescope: str = "AppleSilicon-OTA", ) -> bytes
 ```
 
+Implementation excerpt
+
+~~~python
+hdr = bytearray(SER_HEADER_BYTES)
+hdr[:14] = SER_MAGIC.ljust(14, b"\x00")
+struct.pack_into("<7i", hdr, 14, 0, int(color_id), 1, int(width), int(height), int(pixel_depth), int(frame_count))
+hdr[42:82] = observer.encode("ascii", errors="ignore")[:40].ljust(40, b"\x00")
+…
+~~~
+
 [Source](../../../../../backend/engine/lucky_imaging.py#L94-L111)
 
 ## `write_ser_bytes`
@@ -47,6 +85,16 @@ def build_ser_header_bytes( width: int, height: int, frame_count: int, pixel_dep
 ```python
 def write_ser_bytes(frames: Sequence[np.ndarray], pixel_depth: int = 16) -> bytes
 ```
+
+Implementation excerpt
+
+~~~python
+if not frames:
+    raise ValueError("写入 SER 至少需要 1 帧图像")
+first = np.asarray(frames[0], dtype=np.float32)
+h, w = first.shape[:2]
+…
+~~~
 
 [Source](../../../../../backend/engine/lucky_imaging.py#L114-L129)
 
@@ -56,6 +104,15 @@ def write_ser_bytes(frames: Sequence[np.ndarray], pixel_depth: int = 16) -> byte
 def write_ser_file(path: str | Path, frames: Sequence[np.ndarray], pixel_depth: int = 16) -> Path
 ```
 
+Implementation excerpt
+
+~~~python
+dst = Path(path)
+dst.parent.mkdir(parents=True, exist_ok=True)
+dst.write_bytes(write_ser_bytes(frames, pixel_depth=pixel_depth))
+return dst
+~~~
+
 [Source](../../../../../backend/engine/lucky_imaging.py#L132-L136) · [Call site in test_v95.py](../../../../../backend/tests/test_v95.py#L47)
 
 ## `SERSequenceReader.__init__`
@@ -63,6 +120,16 @@ def write_ser_file(path: str | Path, frames: Sequence[np.ndarray], pixel_depth: 
 ```python
 def __init__(self, source: str | Path | bytes, debayer_cfa: bool = True) -> None
 ```
+
+Implementation excerpt
+
+~~~python
+self.debayer_cfa = debayer_cfa
+if isinstance(source, (str, Path)):
+    p = Path(source)
+    with open(p, "rb") as fp:
+…
+~~~
 
 [Source](../../../../../backend/engine/lucky_imaging.py#L142-L167)
 
@@ -72,6 +139,12 @@ def __init__(self, source: str | Path | bytes, debayer_cfa: bool = True) -> None
 def __len__(self) -> int
 ```
 
+Implementation excerpt
+
+~~~python
+return self.header.frame_count
+~~~
+
 [Source](../../../../../backend/engine/lucky_imaging.py#L169-L170)
 
 ## `SERSequenceReader.get_frame`
@@ -80,13 +153,30 @@ def __len__(self) -> int
 def get_frame(self, index: int) -> np.ndarray
 ```
 
-[Source](../../../../../backend/engine/lucky_imaging.py#L172-L188) · [Call site in test_v95.py](../../../../../backend/tests/test_v95.py#L52)
+Implementation excerpt
+
+~~~python
+raw = self._mmap[index]
+scale = 65535.0 if self.header.pixel_depth > 8 else 255.0
+cid = self.header.color_id
+if self.debayer_cfa and cid in (SER_BAYER_RGGB, SER_BAYER_BGGR, SER_BAYER_GRBG, SER_BAYER_GBRG):
+…
+~~~
+
+[Source](../../../../../backend/engine/lucky_imaging.py#L172-L188)
 
 ## `SERSequenceReader.read_all`
 
 ```python
 def read_all(self, max_frames: int | None = None) -> list[np.ndarray]
 ```
+
+Implementation excerpt
+
+~~~python
+n = len(self) if max_frames is None else min(len(self), int(max_frames))
+return [self.get_frame(i) for i in range(n)]
+~~~
 
 [Source](../../../../../backend/engine/lucky_imaging.py#L190-L192)
 
@@ -96,6 +186,16 @@ def read_all(self, max_frames: int | None = None) -> list[np.ndarray]
 def load_video_frames(path: str | Path, max_frames: int = 300) -> list[np.ndarray]
 ```
 
+Implementation excerpt
+
+~~~python
+cap = cv2.VideoCapture(str(path))
+if not cap.isOpened():
+    raise ValueError(f"无法打开行星视频流: {path}")
+frames: list[np.ndarray] = []
+…
+~~~
+
 [Source](../../../../../backend/engine/lucky_imaging.py#L195-L210)
 
 ## `_to_lum`
@@ -103,6 +203,14 @@ def load_video_frames(path: str | Path, max_frames: int = 300) -> list[np.ndarra
 ```python
 def _to_lum(img: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+if img.ndim == 2:
+    return img.astype(np.float32, copy=False)
+return (0.2126 * img[..., 0] + 0.7152 * img[..., 1] + 0.0722 * img[..., 2]).astype(np.float32)
+~~~
 
 [Source](../../../../../backend/engine/lucky_imaging.py#L213-L216)
 
@@ -131,6 +239,15 @@ def score_frame_sharpness(img: np.ndarray) -> float
 ```python
 def rank_and_select_lucky_frames( frames: Sequence[np.ndarray], keep_fraction: float = 0.30, ) -> tuple[list[int], list[float]]
 ```
+
+Implementation excerpt
+
+~~~python
+scores = [score_frame_sharpness(f) for f in frames]
+n_keep = max(1, min(len(frames), int(round(len(frames) * float(np.clip(keep_fraction, 0.05, 1.0))))))
+ranked = sorted(range(len(frames)), key=lambda i: scores[i], reverse=True)
+return ranked[:n_keep], scores
+~~~
 
 [Source](../../../../../backend/engine/lucky_imaging.py#L237-L244)
 

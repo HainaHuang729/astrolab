@@ -41,6 +41,14 @@ def fft_notch_filter( data: np.ndarray, auto_detect: bool = True, threshold_sigm
 def add_notch(py: int, px: int, radius: float) -> None
 ```
 
+Implementation excerpt
+
+~~~python
+coordinate = (py % h, px % w)
+conjugate = ((2 * cy - py) % h, (2 * cx - px) % w)
+notches[min(coordinate, conjugate)] = radius
+~~~
+
 [Source](../../../../../backend/engine/fft_filter.py#L123-L126)
 
 ## `render_fft_spectrum_png`

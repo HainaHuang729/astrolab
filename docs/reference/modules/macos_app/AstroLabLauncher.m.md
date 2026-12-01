@@ -8,6 +8,16 @@
 static int findFreeLocalPort(void)
 ```
 
+Implementation excerpt
+
+~~~objectivec
+for (int preferred = 8766; preferred < 8790; preferred++) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) continue;
+    int yes = 1;
+…
+~~~
+
 [Source](../../../../macos_app/AstroLabLauncher.m#L12-L41)
 
 ## `resolvePythonExecutable`
@@ -15,6 +25,16 @@ static int findFreeLocalPort(void)
 ```objectivec
 static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<NSString *, NSString *> *envOut)
 ```
+
+Implementation excerpt
+
+~~~objectivec
+NSFileManager *fm = [NSFileManager defaultManager];
+NSString *appRoot = [resDir stringByAppendingPathComponent:@"app"];
+NSString *bundledRtHome = [resDir stringByAppendingPathComponent:@"python_runtime"];
+NSString *bundledRtPy = [bundledRtHome stringByAppendingPathComponent:@"bin/python3"];
+…
+~~~
 
 [Source](../../../../macos_app/AstroLabLauncher.m#L43-L94)
 
@@ -136,4 +156,14 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 int main(int argc, const char *argv[])
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L336-L373) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)
+Implementation excerpt
+
+~~~objectivec
+@autoreleasepool {
+    // Support direct CLI smoke test (`AstroLab --clean-smoke-test`)
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--clean-smoke-test") == 0 || strcmp(argv[i], "--help") == 0) {
+…
+~~~
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L336-L373)

@@ -8,4 +8,14 @@
 async function main()
 ```
 
-[Source](../../../../scripts/verify_v90_playwright.mjs#L13-L102) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)
+Implementation excerpt
+
+~~~javascript
+let chromium;
+try {
+  ({ chromium } = await import("playwright"));
+} catch (_) {
+…
+~~~
+
+[Source](../../../../scripts/verify_v90_playwright.mjs#L13-L107)

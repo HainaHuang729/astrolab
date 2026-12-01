@@ -8,6 +8,16 @@
 def _winsorized_sigma_clip_numba( flat_stack: np.ndarray, # shape (N, P) weights: np.ndarray, # shape (N,) sigma_low: float, sigma_high: float, max_iters: int, ) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+n_frames, n_pix = flat_stack.shape
+out = np.empty(n_pix, dtype=np.float32)
+
+for p in prange(n_pix):
+…
+~~~
+
 [Source](../../../../../backend/engine/accel.py#L23-L130)
 
 ## `_esd_clip_numba`
@@ -15,6 +25,16 @@ def _winsorized_sigma_clip_numba( flat_stack: np.ndarray, # shape (N, P) weights
 ```python
 def _esd_clip_numba( flat_stack: np.ndarray, # (N, P) weights: np.ndarray, # (N,) max_out: int, lambdas: np.ndarray, # (max_out,) ) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+n_frames, n_pix = flat_stack.shape
+out = np.empty(n_pix, dtype=np.float32)
+
+for p in prange(n_pix):
+…
+~~~
 
 [Source](../../../../../backend/engine/accel.py#L134-L209)
 
@@ -24,6 +44,16 @@ def _esd_clip_numba( flat_stack: np.ndarray, # (N, P) weights: np.ndarray, # (N,
 def _linear_fit_clip_numba( flat_stack: np.ndarray, # (N, P) weights: np.ndarray, # (N,) sigma_low: float, sigma_high: float, ) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+n_frames, n_pix = flat_stack.shape
+out = np.empty(n_pix, dtype=np.float32)
+
+t_axis = np.empty(n_frames, dtype=np.float64)
+…
+~~~
+
 [Source](../../../../../backend/engine/accel.py#L212-L319)
 
 ## `_reflect_idx`
@@ -31,6 +61,16 @@ def _linear_fit_clip_numba( flat_stack: np.ndarray, # (N, P) weights: np.ndarray
 ```python
 def _reflect_idx(idx: int, n: int) -> int
 ```
+
+Implementation excerpt
+
+~~~python
+if n <= 1:
+    return 0
+while idx < 0 or idx >= n:
+    if idx < 0:
+…
+~~~
 
 [Source](../../../../../backend/engine/accel.py#L322-L330)
 
@@ -40,6 +80,16 @@ def _reflect_idx(idx: int, n: int) -> int
 def _atrous_b3_smooth_numba(plane: np.ndarray, step: int) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+h, w = plane.shape
+horiz = np.empty((h, w), dtype=np.float32)
+out = np.empty((h, w), dtype=np.float32)
+s2 = 2 * step
+…
+~~~
+
 [Source](../../../../../backend/engine/accel.py#L333-L367)
 
 ## `_tv_chambolle_numba`
@@ -47,6 +97,16 @@ def _atrous_b3_smooth_numba(plane: np.ndarray, step: int) -> np.ndarray
 ```python
 def _tv_chambolle_numba(plane: np.ndarray, weight: float, max_iter: int) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+h, w = plane.shape
+py = np.zeros((h, w), dtype=np.float64)
+px = np.zeros((h, w), dtype=np.float64)
+div = np.zeros((h, w), dtype=np.float64)
+…
+~~~
 
 [Source](../../../../../backend/engine/accel.py#L370-L406)
 

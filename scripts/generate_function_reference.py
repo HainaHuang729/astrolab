@@ -252,7 +252,8 @@ def enumerate_functions(data: bytes, suffix: str, offset: int = 0) -> list[Funct
             local_name = "".join(selector)
         qualified = ".".join(part for part in (scope(owner, namespaces, data), local_name) if part)
         comment_owner = owner
-        parents = {"decorated_definition", "export_statement", "lexical_declaration", "template_declaration"}
+        parents = {"decorated_definition", "export_statement", "implementation_definition",
+                   "lexical_declaration", "template_declaration"}
         while comment_owner.parent is not None and comment_owner.parent.type in parents:
             comment_owner = comment_owner.parent
         signature = heading_text(node, owner, data)

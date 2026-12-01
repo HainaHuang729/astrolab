@@ -38,6 +38,19 @@ class FunctionReferenceTests(unittest.TestCase):
         function, = enumerate_functions(b"def twice(x):\n    return 2 * x\n", ".py")
         self.assertEqual(function.excerpt, "return 2 * x")
 
+    def test_objc_method_uses_its_own_source_comment(self):
+        source = b"""@implementation Studio
+// Queue a Finder request.
+- (void)open:(id)sender {}
+// Close the backend.
+- (void)stop {}
+@end
+"""
+        methods = enumerate_functions(source, ".m")
+        self.assertEqual([(method.name, method.doc) for method in methods],
+                         [("Studio.open:", "Queue a Finder request."),
+                          ("Studio.stop", "Close the backend.")])
+
     def test_native_index_resolves_relative_links(self):
         index = "[Doc](../Documentation.md)\n[Example](../examples/README.md)\n[A](modules/a.py.md)\n"
         base = "https://github.com/owner/repo/blob/main/docs/"

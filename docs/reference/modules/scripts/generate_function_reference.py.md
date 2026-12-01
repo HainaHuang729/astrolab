@@ -192,7 +192,7 @@ queue = [tree.root_node]
 …
 ~~~
 
-[Source](../../../../scripts/generate_function_reference.py#L207-L266)
+[Source](../../../../scripts/generate_function_reference.py#L207-L267)
 
 ## `sources`
 
@@ -210,7 +210,7 @@ for path in tracked:
 …
 ~~~
 
-[Source](../../../../scripts/generate_function_reference.py#L269-L288)
+[Source](../../../../scripts/generate_function_reference.py#L270-L289)
 
 ## `usage_index`
 
@@ -220,7 +220,7 @@ def usage_index(root: Path, tracked: list[Path], indexed)
 
 > Link calls whose absolute Python import resolves to an indexed definition.
 
-[Source](../../../../scripts/generate_function_reference.py#L291-L352)
+[Source](../../../../scripts/generate_function_reference.py#L292-L353)
 
 ## `relative_source`
 
@@ -236,7 +236,7 @@ lines = f"#L{start}-L{end}" if end and end > start else f"#L{start}"
 return location + lines
 ~~~
 
-[Source](../../../../scripts/generate_function_reference.py#L355-L358)
+[Source](../../../../scripts/generate_function_reference.py#L356-L359)
 
 ## `render_module`
 
@@ -254,7 +254,7 @@ items = [
 …
 ~~~
 
-[Source](../../../../scripts/generate_function_reference.py#L361-L385)
+[Source](../../../../scripts/generate_function_reference.py#L362-L386)
 
 ## `build`
 
@@ -272,7 +272,7 @@ pages = {}
 …
 ~~~
 
-[Source](../../../../scripts/generate_function_reference.py#L388-L422)
+[Source](../../../../scripts/generate_function_reference.py#L389-L423)
 
 ## `main`
 
@@ -290,4 +290,4 @@ args = cli.parse_args()
 …
 ~~~
 
-[Source](../../../../scripts/generate_function_reference.py#L425-L445)
+[Source](../../../../scripts/generate_function_reference.py#L426-L446)

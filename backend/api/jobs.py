@@ -170,13 +170,16 @@ def submit_async_job(req: JobSubmitRequest) -> dict[str, Any]:
                 input_copy,
                 task=str(p.get("task", "starless")),
                 model_name=str(p.get("model_name", "builtin")),
-                tile_size=int(p.get("tile_size", 256)),
-                overlap=int(p.get("overlap", 32)),
+                tile_size=int(p["tile_size"]) if p.get("tile_size") is not None else None,
+                overlap=int(p["overlap"]) if p.get("overlap") is not None else None,
                 blend_amount=float(p.get("blend_amount", 1.0)),
                 prefer_coreml=bool(p.get("prefer_coreml", True)),
                 pre_stretch=bool(p.get("pre_stretch", False)),
                 profile=p.get("profile"),
                 target_bg=float(p.get("target_bg", 0.22)),
+                cond_vec=p.get("cond_vec"),
+                guard_margin=int(p["guard_margin"]) if p.get("guard_margin") is not None else None,
+                auto_linear_norm=p.get("auto_linear_norm"),
             )
             ctx.report(0.92, "合并推理分块并提交历史", doc.name)
             if p.get("create_new"):

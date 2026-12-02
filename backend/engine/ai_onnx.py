@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 from scipy.ndimage import median_filter
 
 import numpy as np
@@ -95,6 +96,43 @@ AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "target_bg": 0.22,
         "two_stage_residual": True,
     },
+    "openastroai_denoise": {
+        "label": "OpenAstroAI Denoise v1.0 (测光保真降噪)",
+        "task": "denoise",
+        "tile_size": 512,
+        "overlap": 32,
+        "guard_margin": 0,
+        "pre_stretch": False,
+        "auto_linear_norm": True,
+        "cond_input_name": "cond",
+        "default_cond": [1.0, 0.5],
+        "prefer_coreml_ep": False,
+        "default_filename": "AstroDenoiseNAFNet_fp32.onnx",
+    },
+    "openastroai_starsep": {
+        "label": "OpenAstroAI StarSep v1.0 (严格可逆去星/星系保护)",
+        "task": "starless",
+        "tile_size": 512,
+        "overlap": 96,
+        "guard_margin": 0,
+        "pre_stretch": False,
+        "auto_linear_norm": True,
+        "prefer_coreml_ep": False,
+        "default_filename": "AstroStarSepNet_fp32.onnx",
+    },
+    "openastroai_deconv": {
+        "label": "OpenAstroAI Deconv v1.0 (空变彗差反卷积)",
+        "task": "deconv",
+        "tile_size": 640,
+        "overlap": 256,
+        "guard_margin": 96,
+        "pre_stretch": False,
+        "auto_linear_norm": True,
+        "cond_input_name": "cond_vec",
+        "default_cond": [1.0, 0.85, 0.65],
+        "prefer_coreml_ep": False,
+        "default_filename": "AstroDeconvNAFNet_fp32.onnx",
+    },
 }
 
 EXTERNAL_AI_MANIFESTS: dict[str, dict[str, Any]] = {}
@@ -118,8 +156,13 @@ def register_external_ai_manifest(spec: dict[str, Any], base_dir: Path | None = 
         "task": str(spec.get("task", "custom")),
         "tile_size": max(32, int(spec.get("tile_size", 256))),
         "overlap": max(8, int(spec.get("overlap", 48))),
+        "guard_margin": max(0, int(spec.get("guard_margin", 0))),
         "pre_stretch": bool(spec.get("pre_stretch", False)),
+        "auto_linear_norm": bool(spec.get("auto_linear_norm", False)),
         "target_bg": float(spec.get("target_bg", 0.22)),
+        "cond_input_name": spec.get("cond_input_name"),
+        "default_cond": list(spec["default_cond"]) if spec.get("default_cond") is not None else None,
+        "prefer_coreml_ep": bool(spec.get("prefer_coreml_ep", True)),
         "residual_mode": str(spec.get("residual_mode", "direct")),
         "version": str(spec.get("version", "1.0.0")),
         "onnx_path": str(onnx_path),
@@ -204,9 +247,122 @@ def build_minimal_onnx_test_model(channels: int = 3) -> bytes:
     return model
 
 
-def _tile_weight_1d(length: int, overlap: int, is_start: bool, is_end: bool) -> np.ndarray:
+def _clipped_stats(arr: np.ndarray, *, n_iter: int = 3, sigma_clip: float = 3.0) -> tuple[float, float]:
+    vals = arr[np.isfinite(arr)]
+    if vals.size == 0:
+        return 0.0, 0.0
+    for _ in range(max(1, int(n_iter))):
+        med = float(np.median(vals))
+        mad = float(np.median(np.abs(vals - med)))
+        sigma = 1.4826 * mad
+        if sigma <= 0.0:
+            break
+        keep = np.abs(vals - med) <= float(sigma_clip) * sigma
+        if not np.any(keep) or int(np.sum(keep)) == vals.size:
+            break
+        vals = vals[keep]
+    bg = float(np.median(vals))
+    sigma_final = 1.4826 * float(np.median(np.abs(vals - bg)))
+    if sigma_final <= 0.0:
+        sigma_final = float(np.std(vals))
+    return bg, sigma_final
+
+
+def _estimate_dark_sky_stats(
+    channel_2d: np.ndarray,
+    *,
+    n_iter: int = 3,
+    sigma_clip: float = 3.0,
+    grid_size: int = 8,
+) -> tuple[float, float]:
+    """Estimate dark-sky background and MAD sigma using lowest-quartile blocks."""
+    arr = np.asarray(channel_2d, dtype=np.float64)
+    if arr.ndim == 2 and grid_size > 1 and min(arr.shape) >= 128:
+        h, w = arr.shape
+        bh = max(16, h // int(grid_size))
+        bw = max(16, w // int(grid_size))
+        meds: list[float] = []
+        sigs: list[float] = []
+        for y in range(0, h - bh + 1, bh):
+            for x in range(0, w - bw + 1, bw):
+                tile = arr[y : y + bh, x : x + bw]
+                if not np.any(np.isfinite(tile)):
+                    continue
+                m, s = _clipped_stats(tile, n_iter=n_iter, sigma_clip=sigma_clip)
+                meds.append(m)
+                sigs.append(s)
+        if meds:
+            order = np.argsort(meds)
+            k = max(1, len(order) // 4)
+            low_meds = [meds[i] for i in order[:k]]
+            low_sigs = [sigs[i] for i in order[:k]]
+            sig_med = float(np.median(low_sigs))
+            if sig_med > 0.0:
+                return float(np.median(low_meds)), sig_med
+    return _clipped_stats(arr, n_iter=n_iter, sigma_clip=sigma_clip)
+
+
+def _normalize_linear_for_ai(
+    work: np.ndarray,
+    *,
+    target_pedestal: float = 0.05,
+    target_p995: float = 1.0,
+    max_sky_sigma: float = 0.03,
+) -> tuple[np.ndarray, list[tuple[float, float]]]:
+    """Normalize ``(H, W)`` or ``(H, W, C)`` float32 linear data into OpenAstroAI domain."""
+    arr = np.asarray(work, dtype=np.float64)
+    was_2d = arr.ndim == 2
+    hwc = arr[:, :, np.newaxis] if was_2d else arr
+    out = np.empty_like(hwc, dtype=np.float32)
+    params: list[tuple[float, float]] = []
+    for c in range(hwc.shape[2]):
+        ch = hwc[:, :, c]
+        bg, sig = _estimate_dark_sky_stats(ch)
+        p995 = float(np.percentile(ch - bg, 99.5))
+        scale = max(p995 / float(target_p995), sig / float(max_sky_sigma), 1e-6)
+        out[:, :, c] = ((ch - bg) / scale + float(target_pedestal)).astype(np.float32)
+        params.append((bg, scale))
+    return (out[:, :, 0] if was_2d else out), params
+
+
+def _denormalize_linear_from_ai(
+    restored: np.ndarray,
+    params: list[tuple[float, float]],
+    *,
+    target_pedestal: float = 0.05,
+) -> np.ndarray:
+    """Invert :func:`_normalize_linear_for_ai` back into native normalized [0, 1] scale."""
+    arr = np.asarray(restored, dtype=np.float64)
+    was_2d = arr.ndim == 2
+    hwc = arr[:, :, np.newaxis] if was_2d else arr
+    out = np.empty_like(hwc, dtype=np.float32)
+    for c, (bg, scale) in enumerate(params):
+        out[:, :, c] = ((hwc[:, :, c] - float(target_pedestal)) * scale + bg).astype(np.float32)
+    return out[:, :, 0] if was_2d else out
+
+
+def _tile_weight_1d(
+    length: int,
+    overlap: int,
+    is_start: bool,
+    is_end: bool,
+    guard_margin: int = 0,
+) -> np.ndarray:
     w = np.ones(length, dtype=np.float64)
+    gm = max(0, int(guard_margin))
     ov = min(int(overlap), length // 2)
+    if gm > 0:
+        if 2 * gm >= ov:
+            raise ValueError(f"2 * guard_margin ({2 * gm}) must be < overlap ({ov})")
+        w[:gm] = 0.0
+        w[-gm:] = 0.0
+        eff = ov - 2 * gm
+        ramp = np.maximum(1e-6, 0.5 * (1.0 - np.cos(np.pi * np.arange(1, eff + 1, dtype=np.float64) / (eff + 1))))
+        if not is_start:
+            w[gm : ov - gm] = ramp
+        if not is_end:
+            w[length - ov + gm : length - gm] = ramp[::-1]
+        return w
     if ov <= 0:
         return w
     t = np.linspace(0.0, 1.0, ov, dtype=np.float64)
@@ -237,20 +393,26 @@ def tiled_blend_apply(
     tile_fn: Callable[[np.ndarray], np.ndarray],
     tile_size: int = 256,
     overlap: int = 32,
+    guard_margin: int = 0,
+    clip_output: bool = True,
 ) -> tuple[np.ndarray, int]:
-    """Run arbitrary tile_fn over overlapping tiles and feather-blend back into float32 [0, 1]."""
-    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    """Run arbitrary tile_fn over overlapping tiles and feather-blend back into float32."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0) if clip_output else data.astype(np.float32, copy=False)
     h, w = work.shape[:2]
     ts = max(32, int(tile_size))
-    ov = max(8, min(ts // 3, int(overlap)))
+    gm = max(0, int(guard_margin))
+    max_ov = (ts // 2 - 1) if gm > 0 else (ts // 3)
+    ov = max(8, min(max_ov, int(overlap)))
+    if gm > 0 and 2 * gm >= ov:
+        raise ValueError(f"guard_margin ({gm}) must satisfy 2 * guard_margin < overlap ({ov})")
 
-    pad_h = max(0, ts - h)
-    pad_w = max(0, ts - w)
-    if pad_h > 0 or pad_w > 0:
+    pad_h = max(0, ts - (h + 2 * gm))
+    pad_w = max(0, ts - (w + 2 * gm))
+    if gm > 0 or pad_h > 0 or pad_w > 0:
         if work.ndim == 2:
-            padded = np.pad(work, ((0, pad_h), (0, pad_w)), mode="reflect")
+            padded = np.pad(work, ((gm, gm + pad_h), (gm, gm + pad_w)), mode="reflect")
         else:
-            padded = np.pad(work, ((0, pad_h), (0, pad_w), (0, 0)), mode="reflect")
+            padded = np.pad(work, ((gm, gm + pad_h), (gm, gm + pad_w), (0, 0)), mode="reflect")
     else:
         padded = work
 
@@ -274,7 +436,7 @@ def tiled_blend_apply(
     for y0 in ys:
         is_top = y0 == 0
         is_bot = y0 + ts >= ph
-        wy = _tile_weight_1d(ts, ov, is_top, is_bot)
+        wy = _tile_weight_1d(ts, ov, is_top, is_bot, guard_margin=gm)
         for x0 in xs:
             check_cancel()
             report_job_progress(
@@ -284,11 +446,12 @@ def tiled_blend_apply(
             )
             is_left = x0 == 0
             is_right = x0 + ts >= pw
-            wx = _tile_weight_1d(ts, ov, is_left, is_right)
+            wx = _tile_weight_1d(ts, ov, is_left, is_right, guard_margin=gm)
             win = np.outer(wy, wx)
 
             tile = padded[y0 : y0 + ts, x0 : x0 + ts]
-            out_tile = np.clip(tile_fn(tile).astype(np.float64), 0.0, 1.0)
+            raw_tile = tile_fn(tile).astype(np.float64)
+            out_tile = np.clip(raw_tile, 0.0, 1.0) if clip_output else raw_tile
             if out_tile.ndim == 3:
                 acc[y0 : y0 + ts, x0 : x0 + ts] += out_tile * win[..., np.newaxis]
             else:
@@ -297,8 +460,11 @@ def tiled_blend_apply(
             tiles_run += 1
 
     denom = w_sum[..., np.newaxis] if padded.ndim == 3 else w_sum
-    merged = np.clip(acc / np.maximum(denom, 1e-8), 0.0, 1.0).astype(np.float32)
-    return merged[:h, :w], tiles_run
+    merged = acc / np.maximum(denom, 1e-8)
+    if clip_output:
+        merged = np.clip(merged, 0.0, 1.0)
+    cropped = merged[gm : gm + h, gm : gm + w].astype(np.float32)
+    return cropped, tiles_run
 
 
 def get_onnx_runtime_info() -> dict[str, Any]:
@@ -378,6 +544,23 @@ def save_onnx_model(filename: str, raw_bytes: bytes) -> dict[str, Any]:
     }
 
 
+def _build_cond_batch(cond_meta: Any, cond_vec: Sequence[float] | None, batch_size: int) -> np.ndarray:
+    c_shape = list(cond_meta.shape)
+    inferred_dim = int(c_shape[1]) if (len(c_shape) >= 2 and isinstance(c_shape[1], int)) else None
+    if cond_vec is not None:
+        vals = [float(v) for v in cond_vec]
+    elif inferred_dim == 2:
+        vals = [1.0, 0.5]
+    elif inferred_dim == 3:
+        vals = [1.0, 0.85, 0.65]
+    elif inferred_dim is not None and inferred_dim > 0:
+        vals = [1.0] * inferred_dim
+    else:
+        vals = [1.0]
+    row = np.array([vals], dtype=np.float32)
+    return np.repeat(row, batch_size, axis=0)
+
+
 def run_onnx_tiled(
     data: np.ndarray,
     model_source: bytes | str | Path,
@@ -387,8 +570,13 @@ def run_onnx_tiled(
     blend_amount: float = 1.0,
     pre_stretch: bool = False,
     target_bg: float = 0.22,
+    guard_margin: int = 0,
+    auto_linear_norm: bool = False,
+    cond_vec: Sequence[float] | None = None,
+    cond_input_name: str | None = None,
+    per_channel_mono: bool = True,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Run tiled float32 inference using an ONNX model with optional CoreML acceleration & invertible MTF pre-stretch."""
+    """Run tiled float32 inference using an ONNX model with optional CoreML acceleration & invertible normalization."""
     from backend.engine.stf import (
         apply_stf_params,
         compute_invertible_prestretch_params,
@@ -397,14 +585,28 @@ def run_onnx_tiled(
 
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
     ps_params: dict[str, list[float]] | None = None
+    norm_params: list[tuple[float, float]] | None = None
     infer_input = work
-    if pre_stretch:
+    if auto_linear_norm:
+        infer_input, norm_params = _normalize_linear_for_ai(work)
+    elif pre_stretch:
         ps_params = compute_invertible_prestretch_params(work, target_bg=target_bg, linked=True)
         infer_input = apply_stf_params(work, ps_params)
 
     sess, active_provider = _open_session(model_source, prefer_coreml=prefer_coreml)
-    inp_meta = sess.get_inputs()[0]
+    inputs_meta = sess.get_inputs()
+    inp_meta = inputs_meta[0]
     out_meta = sess.get_outputs()[0]
+    cond_meta: Any = None
+    if len(inputs_meta) > 1:
+        if cond_input_name:
+            for item in inputs_meta[1:]:
+                if item.name == cond_input_name:
+                    cond_meta = item
+                    break
+        if cond_meta is None:
+            cond_meta = inputs_meta[1]
+
     in_shape = list(inp_meta.shape)
 
     # Detect layout (NCHW vs NHWC) and fixed spatial size if non-dynamic
@@ -427,6 +629,25 @@ def run_onnx_tiled(
 
     def _infer_tile(tile: np.ndarray) -> np.ndarray:
         was_mono = tile.ndim == 2
+        if expected_c == 1 and not was_mono and per_channel_mono:
+            # Run each RGB channel independently in one batched ORT pass to preserve chromaticity
+            n_ch = tile.shape[2]
+            if layout == "NCHW":
+                arr = np.transpose(tile, (2, 0, 1))[:, np.newaxis, :, :].astype(np.float32)
+            else:
+                arr = np.transpose(tile, (2, 0, 1))[:, :, :, np.newaxis].astype(np.float32)
+            feed: dict[str, Any] = {inp_meta.name: arr}
+            if cond_meta is not None:
+                feed[cond_meta.name] = _build_cond_batch(cond_meta, cond_vec, n_ch)
+            pred = sess.run([out_meta.name], feed)[0]
+            if layout == "NCHW":
+                out_arr = np.transpose(pred[:, 0, :, :], (1, 2, 0))
+            else:
+                out_arr = np.transpose(pred[:, :, :, 0], (1, 2, 0))
+            if not auto_linear_norm:
+                out_arr = np.clip(out_arr, 0.0, 1.0)
+            return out_arr.astype(np.float32, copy=False)
+
         t_in = tile
         if expected_c == 3 and was_mono:
             t_in = np.repeat(t_in[..., np.newaxis], 3, axis=2)
@@ -446,7 +667,10 @@ def run_onnx_tiled(
                 else t_in[np.newaxis, :, :, :]
             ).astype(np.float32)
 
-        pred = sess.run([out_meta.name], {inp_meta.name: arr})[0]
+        feed = {inp_meta.name: arr}
+        if cond_meta is not None:
+            feed[cond_meta.name] = _build_cond_batch(cond_meta, cond_vec, 1)
+        pred = sess.run([out_meta.name], feed)[0]
         if layout == "NCHW":
             out_arr = np.transpose(pred[0], (1, 2, 0)) if pred.ndim == 4 else pred[0]
         else:
@@ -458,10 +682,21 @@ def run_onnx_tiled(
             out_arr = (0.2126 * out_arr[..., 0] + 0.7152 * out_arr[..., 1] + 0.0722 * out_arr[..., 2]).astype(np.float32)
         elif not was_mono and out_arr.ndim == 2:
             out_arr = np.repeat(out_arr[..., np.newaxis], 3, axis=2)
-        return np.clip(out_arr.astype(np.float32, copy=False), 0.0, 1.0)
+        if not auto_linear_norm:
+            out_arr = np.clip(out_arr, 0.0, 1.0)
+        return out_arr.astype(np.float32, copy=False)
 
-    merged, tiles_run = tiled_blend_apply(infer_input, _infer_tile, tile_size=eff_ts, overlap=overlap)
-    if ps_params is not None:
+    merged, tiles_run = tiled_blend_apply(
+        infer_input,
+        _infer_tile,
+        tile_size=eff_ts,
+        overlap=overlap,
+        guard_margin=guard_margin,
+        clip_output=not auto_linear_norm,
+    )
+    if norm_params is not None:
+        merged = np.clip(_denormalize_linear_from_ai(merged, norm_params), 0.0, 1.0).astype(np.float32)
+    elif ps_params is not None:
         merged = inverse_stf_params(merged, ps_params)
     amt = float(np.clip(blend_amount, 0.0, 1.0))
     blended = np.clip(work * (1.0 - amt) + merged * amt, 0.0, 1.0).astype(np.float32)
@@ -471,9 +706,14 @@ def run_onnx_tiled(
         "layout": layout,
         "tile_size": eff_ts,
         "overlap": int(overlap),
+        "guard_margin": int(guard_margin),
         "tiles_run": tiles_run,
-        "pre_stretch": bool(pre_stretch),
+        "pre_stretch": bool(pre_stretch and not auto_linear_norm),
+        "auto_linear_norm": bool(auto_linear_norm),
+        "per_channel_mono": bool(per_channel_mono),
     }
+    if cond_meta is not None:
+        meta["cond_vec"] = [float(v) for v in _build_cond_batch(cond_meta, cond_vec, 1)[0]]
     if ps_params is not None:
         meta["pre_stretch_midtones"] = ps_params["midtones"]
     return blended, meta
@@ -483,15 +723,18 @@ def run_ai_task(
     data: np.ndarray,
     task: str = "starless",
     model_name: str = "builtin",
-    tile_size: int = 256,
-    overlap: int = 32,
+    tile_size: int | None = None,
+    overlap: int | None = None,
     blend_amount: float = 1.0,
     prefer_coreml: bool = True,
     pre_stretch: bool = False,
     profile: str | None = None,
     target_bg: float = 0.22,
+    cond_vec: Sequence[float] | None = None,
+    guard_margin: int | None = None,
+    auto_linear_norm: bool | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Run local ONNX tiled inference or builtin tiled AI-parity engine with optional invertible MTF pre-stretch."""
+    """Run local ONNX tiled inference or builtin physical fallback engine."""
     from backend.engine.stf import (
         apply_stf_params,
         compute_invertible_prestretch_params,
@@ -499,13 +742,13 @@ def run_ai_task(
     )
 
     discover_external_ai_manifests()
+    prof = AI_MODEL_PROFILES.get(profile) if profile else None
     eff_task = task
     eff_pre = pre_stretch
     eff_bg = target_bg
     two_stage = False
     ext_onnx_path: str | None = None
-    if profile and profile in AI_MODEL_PROFILES:
-        prof = AI_MODEL_PROFILES[profile]
+    if prof is not None:
         eff_task = str(prof.get("task", task or "starless"))
         if not pre_stretch:
             eff_pre = bool(prof.get("pre_stretch", False))
@@ -514,10 +757,27 @@ def run_ai_task(
         if prof.get("onnx_path"):
             ext_onnx_path = str(prof["onnx_path"])
 
+    eff_ts = int(tile_size) if tile_size is not None else int(prof.get("tile_size", 256) if prof else 256)
+    eff_ov = int(overlap) if overlap is not None else int(prof.get("overlap", 32) if prof else 32)
+    eff_gm = int(guard_margin) if guard_margin is not None else int(prof.get("guard_margin", 0) if prof else 0)
+    eff_auto_norm = bool(auto_linear_norm) if auto_linear_norm is not None else bool(prof.get("auto_linear_norm", False) if prof else False)
+    eff_cond = (
+        [float(v) for v in cond_vec]
+        if cond_vec is not None
+        else (list(prof["default_cond"]) if prof and prof.get("default_cond") is not None else None)
+    )
+    eff_cond_name = str(prof["cond_input_name"]) if prof and prof.get("cond_input_name") else None
+    eff_prefer_coreml = prefer_coreml if (prof is None or "prefer_coreml_ep" not in prof) else bool(prof["prefer_coreml_ep"])
+
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
     mname = (model_name or "builtin").strip()
     if ext_onnx_path and mname == "builtin" and Path(ext_onnx_path).exists():
         mname = ext_onnx_path
+    elif mname == "builtin" and prof and prof.get("default_filename"):
+        cand_path = MODEL_DIR / str(prof["default_filename"])
+        if cand_path.exists():
+            mname = str(cand_path)
+
     if mname and mname != "builtin":
         mpath = Path(mname)
         if not mpath.exists():
@@ -527,18 +787,48 @@ def run_ai_task(
         out_onnx, meta_onnx = run_onnx_tiled(
             work,
             mpath,
-            tile_size=tile_size,
-            overlap=overlap,
-            prefer_coreml=prefer_coreml,
+            tile_size=eff_ts,
+            overlap=eff_ov,
+            prefer_coreml=eff_prefer_coreml,
             blend_amount=blend_amount,
             pre_stretch=eff_pre,
             target_bg=eff_bg,
+            guard_margin=eff_gm,
+            auto_linear_norm=eff_auto_norm,
+            cond_vec=eff_cond,
+            cond_input_name=eff_cond_name,
         )
         if two_stage:
             out_onnx = _clean_stage2_micro_star_residuals(out_onnx, work)
         meta_onnx["profile"] = profile or "custom"
+        meta_onnx["task"] = eff_task
         meta_onnx["two_stage_residual"] = two_stage
+        meta_onnx["fallback_used"] = False
         return out_onnx, meta_onnx
+
+    t_norm = (eff_task or "starless").lower()
+    if t_norm == "deconv":
+        from backend.engine.bxt_lite import bxt_lite_deconvolution
+
+        c_vals = eff_cond or [1.0, 0.85, 0.65]
+        s_star = float(c_vals[1]) if len(c_vals) > 1 else 0.45
+        s_non = float(c_vals[2]) if len(c_vals) > 2 else 0.40
+        corr_only = (len(c_vals) >= 3) and (s_star <= 1e-4 and s_non <= 1e-4)
+        out_bxt, bxt_meta = bxt_lite_deconvolution(
+            work,
+            correct_only=corr_only,
+            sharpen_stars=s_star,
+            sharpen_nonstellar=s_non,
+        )
+        amt = float(np.clip(blend_amount, 0.0, 1.0))
+        blended_bxt = np.clip(work * (1.0 - amt) + out_bxt * amt, 0.0, 1.0).astype(np.float32)
+        return blended_bxt, {
+            "engine": "builtin_bxt_lite",
+            "task": "deconv",
+            "profile": profile or "custom",
+            "fallback_used": True,
+            **bxt_meta,
+        }
 
     from backend.engine.background import gradient_correction
     from backend.engine.denoise_sharpen import mmt_denoise, separate_stars, unsharp_mask
@@ -549,7 +839,6 @@ def run_ai_task(
         ps_params = compute_invertible_prestretch_params(work, target_bg=eff_bg, linked=True)
         infer_input = apply_stf_params(work, ps_params)
 
-    t_norm = (eff_task or "starless").lower()
     if t_norm == "denoise":
         fn = lambda tile: mmt_denoise(tile, n_layers=3, amount=0.6)
     elif t_norm == "sharpen":
@@ -560,7 +849,7 @@ def run_ai_task(
         t_norm = "starless"
         fn = lambda tile: separate_stars(tile, sensitivity=3.5, halo_radius=3)[0]
 
-    merged, tiles_run = tiled_blend_apply(infer_input, fn, tile_size=tile_size, overlap=overlap)
+    merged, tiles_run = tiled_blend_apply(infer_input, fn, tile_size=eff_ts, overlap=eff_ov)
     if ps_params is not None:
         merged = inverse_stf_params(merged, ps_params)
     if two_stage:
@@ -571,11 +860,12 @@ def run_ai_task(
         "engine": "builtin_tiled",
         "task": t_norm,
         "profile": profile or "custom",
-        "tile_size": int(tile_size),
-        "overlap": int(overlap),
+        "tile_size": int(eff_ts),
+        "overlap": int(eff_ov),
         "tiles_run": tiles_run,
         "pre_stretch": bool(eff_pre),
         "two_stage_residual": two_stage,
+        "fallback_used": True,
     }
     if ps_params is not None:
         meta["pre_stretch_midtones"] = ps_params["midtones"]
@@ -628,6 +918,36 @@ OPEN_SOURCE_MODEL_HUB: list[dict[str, str]] = [
         "url": "",
         "description": "Seti Astro CosmicClarity 开源星云无损去星 Profile（可配合 two_stage_starless 二次残差清扫）",
     },
+    {
+        "id": "openastroai_denoise_v1",
+        "name": "OpenAstroAI Denoise v1.0.0 (.onnx)",
+        "profile": "openastroai_denoise",
+        "task": "denoise",
+        "filename": "AstroDenoiseNAFNet_fp32.onnx",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.0.0/AstroDenoiseNAFNet_fp32.onnx",
+        "sha256": "612bc762a368b5b6d639a5e27dd38175565ce0ada89470ba5fa56112a191180e",
+        "description": "OpenAstroAI Asinh 域测光守恒降噪网络（R²=0.9941，支持 [strength, detail] 连续条件输入）",
+    },
+    {
+        "id": "openastroai_starsep_v1",
+        "name": "OpenAstroAI StarSep v1.0.0 (.onnx)",
+        "profile": "openastroai_starsep",
+        "task": "starless",
+        "filename": "AstroStarSepNet_fp32.onnx",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.0.0/AstroStarSepNet_fp32.onnx",
+        "sha256": "eab570758467c1e0c40f7d90ed1603ec60095a820fa1f9de70d9c217bdbb0211",
+        "description": "OpenAstroAI 严格可逆双分支去星与 ObsCU 星系核保护网络（微弱星召回 98.69%）",
+    },
+    {
+        "id": "openastroai_deconv_v1",
+        "name": "OpenAstroAI Deconv v1.0.0 (.onnx)",
+        "profile": "openastroai_deconv",
+        "task": "deconv",
+        "filename": "AstroDeconvNAFNet_fp32.onnx",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.0.0/AstroDeconvNAFNet_fp32.onnx",
+        "sha256": "3a492aa09f23d375920bc2bb25cefa9743eae4db73880dfd10d5762c5add6768",
+        "description": "OpenAstroAI 空变 PSF 彗差修复与弱透镜椭率保真反卷积网络（R=0.9865，支持三路解耦）",
+    },
 ]
 
 
@@ -638,7 +958,7 @@ def download_onnx_model(
     timeout: float = 60.0,
     fetcher: Callable[[str], bytes] | None = None,
 ) -> dict[str, Any]:
-    """Download, validate via onnxruntime, and save an open-source ONNX model into models/."""
+    """Download, validate via onnxruntime (and optional SHA-256), and save an open-source ONNX model into models/."""
     entry: dict[str, str] | None = None
     if model_id:
         for item in OPEN_SOURCE_MODEL_HUB:
@@ -656,9 +976,16 @@ def download_onnx_model(
     if fetcher is not None:
         raw = fetcher(src_url)
     else:
-        req = urllib.request.Request(src_url, headers={"User-Agent": "AstroLab/8.5"})
+        req = urllib.request.Request(src_url, headers={"User-Agent": "AstroLab/11.5"})
         with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
             raw = resp.read()
+        expected_sha = (entry.get("sha256", "") if entry else "").strip().lower()
+        if expected_sha:
+            actual_sha = hashlib.sha256(raw).hexdigest().lower()
+            if actual_sha != expected_sha:
+                raise ValueError(
+                    f"模型校验失败 SHA-256 不匹配: expected {expected_sha}, got {actual_sha}"
+                )
 
     meta = save_onnx_model(fname, raw)
     return {

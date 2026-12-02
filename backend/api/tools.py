@@ -549,12 +549,15 @@ class AIRunRequest(BaseModel):
     task: str = "starless"
     model_name: str = "builtin"
     profile: str | None = None
-    tile_size: int = 256
-    overlap: int = 32
+    tile_size: int | None = None
+    overlap: int | None = None
     blend_amount: float = 1.0
     prefer_coreml: bool = True
     pre_stretch: bool = False
     target_bg: float = 0.22
+    cond_vec: list[float] | None = None
+    guard_margin: int | None = None
+    auto_linear_norm: bool | None = None
     create_new: bool = False
 
 
@@ -587,6 +590,9 @@ def run_ai_api(req: AIRunRequest) -> dict[str, Any]:
             pre_stretch=req.pre_stretch,
             profile=req.profile,
             target_bg=req.target_bg,
+            cond_vec=req.cond_vec,
+            guard_margin=req.guard_margin,
+            auto_linear_norm=req.auto_linear_norm,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"AI 分块推理失败: {exc}") from exc

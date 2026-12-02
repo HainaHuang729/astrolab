@@ -172,7 +172,7 @@ def test_v115_differential_photometry_40frame_transit_seeing_clouds_rms_le_0015(
         times_jd=jds,
         target_name="WASP-12b-SIM",
         filter_band="V",
-        obscode="ALAB",
+        obscode="ALAB", chart="SYNTHETIC", check_label="SIM-CHECK",
     )
 
     est_mags = np.array([p["mag"] for p in res["points"]], dtype=np.float64)

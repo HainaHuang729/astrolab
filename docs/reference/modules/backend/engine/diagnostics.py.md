@@ -8,6 +8,14 @@
 def _lum2d(data: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+if data.ndim == 2:
+    return data.astype(np.float32, copy=False)
+return (0.2126 * data[..., 0] + 0.7152 * data[..., 1] + 0.0722 * data[..., 2]).astype(np.float32)
+~~~
+
 [Source](../../../../../backend/engine/diagnostics.py#L18-L21)
 
 ## `_measure_zone_stars`
@@ -15,6 +23,16 @@ def _lum2d(data: np.ndarray) -> np.ndarray
 ```python
 def _measure_zone_stars(zone_lum: np.ndarray, zone_cx: float, zone_cy: float, img_cx: float, img_cy: float) -> dict[str, Any]
 ```
+
+Implementation excerpt
+
+~~~python
+stars = detect_stars(zone_lum, threshold_sigma=4.0, max_stars=20)
+fwhms: list[float] = []
+betas: list[float] = []
+eccs: list[float] = []
+…
+~~~
 
 [Source](../../../../../backend/engine/diagnostics.py#L24-L55)
 

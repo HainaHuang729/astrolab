@@ -261,13 +261,14 @@ def run_v105_to_v115_benchmarks() -> list[dict[str, Any]]:
         tr_c = float(0.72 + 0.28 * math.cos(0.4 * fi))
         fr = np.full((80, 80), 0.04, dtype=np.float64)
         n2d = 1.0 / (2.0 * math.pi * sig_s * sig_s)
-        for sx, sy, mg in [(40.0, 40.0, tm), (18.0, 20.0, c_mags_b[0]), (62.0, 20.0, c_mags_b[1]), (20.0, 62.0, 62.0 and c_mags_b[2])]:
+        for sx, sy, mg in [(40.0, 40.0, tm), (18.0, 20.0, c_mags_b[0]), (62.0, 20.0, c_mags_b[1]), (20.0, 62.0, c_mags_b[2]), (62.0, 62.0, 11.8)]:
             fr += 4.2 * (10.0 ** (-0.4 * (mg - 11.0))) * tr_c * n2d * np.exp(-0.5 * (((xx_p - sx) ** 2 + (yy_p - sy) ** 2) / (sig_s ** 2)))
         fr += rng.normal(0.0, 0.00022, size=(80, 80))
         p_frames.append(np.clip(fr, 0.0, 1.0).astype(np.float32))
     phot_res = run_differential_photometry_sequence(
         p_frames, target_xy=(40.0, 40.0), comp_xys=[(18.0, 20.0), (62.0, 20.0), (20.0, 62.0)],
-        comp_mags=c_mags_b, times_jd=[2460645.0 + i * (120.0 / 86400.0) for i in range(len(p_frames))]
+        comp_mags=c_mags_b, times_jd=[2460645.0 + i * (120.0 / 86400.0) for i in range(len(p_frames))],
+        target_name="SIM-TARGET", check_xy=(62, 62), obscode="DEMO", chart="SYNTHETIC", check_label="SIM-CHECK"
     )
     m_est = np.array([pt["mag"] for pt in phot_res["points"]], dtype=np.float64)
     rms_mag = float(np.sqrt(np.mean((m_est - np.asarray(p_true)) ** 2)))

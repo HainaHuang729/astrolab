@@ -8,7 +8,13 @@
 getActiveDoc()
 ```
 
-[Source](../../../../../frontend/js/store.js#L85-L87)
+Implementation excerpt
+
+~~~javascript
+return this.documents.find((d) => d.id === this.activeDocId) || null;
+~~~
+
+[Source](../../../../../frontend/js/store.js#L87-L89)
 
 ## `upsertDocument`
 
@@ -16,7 +22,17 @@ getActiveDoc()
 upsertDocument(docSummary)
 ```
 
-[Source](../../../../../frontend/js/store.js#L89-L96)
+Implementation excerpt
+
+~~~javascript
+const idx = this.documents.findIndex((d) => d.id === docSummary.id);
+if (idx >= 0) {
+  this.documents[idx] = docSummary;
+} else {
+…
+~~~
+
+[Source](../../../../../frontend/js/store.js#L91-L98)
 
 ## `showToast`
 
@@ -24,4 +40,14 @@ upsertDocument(docSummary)
 function showToast(message, kind = "info")
 ```
 
-[Source](../../../../../frontend/js/store.js#L99-L109)
+Implementation excerpt
+
+~~~javascript
+const container = document.getElementById("toast-container");
+if (!container) return;
+const el = document.createElement("div");
+el.className = `toast ${kind}`;
+…
+~~~
+
+[Source](../../../../../frontend/js/store.js#L101-L111)

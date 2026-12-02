@@ -28,4 +28,14 @@ def multiscale_gradient_correction( target: np.ndarray, reference: np.ndarray, t
 def _mgc_channel(t_ch: np.ndarray, r_ch: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]: # 2-pass robust Joint OLS: T ≈ a * R + poly2(x, y), immune to mosaic borders and smooth gradients
 ```
 
+Implementation excerpt
+
+~~~python
+t_sub = t_ch[::step_s, ::step_s]
+r_sub = r_ch[::step_s, ::step_s]
+m_fit = valid_sub & (r_sub < 0.85) & (t_sub < 0.85)
+scale_a = 1.0
+…
+~~~
+
 [Source](../../../../../backend/engine/mgc.py#L168-L211)

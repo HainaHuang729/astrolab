@@ -38,9 +38,12 @@ class PhotometryDocsRequest(BaseModel):
     comp_mags: list[float] | None = None
     check_xy: tuple[float, float] | None = None
     times_jd: list[float] | None = None
-    target_name: str = "TARGET-VAR"
+    target_name: str | None = None
     filter_band: str | None = None
-    obscode: str = "ALAB"
+    obscode: str | None = None
+    chart: str | None = None
+    comp_label: str | None = None
+    check_label: str | None = None
 
 
 @router.get("/plugins")
@@ -84,7 +87,7 @@ def run_photometry_on_docs_endpoint(req: PhotometryDocsRequest) -> dict[str, Any
             times_jd=[times_jd[i] for i in order],
             target_name=req.target_name,
             filter_band=band,
-            obscode=req.obscode,
+            obscode=req.obscode, chart=req.chart, comp_label=req.comp_label, check_label=req.check_label,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -147,7 +150,7 @@ def run_demo_exoplanet_transit_endpoint(n_frames: int = 40) -> dict[str, Any]:
         comp_mags=c_mags,
         check_xy=(72.0, 70.0),
         times_jd=jds,
-        target_name="HD-209458b-SIM",
+        target_name="HD-209458b-SIM", obscode="DEMO", chart="SYNTHETIC", check_label="SIM-CHECK",
         filter_band="V",
     )
     meas_mags = np.array([p["mag"] for p in res["points"]], dtype=np.float64)

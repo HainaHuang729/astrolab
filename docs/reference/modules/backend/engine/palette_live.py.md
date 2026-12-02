@@ -28,6 +28,13 @@ def mix_dynamic_narrowband_doc( data: np.ndarray, mode: str = "foraxx", sii_weig
 def __init__(self, pack_dir: str | Path) -> None
 ```
 
+Implementation excerpt
+
+~~~python
+self.pack_dir = Path(pack_dir)
+self.pack_dir.mkdir(parents=True, exist_ok=True)
+~~~
+
 [Source](../../../../../backend/engine/palette_live.py#L139-L141)
 
 ## `GaiaRegionalPackManager._pack_file`
@@ -35,6 +42,12 @@ def __init__(self, pack_dir: str | Path) -> None
 ```python
 def _pack_file(self, pack_id: str) -> Path
 ```
+
+Implementation excerpt
+
+~~~python
+return self.pack_dir / f"{pack_id}.gaia_dr3.npz"
+~~~
 
 [Source](../../../../../backend/engine/palette_live.py#L143-L144)
 
@@ -44,7 +57,17 @@ def _pack_file(self, pack_id: str) -> Path
 def list_packs(self) -> list[dict[str, Any]]
 ```
 
-[Source](../../../../../backend/engine/palette_live.py#L146-L165) · [Call site in test_v95.py](../../../../../backend/tests/test_v95.py#L94)
+Implementation excerpt
+
+~~~python
+items: list[dict[str, Any]] = []
+for pid, meta in REGIONAL_PACK_CATALOG.items():
+    fp = self._pack_file(pid)
+    installed = fp.is_file()
+…
+~~~
+
+[Source](../../../../../backend/engine/palette_live.py#L146-L165)
 
 ## `GaiaRegionalPackManager.generate_offline_seed_pack`
 
@@ -52,7 +75,17 @@ def list_packs(self) -> list[dict[str, Any]]
 def generate_offline_seed_pack(self, pack_id: str, star_count: int = 1200) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/engine/palette_live.py#L167-L188) · [Call site in test_v95.py](../../../../../backend/tests/test_v95.py#L96)
+Implementation excerpt
+
+~~~python
+if pack_id not in REGIONAL_PACK_CATALOG:
+    raise ValueError(f"未知的 Gaia 区域星表包: {pack_id}")
+meta = REGIONAL_PACK_CATALOG[pack_id]
+rng = np.random.default_rng(abs(hash(pack_id)) % (2**31 - 1))
+…
+~~~
+
+[Source](../../../../../backend/engine/palette_live.py#L167-L188)
 
 ## `GaiaRegionalPackManager.query_cone`
 
@@ -60,4 +93,14 @@ def generate_offline_seed_pack(self, pack_id: str, star_count: int = 1200) -> di
 def query_cone(self, ra_deg: float, dec_deg: float, radius_deg: float = 5.0, max_mag: float = 15.0) -> list[dict[str, float]]
 ```
 
-[Source](../../../../../backend/engine/palette_live.py#L190-L223) · [Call site in test_v110.py](../../../../../backend/tests/test_v110.py#L92) · [Call site in test_v95.py](../../../../../backend/tests/test_v95.py#L98)
+Implementation excerpt
+
+~~~python
+ra0 = np.radians(float(ra_deg))
+dec0 = np.radians(float(dec_deg))
+cos_lim = float(np.cos(np.radians(radius_deg)))
+results: list[dict[str, float]] = []
+…
+~~~
+
+[Source](../../../../../backend/engine/palette_live.py#L190-L223)

@@ -38,6 +38,12 @@ def integrate_synthetic_rgb_flux( sed_35: np.ndarray, sensor_id: str = "sony_imx
 def __init__(self) -> None
 ```
 
+Implementation excerpt
+
+~~~python
+self._mounted: dict[str, Path] = {}
+~~~
+
 [Source](../../../../../backend/engine/xpsd_catalog.py#L121-L122)
 
 ## `OfflineXPSDPackManager.list_mounted`
@@ -45,6 +51,16 @@ def __init__(self) -> None
 ```python
 def list_mounted(self) -> list[dict[str, Any]]
 ```
+
+Implementation excerpt
+
+~~~python
+out = []
+for pack_id, path in sorted(self._mounted.items()):
+    size_kb = round(path.stat().st_size / 1024.0, 1) if path.exists() else 0.0
+    out.append({"pack_id": pack_id, "path": str(path), "size_kb": size_kb})
+…
+~~~
 
 [Source](../../../../../backend/engine/xpsd_catalog.py#L124-L129)
 
@@ -54,13 +70,29 @@ def list_mounted(self) -> list[dict[str, Any]]
 def mount_pack(self, pack_id: str, db_path: Path | str) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/engine/xpsd_catalog.py#L131-L138) · [Call site in test_v110.py](../../../../../backend/tests/test_v110.py#L89)
+Implementation excerpt
+
+~~~python
+p = Path(db_path).expanduser().resolve()
+if not p.exists():
+    raise FileNotFoundError(f"离线 XPSD 星表包不存在: {p}")
+with sqlite3.connect(f"file:{p}?mode=ro", uri=True) as conn:
+…
+~~~
+
+[Source](../../../../../backend/engine/xpsd_catalog.py#L131-L138)
 
 ## `OfflineXPSDPackManager.unmount_pack`
 
 ```python
 def unmount_pack(self, pack_id: str) -> None
 ```
+
+Implementation excerpt
+
+~~~python
+self._mounted.pop(pack_id, None)
+~~~
 
 [Source](../../../../../backend/engine/xpsd_catalog.py#L140-L141)
 
@@ -72,7 +104,7 @@ def query_cone( self, ra_deg: float, dec_deg: float, fov_deg: float = 2.0, mag_l
 
 > Query `fov_deg x fov_deg` sky region in `<= 15ms` using `(dec_bin, ra_bin)` integer B-Tree buckets.
 
-[Source](../../../../../backend/engine/xpsd_catalog.py#L143-L228) · [Call site in test_v110.py](../../../../../backend/tests/test_v110.py#L92) · [Call site in test_v95.py](../../../../../backend/tests/test_v95.py#L98)
+[Source](../../../../../backend/engine/xpsd_catalog.py#L143-L228)
 
 ## `build_offline_xpsd_pack`
 
@@ -99,5 +131,15 @@ def calibrate_spcc_spfc_with_xpsd( image: np.ndarray, measured_stars: list[dict[
 ```python
 def _fit_slope_r2(obs: list[float], ref: list[float]) -> tuple[float, float]
 ```
+
+Implementation excerpt
+
+~~~python
+x = np.asarray(ref, dtype=np.float64)
+y = np.asarray(obs, dtype=np.float64)
+# Through-origin weighted linear regression y = slope * x (background already aperture-subtracted)
+slope = float(np.sum(x * y) / max(float(np.sum(x * x)), 1e-18))
+…
+~~~
 
 [Source](../../../../../backend/engine/xpsd_catalog.py#L355-L364)

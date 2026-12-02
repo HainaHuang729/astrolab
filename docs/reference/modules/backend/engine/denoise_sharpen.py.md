@@ -28,6 +28,16 @@ def atrous_b3_decompose(img_2d: np.ndarray, n_layers: int = 4) -> tuple[list[np.
 def _denoise_plane(plane: np.ndarray, layers_config: list[dict[str, Any]]) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+n_layers = len(layers_config)
+if n_layers == 0:
+    return plane
+details, residual = atrous_b3_decompose(plane, n_layers=n_layers)
+…
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L41-L63)
 
 ## `mlt_denoise`
@@ -46,6 +56,16 @@ def mlt_denoise( data: np.ndarray, layers_config: list[dict[str, Any]] | None = 
 def _gaussian_psf(sigma: float) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+radius = max(2, int(np.ceil(3.0 * sigma)))
+ax = np.arange(-radius, radius + 1, dtype=np.float32)
+xx, yy = np.meshgrid(ax, ax)
+psf = np.exp(-(xx * xx + yy * yy) / (2.0 * sigma * sigma))
+…
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L86-L92)
 
 ## `_rl_plane`
@@ -53,6 +73,16 @@ def _gaussian_psf(sigma: float) -> np.ndarray
 ```python
 def _rl_plane( plane: np.ndarray, psf: np.ndarray, iterations: int, deringing: float, ) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+eps = 1e-6
+img = np.maximum(plane.astype(np.float32, copy=False), eps)
+est = img.copy()
+psf_flip = psf[::-1, ::-1]
+…
+~~~
 
 [Source](../../../../../backend/engine/denoise_sharpen.py#L95-L116)
 
@@ -96,6 +126,16 @@ def separate_stars( data: np.ndarray, sensitivity: float = 3.5, halo_radius: int
 def _inpaint_plane(plane: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+est = plane.copy()
+# Coarse-to-fine normalized convolution hole filling
+for sigma in (18.0, 9.0, 4.0, 1.8):
+    num = cv2.GaussianBlur(est * keep, (0, 0), sigmaX=sigma, sigmaY=sigma)
+…
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L194-L204)
 
 ## `recombine_stars`
@@ -124,6 +164,16 @@ def mmt_denoise( data: np.ndarray, n_layers: int = 4, sigma_scale: float = 2.5, 
 def _mmt_plane(plane: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+cur = plane.astype(np.float32, copy=False)
+details: list[np.ndarray] = []
+for j in range(layers):
+    ksize = 2 * (1 << j) + 1  # 3, 5, 9, 17...
+…
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L246-L263)
 
 ## `tgv_denoise`
@@ -142,6 +192,15 @@ def tgv_denoise( data: np.ndarray, strength: float = 0.035, chrominance_boost: f
 def _tv_plane(pl: np.ndarray, wt: float) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+nb = tv_chambolle_numba_fast(pl, weight=wt, max_iter=iters)
+if nb is not None:
+    return nb
+return denoise_tv_chambolle(pl.astype(np.float32), weight=wt, max_num_iter=iters).astype(np.float32)
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L287-L291)
 
 ## `unsharp_mask`
@@ -159,6 +218,15 @@ def unsharp_mask( data: np.ndarray, sigma: float = 2.0, amount: float = 0.5, thr
 ```python
 def _usm_plane(p: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+blur = cv2.GaussianBlur(p, (0, 0), sigmaX=sig, sigmaY=sig)
+diff = p - blur
+mask = np.abs(diff) >= thr
+return np.clip(np.where(mask, p + amt * diff, p), 0.0, 1.0).astype(np.float32)
+~~~
 
 [Source](../../../../../backend/engine/denoise_sharpen.py#L317-L321)
 
@@ -198,6 +266,16 @@ def fit_moffat_2d(cutout: np.ndarray) -> dict[str, float] | None
 def _res(p: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+bg, amp, x0, y0, ax, ay, beta, theta = p
+dx = xx - x0
+dy = yy - y0
+ct, st = math.cos(theta), math.sin(theta)
+…
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L398-L407)
 
 ## `measure_psf_moffat`
@@ -236,6 +314,16 @@ def morphological_transform( data: np.ndarray, operator: str = "erosion", radius
 def _apply_plane(p: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+if op == "dilation":
+    res = cv2.dilate(p, kernel, iterations=iters)
+elif op == "opening":
+    res = cv2.morphologyEx(p, cv2.MORPH_OPEN, kernel, iterations=iters)
+…
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L580-L593)
 
 ## `acdnr_denoise`
@@ -264,6 +352,16 @@ def noise_evaluation(data: np.ndarray) -> dict[str, Any]
 def _plane_sigma(plane: np.ndarray) -> float
 ```
 
+Implementation excerpt
+
+~~~python
+hp = plane - gaussian_filter(plane, sigma=1.0, mode="reflect")
+med = float(np.median(hp))
+mad = float(np.median(np.abs(hp - med))) * 1.4826
+# Compensate for (I - G_sigma) variance attenuation (~0.85 for uncorrelated white noise)
+…
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L648-L653)
 
 ## `multiscale_tgv_denoise`
@@ -282,6 +380,15 @@ def multiscale_tgv_denoise( data: np.ndarray, n_scales: int = 4, strength: float
 def _tv_plane(pl: np.ndarray, wt: float) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+nb = tv_chambolle_numba_fast(pl, weight=wt, max_iter=iters)
+if nb is not None:
+    return nb
+return denoise_tv_chambolle(pl.astype(np.float32), weight=wt, max_num_iter=iters).astype(np.float32)
+~~~
+
 [Source](../../../../../backend/engine/denoise_sharpen.py#L696-L700)
 
 ## `multiscale_tgv_denoise._mstgv_plane`
@@ -289,5 +396,15 @@ def _tv_plane(pl: np.ndarray, wt: float) -> np.ndarray
 ```python
 def _mstgv_plane(plane: np.ndarray, base_wt: float) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+details, residual = atrous_b3_decompose(plane, n_layers=scales)
+edge_src = cv2.GaussianBlur(plane, (0, 0), sigmaX=1.8)
+gx = cv2.Sobel(edge_src, cv2.CV_32F, 1, 0, ksize=3)
+gy = cv2.Sobel(edge_src, cv2.CV_32F, 0, 1, ksize=3)
+…
+~~~
 
 [Source](../../../../../backend/engine/denoise_sharpen.py#L702-L726)

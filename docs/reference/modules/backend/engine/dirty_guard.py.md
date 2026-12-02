@@ -8,6 +8,16 @@
 def to_dict(self) -> dict[str, str]
 ```
 
+Implementation excerpt
+
+~~~python
+return {
+    "code": self.code,
+    "brand": self.brand,
+    "message": self.message,
+…
+~~~
+
 [Source](../../../../../backend/engine/dirty_guard.py#L42-L48)
 
 ## `DirtyDataDiagnosticError.__str__`
@@ -15,6 +25,12 @@ def to_dict(self) -> dict[str, str]
 ```python
 def __str__(self) -> str
 ```
+
+Implementation excerpt
+
+~~~python
+return f"[{self.code}] ({self.brand}) {self.message} — 建议: {self.hint}"
+~~~
 
 [Source](../../../../../backend/engine/dirty_guard.py#L50-L51)
 

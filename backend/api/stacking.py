@@ -16,6 +16,7 @@ from backend.engine.io_handler import (
     generate_synthetic_stack_dataset,
 )
 from backend.engine.preprocess import (
+    CalibrationShapeError,
     run_wbpp_grouped_pipeline,
     run_wbpp_pipeline,
 )
@@ -235,25 +236,28 @@ def run_wbpp_local(req: LocalWBPPRequest) -> dict[str, Any]:
         bias_entries = staging.stage(_directory_paths(req.biases_dir), raw_cfa=use_cfa)
 
         staging.prepare()
-        master, diag = run_wbpp_pipeline(
-            scratch_dir=staging.root,
-            light_items=[(fn, arr) for fn, arr, _ in light_entries],
-            darks=[arr for _, arr, _ in dark_entries] or None,
-            flats=[arr for _, arr, _ in flat_entries] or None,
-            biases=[arr for _, arr, _ in bias_entries] or None,
-            debayer_pattern=pattern,
-            cfa_drizzle=req.cfa_drizzle,
-            distortion_correction=req.distortion_correction,
-            dark_optimization=req.dark_optimization,
-            do_local_norm=req.do_local_norm,
-            drizzle_scale=req.drizzle_scale,
-            use_quality_weights=req.use_quality_weights,
-            integration_method=req.integration_method,
-            sigma_low=req.sigma_low,
-            sigma_high=req.sigma_high,
-            weight_formula=req.weight_formula,
-            drop_size=req.drop_size,
-        )
+        try:
+            master, diag = run_wbpp_pipeline(
+                scratch_dir=staging.root,
+                light_items=[(fn, arr) for fn, arr, _ in light_entries],
+                darks=[arr for _, arr, _ in dark_entries] or None,
+                flats=[arr for _, arr, _ in flat_entries] or None,
+                biases=[arr for _, arr, _ in bias_entries] or None,
+                debayer_pattern=pattern,
+                cfa_drizzle=req.cfa_drizzle,
+                distortion_correction=req.distortion_correction,
+                dark_optimization=req.dark_optimization,
+                do_local_norm=req.do_local_norm,
+                drizzle_scale=req.drizzle_scale,
+                use_quality_weights=req.use_quality_weights,
+                integration_method=req.integration_method,
+                sigma_low=req.sigma_low,
+                sigma_high=req.sigma_high,
+                weight_formula=req.weight_formula,
+                drop_size=req.drop_size,
+            )
+        except CalibrationShapeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     doc = workspace.create_document(
         name=req.output_name or "Local_Master_Light.fits",

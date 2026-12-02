@@ -253,6 +253,20 @@ ImageBlend 多混合模式 32-bit 图像融合。
 
 ## 原生和 Web 工作台
 
+### 导出、坐标与 WBPP 输入
+
+下面的样例在临时目录生成输入图像，可从仓库根目录直接运行。
+
+```sh
+.venv/bin/python -m pytest -q backend/tests/test_delivery_regressions.py -k 'geometry_wcs_survives or unicode_attachment_names or wbpp_entrypoints_stream'
+```
+
+- **裁剪后导出 WCS**。样例把一颗合成星放在赤经 90°、赤纬 30°，裁剪、旋转并重新打开工程。导出的 FITS 应在新像素位置给出相同天球坐标。
+- **带中文名的附件**。下载图像及工程等附件，检查响应头能还原文件名。
+- **WBPP 批处理**。样例生成亮场和暗场，分别通过本地目录、上传、异步任务和 CLI 叠加。读取输出 FITS，像素乘以 `WBPPFSCL` 后应等于输入亮场减去暗场。
+
+[示例输入、操作与断言](../../backend/tests/test_delivery_regressions.py)
+
 | 功能 | 最小操作 | 验证入口 |
 | --- | --- | --- |
 | 文件导入、线性预览、像素探针与历史 | 导入 FITS 或 RAW 的副本，打开 Auto-STF 并检查像素探针；应用一次反相，再撤销。导出配方重放。 | [科学 I/O 回归](../../backend/tests/test_fits_regressions.py) |
@@ -262,3 +276,34 @@ ImageBlend 多混合模式 32-bit 图像融合。
 | 百帧流式校准、离线星表 | 先用小型数据验证条带归约；加载离线星表后，用带 WCS 的星场检查是否可以查询定标星。 | [流式和 XPSD 样例](../../backend/tests/test_v110.py) |
 | 插件与差分测光 | 运行上面的测光演示导出 CSV。用所链接的最小插件和测试目录检查注册入口。 | [插件与测光样例](../../backend/tests/test_v115.py) |
 | 延迟、GPU 与打包 | 在 Apple Silicon 上运行 `make release-check`。报告包含性能、内存、界面和本地构建结果。 | [CI 发布门禁](../../.github/workflows/release-check.yml) |
+
+### 42MP 图像打开、历史与去雾
+
+下面的测试在内存中生成单色、RGB 与 7968×5320 合成图像。可在 Apple Silicon 上从仓库根目录运行。
+
+```sh
+.venv/bin/python -m pytest -q backend/tests/test_v90.py backend/tests/test_v10.py -k 'striped_open or 42mp_large or gpu_parity_42mp or dehaze_parallel_rows'
+```
+
+安装项目依赖（含 Numba）时预期为六项通过。打开 42MP RGB 图像时，Auto-STF 和宽 2048 像素的 RGBA16F 首图应在 3.5 秒内完成，512×512 原始瓦片请求应在 30 毫秒内返回。修改当前像素后，原始历史仍保留打开时的值。去雾样例检查 42MP 处理时间不超过 3.5 秒，像素误差小于 0.001，并在奇数尺寸的灰度和 RGB 图像上核对并行分块的边缘像素。
+
+### 校准帧与测光零点的可复现实例
+
+从仓库根目录准备一组新目录中的合成 FITS 文件。
+
+```sh
+d=$(mktemp -d)
+.venv/bin/python examples/measurement_inputs.py "$d"
+./astrolab photometry "$d"/stars*.fits --target 20,45 --comps 70,45 --csv "$d/relative.csv"
+./astrolab photometry "$d"/stars*.fits --target 20,45 --comps 70,45 --comp-mags 10 --comp-label C1 --name SYNTHETIC --obscode TEST --chart TESTCHART --aavso "$d/test-report.txt"
+```
+
+两颗合成星等亮。第一条测光命令的 CSV 给出 `Mag=0.00000`、`MagnitudeType=differential`，量的是目标相对参考星总流量的星等差。第二条给参考星设置 10 等零点，报告给出 `10.0000`、`MTYPE=STD`、`CNAME=C1` 和 `CHART=TESTCHART`。示例中的观测者和星表编号只标识合成数据。真实观测请填写实际的观测者代码、序列表编号及参考星标识。使用多颗参考星导出 AAVSO 时，另用 `--check x,y --check-label ID` 提供独立检验星。缺少星表零点时请求 `--aavso` 会返回错误。
+
+```sh
+./astrolab stack --lights "$d/light.fits" --darks "$d/dark.fits" --no-align --no-cosmetic --equal-weights --method average -o "$d/master.fits"
+.venv/bin/python -c 'from astropy.io import fits; import sys; print(fits.getdata(sys.argv[1]).mean())' "$d/master.fits"
+./astrolab stack --lights "$d/light.fits" --darks "$d/other-dark.fits" -o "$d/bad-master.fits"
+```
+
+相同尺寸的亮场和暗场产生均值为 `0.375` 的主帧。最后一条刻意使用 16×16 暗场配 32×32 亮场，会列出不匹配的尺寸并以状态 1 退出。偏置场、平场和暗平场同样需要与亮场的像素网格和通道一致。

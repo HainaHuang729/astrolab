@@ -8,6 +8,16 @@
 def catalog_summary() -> dict[str, Any]
 ```
 
+Implementation excerpt
+
+~~~python
+counts = {
+    "messier": len(MESSIER_CATALOG),
+    "caldwell_ngc": len(CALDWELL_NGC_CATALOG),
+    "sharpless": len(SHARPLESS_CATALOG),
+…
+~~~
+
 [Source](../../../../../backend/engine/catalogs.py#L457-L466) · [Call site in test_v5.py](../../../../../backend/tests/test_v5.py#L44)
 
 ## `get_dso_catalog`
@@ -15,6 +25,16 @@ def catalog_summary() -> dict[str, Any]
 ```python
 def get_dso_catalog(catalogs: list[str] | None = None) -> list[dict[str, Any]]
 ```
+
+Implementation excerpt
+
+~~~python
+wanted = {c.strip().lower() for c in catalogs if c.strip()} if catalogs else None
+out: list[dict[str, Any]] = []
+for oid, cat, cn, ra, dec, maj, min_am, pa, mag, otype in ALL_DSO:
+    if wanted and cat not in wanted and "all" not in wanted:
+…
+~~~
 
 [Source](../../../../../backend/engine/catalogs.py#L469-L489) · [Call site in test_v5.py](../../../../../backend/tests/test_v5.py#L51)
 
@@ -24,6 +44,16 @@ def get_dso_catalog(catalogs: list[str] | None = None) -> list[dict[str, Any]]
 def lookup_dso_by_name(query: str) -> tuple[str, str, float, float, float, str] | None
 ```
 
+Implementation excerpt
+
+~~~python
+q = query.strip().lower().replace(" ", "")
+if not q:
+    return None
+for oid, _cat, cn, ra, dec, maj, _min, _pa, _mag, otype in ALL_DSO:
+…
+~~~
+
 [Source](../../../../../backend/engine/catalogs.py#L492-L502)
 
 ## `_angular_sep_deg`
@@ -31,6 +61,14 @@ def lookup_dso_by_name(query: str) -> tuple[str, str, float, float, float, str] 
 ```python
 def _angular_sep_deg(ra1: float, dec1: float, ra2: float, dec2: float) -> float
 ```
+
+Implementation excerpt
+
+~~~python
+r1, d1, r2, d2 = map(math.radians, (ra1, dec1, ra2, dec2))
+cos_ang = math.sin(d1) * math.sin(d2) + math.cos(d1) * math.cos(d2) * math.cos(r1 - r2)
+return math.degrees(math.acos(max(-1.0, min(1.0, cos_ang))))
+~~~
 
 [Source](../../../../../backend/engine/catalogs.py#L505-L508)
 

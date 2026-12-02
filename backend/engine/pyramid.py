@@ -17,17 +17,15 @@ def _pack_rgba16f_bytes(arr: np.ndarray, mask: np.ndarray | None = None) -> byte
     """Pack mono (H, W) or RGB (H, W, 3) float32 [0,1] + optional mask into little-endian RGBA16F bytes."""
     h, w = arr.shape[:2]
     out = np.empty((h, w, 4), dtype="<f2")
-    clipped = np.clip(arr, 0.0, 1.0)
-    if clipped.ndim == 2:
-        f16 = clipped.astype("<f2", copy=False)
-        out[..., 0] = f16
-        out[..., 1] = f16
-        out[..., 2] = f16
+    if arr.ndim == 2:
+        np.clip(arr, 0.0, 1.0, out=out[..., 0])
+        out[..., 1] = out[..., 0]
+        out[..., 2] = out[..., 0]
     else:
-        out[..., :3] = clipped[..., :3].astype("<f2", copy=False)
+        np.clip(arr[..., :3], 0.0, 1.0, out=out[..., :3])
 
     if mask is not None and mask.shape[:2] == (h, w):
-        out[..., 3] = np.clip(mask, 0.0, 1.0).astype("<f2", copy=False)
+        np.clip(mask, 0.0, 1.0, out=out[..., 3])
     else:
         out[..., 3] = np.float16(1.0)
     return out.tobytes()

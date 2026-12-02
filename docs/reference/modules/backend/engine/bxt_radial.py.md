@@ -8,6 +8,15 @@
 def _gaussian_kernel_2d(size: int, sigma: float) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+r = size // 2
+yy, xx = np.mgrid[-r : r + 1, -r : r + 1].astype(np.float32)
+k = np.exp(-(xx * xx + yy * yy) / (2.0 * max(sigma, 0.35) ** 2)).astype(np.float32)
+return k / max(float(np.sum(k)), 1e-8)
+~~~
+
 [Source](../../../../../backend/engine/bxt_radial.py#L35-L39)
 
 ## `_oriented_elliptical_psf_2d`
@@ -26,6 +35,16 @@ def _oriented_elliptical_psf_2d(size: int, sig_rad: float, sig_tan: float, theta
 def _rotate_patch(patch: np.ndarray, angle_deg: float) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+size = patch.shape[0]
+c = (size - 1) * 0.5
+mat = cv2.getRotationMatrix2D((c, c), float(angle_deg), 1.0)
+rot = cv2.warpAffine(patch, mat, (size, size), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+…
+~~~
+
 [Source](../../../../../backend/engine/bxt_radial.py#L55-L60)
 
 ## `fit_continuous_radial_zernike_psf_field`
@@ -43,6 +62,16 @@ def fit_continuous_radial_zernike_psf_field( lum: np.ndarray, stars: list[dict[s
 ```python
 def _irls_line(y_vec: np.ndarray) -> tuple[float, float]
 ```
+
+Implementation excerpt
+
+~~~python
+w_v = np.ones(n_iso, dtype=np.float64)
+c_v = np.array([float(np.median(y_vec)), 0.0], dtype=np.float64)
+for _ in range(3):
+    c_v = np.linalg.lstsq(x_mat * w_v[:, None], y_vec * w_v, rcond=None)[0]
+…
+~~~
 
 [Source](../../../../../backend/engine/bxt_radial.py#L155-L163)
 

@@ -8,7 +8,10 @@
 static int findFreeLocalPort(void)
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L12-L41)
+> Probe IPv4 loopback ports 8766 through 8789, then ask the kernel for an ephemeral port.
+> The probe closes its socket before returning. A failed ephemeral lookup falls back to 8766.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L14-L43)
 
 ## `resolvePythonExecutable`
 
@@ -16,7 +19,10 @@ static int findFreeLocalPort(void)
 static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<NSString *, NSString *> *envOut)
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L43-L94)
+> Choose Python for the bundle at resDir and populate envOut for its backend process.
+> Prefer the embedded runtime, then the developer environment hint, then installed Python executables.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L47-L98)
 
 ## `AstroLabAppDelegate.init`
 
@@ -24,7 +30,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (instancetype)init
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L108-L113)
+> Create the queue for file paths received from macOS while the local backend is starting.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L113-L118)
 
 ## `AstroLabAppDelegate.setupMenus`
 
@@ -32,7 +40,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)setupMenus
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L115-L144)
+> Install the application, File and Edit menus, including shortcuts for opening images and reloading Studio.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L121-L150)
 
 ## `AstroLabAppDelegate.applicationDidFinishLaunching:`
 
@@ -40,7 +50,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L146-L179)
+> After Cocoa finishes launching, create the Studio window and web view, display startup status and start the backend.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L153-L186)
 
 ## `AstroLabAppDelegate.startBackendServer`
 
@@ -48,7 +60,10 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)startBackendServer
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L181-L222)
+> Launch the Python backend on a local port with the user’s Application Support directory as its working directory.
+> Capture output in ~/Library/Logs/AstroLab/server.log and start health checks after the process launches.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L190-L231)
 
 ## `AstroLabAppDelegate.pollBackendHealthWithAttempt:logPath:`
 
@@ -56,7 +71,10 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)pollBackendHealthWithAttempt:(int)attempt logPath:(NSString *)logPath
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L224-L256)
+> Probe /api/health, starting at attempt 0. HTTP 200 opens Studio and releases queued files.
+> Retry failed probes after 100 ms through attempt 80. If the process exits, show the tail of logPath.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L235-L267)
 
 ## `AstroLabAppDelegate.postOpenLocalFile:`
 
@@ -64,7 +82,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)postOpenLocalFile:(NSString *)filePath
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L258-L270)
+> POST filePath to the local document-open endpoint and reload the Studio view when the request finishes.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L270-L282)
 
 ## `AstroLabAppDelegate.flushPendingOpenFiles`
 
@@ -72,7 +92,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)flushPendingOpenFiles
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L272-L279)
+> Once the backend is ready, drain the queued paths and send an asynchronous open request for each file.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L285-L292)
 
 ## `AstroLabAppDelegate.application:openFiles:`
 
@@ -80,7 +102,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)application:(NSApplication *)sender openFiles:(NSArray<NSString *> *)filenames
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L281-L285)
+> Queue the paths supplied by Finder, flush them if the backend is ready, and acknowledge receipt to Cocoa.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L295-L299)
 
 ## `AstroLabAppDelegate.openDocumentDialog:`
 
@@ -88,7 +112,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)openDocumentDialog:(id)sender
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L287-L297)
+> Show a file-only, multi-selection panel. Submit each selected local path to the backend when the user confirms.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L302-L312)
 
 ## `AstroLabAppDelegate.openInExternalBrowser:`
 
@@ -96,7 +122,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)openInExternalBrowser:(id)sender
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L299-L304)
+> Open Studio’s loopback URL in the default browser once a positive server port has been assigned.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L315-L320)
 
 ## `AstroLabAppDelegate.reloadWebView:`
 
@@ -104,7 +132,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)reloadWebView:(id)sender
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L306-L308)
+> Handle the Reload menu action by reloading the current Studio page in the embedded web view.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L323-L325)
 
 ## `AstroLabAppDelegate.webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:`
 
@@ -112,7 +142,10 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *URLs))completionHandler
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L311-L322)
+> Present a native file chooser for an HTML file input, honoring WebKit’s directory and multiple-selection flags.
+> Pass the selected URLs to completionHandler on confirmation, or nil on cancellation.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L329-L340)
 
 ## `AstroLabAppDelegate.applicationShouldTerminateAfterLastWindowClosed:`
 
@@ -120,7 +153,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L324-L326)
+> Tell Cocoa to quit AstroLab when the last Studio window closes, triggering applicationWillTerminate:.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L343-L345)
 
 ## `AstroLabAppDelegate.applicationWillTerminate:`
 
@@ -128,7 +163,9 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 - (void)applicationWillTerminate:(NSNotification *)notification
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L328-L332)
+> As Cocoa quits, send a termination request to the backend task if it is still running.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L348-L352)
 
 ## `main`
 
@@ -136,4 +173,7 @@ static NSString *resolvePythonExecutable(NSString *resDir, NSMutableDictionary<N
 int main(int argc, const char *argv[])
 ```
 
-[Source](../../../../macos_app/AstroLabLauncher.m#L336-L373) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)
+> For --help or --clean-smoke-test, replace the launcher with the Python entry point and forward all arguments.
+> For a desktop launch, install the application delegate and run the Cocoa event loop.
+
+[Source](../../../../macos_app/AstroLabLauncher.m#L358-L395)

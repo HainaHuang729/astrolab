@@ -8,6 +8,16 @@
 def _guided_filter_gray(guide: np.ndarray, src: np.ndarray, radius: int = 16, eps: float = 1e-4) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+ksize = (2 * radius + 1, 2 * radius + 1)
+mean_i = cv2.boxFilter(guide, cv2.CV_32F, ksize)
+mean_p = cv2.boxFilter(src, cv2.CV_32F, ksize)
+corr_i = cv2.boxFilter(guide * guide, cv2.CV_32F, ksize)
+…
+~~~
+
 [Source](../../../../../backend/engine/v95_benchmarks.py#L33-L45)
 
 ## `halo_free_linear_dehaze`
@@ -95,6 +105,16 @@ def check_44_webgl2_rgba16f_cpu_pixel_parity() -> dict[str, Any]
 ```python
 def _eval_pipeline(col: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+wb_gain = np.maximum(
+    np.array(
+        [
+            1.0 + 0.35 * wb_temp + 0.12 * wb_tint,
+…
+~~~
 
 [Source](../../../../../backend/engine/v95_benchmarks.py#L396-L413)
 

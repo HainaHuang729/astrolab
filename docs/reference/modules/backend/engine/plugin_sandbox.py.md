@@ -8,6 +8,15 @@
 def default_plugin_dir() -> Path
 ```
 
+Implementation excerpt
+
+~~~python
+override = os.environ.get("ASTROLAB_PLUGIN_DIR")
+if override:
+    return Path(override).expanduser().resolve()
+return (Path.home() / ".astrolab" / "plugins").resolve()
+~~~
+
 [Source](../../../../../backend/engine/plugin_sandbox.py#L95-L99)
 
 ## `validate_plugin_source_ast`
@@ -26,6 +35,16 @@ def validate_plugin_source_ast(source_code: str, filename: str = "<plugin>") -> 
 def _inject(self, body: list[ast.stmt]) -> list[ast.stmt]
 ```
 
+Implementation excerpt
+
+~~~python
+guard = ast.Expr(
+    value=ast.Call(
+        func=ast.Name(id="_astrolab_check_deadline", ctx=ast.Load()),
+        args=[],
+…
+~~~
+
 [Source](../../../../../backend/engine/plugin_sandbox.py#L144-L152)
 
 ## `_LoopTimeoutInjector.visit_While`
@@ -33,6 +52,14 @@ def _inject(self, body: list[ast.stmt]) -> list[ast.stmt]
 ```python
 def visit_While(self, node: ast.While) -> ast.AST
 ```
+
+Implementation excerpt
+
+~~~python
+self.generic_visit(node)
+node.body = self._inject(node.body)
+return node
+~~~
 
 [Source](../../../../../backend/engine/plugin_sandbox.py#L154-L157)
 
@@ -42,6 +69,14 @@ def visit_While(self, node: ast.While) -> ast.AST
 def visit_For(self, node: ast.For) -> ast.AST
 ```
 
+Implementation excerpt
+
+~~~python
+self.generic_visit(node)
+node.body = self._inject(node.body)
+return node
+~~~
+
 [Source](../../../../../backend/engine/plugin_sandbox.py#L159-L162)
 
 ## `_restricted_import`
@@ -50,6 +85,16 @@ def visit_For(self, node: ast.For) -> ast.AST
 def _restricted_import( name: str, globals_dict: dict[str, Any] | None = None, locals_dict: dict[str, Any] | None = None, fromlist: tuple[str, ...] = (), level: int = 0, ) -> Any
 ```
 
+Implementation excerpt
+
+~~~python
+if level != 0 or name not in ALLOWED_IMPORT_MODULES:
+    raise PluginSecurityError(f"运行时沙盒拒绝导入模块: {name}")
+if name in ("__future__", "typing"):
+    return __import__(name, globals_dict, locals_dict, fromlist, level)
+…
+~~~
+
 [Source](../../../../../backend/engine/plugin_sandbox.py#L175-L191)
 
 ## `_build_safe_builtins`
@@ -57,6 +102,16 @@ def _restricted_import( name: str, globals_dict: dict[str, Any] | None = None, l
 ```python
 def _build_safe_builtins() -> dict[str, Any]
 ```
+
+Implementation excerpt
+
+~~~python
+return {
+    "__import__": _restricted_import,
+    "abs": abs,
+    "all": all,
+…
+~~~
 
 [Source](../../../../../backend/engine/plugin_sandbox.py#L194-L229)
 
@@ -76,6 +131,14 @@ def load_plugin_from_source( source_code: str, filename: str = "<plugin.py>", ti
 def _astrolab_check_deadline() -> None
 ```
 
+Implementation excerpt
+
+~~~python
+dl = deadline_box[0]
+if dl > 0.0 and time.perf_counter() > dl:
+    raise TimeoutError("Plugin loop execution exceeded sandbox timeout")
+~~~
+
 [Source](../../../../../backend/engine/plugin_sandbox.py#L259-L262)
 
 ## `load_plugin_from_source._sandboxed_runner`
@@ -83,6 +146,16 @@ def _astrolab_check_deadline() -> None
 ```python
 def _sandboxed_runner(data: np.ndarray, clean_params: dict[str, Any]) -> tuple[np.ndarray, dict[str, Any]]
 ```
+
+Implementation excerpt
+
+~~~python
+arr_in = np.clip(np.asarray(data, dtype=np.float32), 0.0, 1.0).copy()
+arr_in.setflags(write=False)
+
+deadline_box[0] = time.perf_counter() + eff_timeout
+…
+~~~
 
 [Source](../../../../../backend/engine/plugin_sandbox.py#L306-L331)
 

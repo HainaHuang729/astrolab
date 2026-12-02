@@ -10,7 +10,7 @@ Accelerates AstroLab's 5 heaviest 32-bit float operators on Apple Silicon:
 Backend priority:
   1. `mlx_metal` (Apple Silicon Unified Memory `mlx.core` Metal GPU, zero host-device copy)
   2. `pytorch_mps` (PyTorch Apple Metal Performance Shaders `mps`)
-  3. `apple_neon_simd` (Apple Silicon arm64 Multi-Core `@njit(parallel=True)` + NEON SIMD Fallback)
+  3. `apple_neon_simd` (Apple Silicon arm64 Multi-Core GIL-free Numba row kernels + NEON SIMD Fallback)
 
 Guarantees maximum output pixel deviation `< 1e-3` between GPU/JIT and reference float32 CPU execution,
 with zero `NaN` / `Inf` or implicit 8-bit truncation.
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import platform
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -45,9 +46,9 @@ except Exception:
     _HAS_MPS = False
 
 try:
-    from numba import njit, prange  # type: ignore
+    from numba import get_num_threads, njit  # type: ignore
 
-    @njit(parallel=True, fastmath=False, cache=True)
+    @njit(nogil=True, fastmath=False, cache=True)
     def _fused_dehaze_reconstruct_numba(
         rgb: np.ndarray,
         mean_a_sub: np.ndarray,
@@ -57,11 +58,13 @@ try:
         veil_floor: float,
         inv_scale: float,
         t_min_f: float,
-    ) -> np.ndarray:
-        """Single-pass register-resident Apple Silicon multi-core bilinear transmission & Koschmieder inversion."""
+        out: np.ndarray,
+        start_y: int,
+        end_y: int,
+    ) -> None:
+        """Reconstruct the assigned output rows using the full frame's bilinear sampling grid."""
         h, w, _ = rgb.shape
         sh, sw = mean_a_sub.shape
-        out = np.empty((h, w, 3), dtype=np.float32)
         scale_y = float(sh) / float(h)
         scale_x = float(sw) / float(w)
         a0 = np.float32(airlight[0])
@@ -73,12 +76,12 @@ try:
         inv_s = np.float32(inv_scale)
         tmin = np.float32(t_min_f)
 
-        for y in prange(h):
+        for y in range(start_y, end_y):
             fy = (y + 0.5) * scale_y - 0.5
             if fy < 0.0:
                 fy = 0.0
-            elif fy > sh - 1.0001:
-                fy = sh - 1.0001
+            elif fy > sh - 1:
+                fy = sh - 1
             y0 = int(fy)
             y1 = y0 + 1 if y0 + 1 < sh else y0
             wy = np.float32(fy - y0)
@@ -88,8 +91,8 @@ try:
                 fx = (x + 0.5) * scale_x - 0.5
                 if fx < 0.0:
                     fx = 0.0
-                elif fx > sw - 1.0001:
-                    fx = sw - 1.0001
+                elif fx > sw - 1:
+                    fx = sw - 1
                 x0 = int(fx)
                 x1 = x0 + 1 if x0 + 1 < sw else x0
                 wx = np.float32(fx - x0)
@@ -157,7 +160,6 @@ try:
                 out[y, x, 0] = np.float32(0.0) if o0 < 0.0 else (np.float32(1.0) if o0 > 1.0 else o0)
                 out[y, x, 1] = np.float32(0.0) if o1 < 0.0 else (np.float32(1.0) if o1 > 1.0 else o1)
                 out[y, x, 2] = np.float32(0.0) if o2 < 0.0 else (np.float32(1.0) if o2 > 1.0 else o2)
-        return out
 
     _HAS_NUMBA = True
 except Exception:
@@ -237,22 +239,11 @@ def cpu_naive_linear_dehaze_baseline(
     return out[..., 0] if is_mono else out
 
 
-def gpu_linear_dehaze(
-    data: np.ndarray,
-    strength: float = 0.85,
-    t_min: float = 0.20,
-    subsample: int = 4,
-    prefer_gpu: bool = True,
-) -> tuple[np.ndarray, dict[str, Any]]:
-    """Fast Multi-Scale Guided LinearDehaze on Metal/MLX + Apple Silicon Multi-Core JIT (< 0.8s on 42MP)."""
-    t0 = time.perf_counter()
-    info_b = detect_compute_backend(prefer_gpu=prefer_gpu)
-    work = np.ascontiguousarray(data, dtype=np.float32)
-    is_mono = work.ndim == 2
-    rgb = np.repeat(work[..., None], 3, axis=2) if is_mono else work
+def _dehaze_transmission(
+    rgb: np.ndarray, s: int, strength: float, t_min: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, float]:
+    """Estimate the guided transmission and airlight at the subsampled image size."""
     h, w = rgb.shape[:2]
-
-    s = max(1, int(subsample) if min(h, w) >= 256 else 1)
     sh, sw = max(16, h // s), max(16, w // s)
     rgb_sub = np.clip(cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA) if s > 1 else rgb, 0.0, 1.0)
 
@@ -290,8 +281,30 @@ def gpu_linear_dehaze(
 
     t_sub_eval = np.clip(mean_a_sub * guide_sub + mean_b_sub, float(t_min), 1.0)
     rec_sub = (rgb_sub - airlight[None, None, :]) / t_sub_eval[..., None] + airlight[None, None, :]
-    veil_floor = float(np.percentile(rec_sub, 2.0)) * 0.65
+    veil_floor = float(np.percentile(rec_sub, 2.0, overwrite_input=True)) * 0.65
     inv_scale = float(1.0 / max(1.0 - veil_floor, 0.25))
+    return mean_a_sub, mean_b_sub, guide_sub, airlight, veil_floor, inv_scale
+
+
+def gpu_linear_dehaze(
+    data: np.ndarray,
+    strength: float = 0.85,
+    t_min: float = 0.20,
+    subsample: int = 4,
+    prefer_gpu: bool = True,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Return a dehazed mono or RGB float32 image in [0, 1] and backend timing metadata."""
+    t0 = time.perf_counter()
+    info_b = detect_compute_backend(prefer_gpu=prefer_gpu)
+    work = np.ascontiguousarray(data, dtype=np.float32)
+    is_mono = work.ndim == 2
+    rgb = np.repeat(work[..., None], 3, axis=2) if is_mono else work
+    h, w = rgb.shape[:2]
+
+    s = max(1, int(subsample) if min(h, w) >= 256 else 1)
+    mean_a_sub, mean_b_sub, guide_sub, airlight, veil_floor, inv_scale = _dehaze_transmission(
+        rgb, s, strength, t_min
+    )
     t_min_f = float(t_min)
 
     if prefer_gpu and info_b.backend == "mlx_metal" and mx is not None:
@@ -331,9 +344,21 @@ def gpu_linear_dehaze(
             out = torch.clamp((rec_t - veil_floor) * inv_scale, 0.0, 1.0).cpu().numpy().astype(np.float32)
     # OpenCV finishes small crops before the parallel kernel could compile on first use.
     elif prefer_gpu and h * w >= 1_000_000 and _HAS_NUMBA and _fused_dehaze_reconstruct_numba is not None:
-        out = _fused_dehaze_reconstruct_numba(
-            rgb, mean_a_sub, mean_b_sub, guide_sub, airlight, veil_floor, inv_scale, t_min_f
-        )
+        # Compile a single GIL-free row kernel. Explicit row ranges avoid Numba's
+        # parallel compiler pass on the first large image and share a single output.
+        out = np.empty((h, w, 3), dtype=np.float32)
+        workers = min(get_num_threads(), h)
+        rows = (h + workers - 1) // workers
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            jobs = [
+                pool.submit(
+                    _fused_dehaze_reconstruct_numba, rgb, mean_a_sub, mean_b_sub, guide_sub,
+                    airlight, veil_floor, inv_scale, t_min_f, out, y, min(y + rows, h)
+                )
+                for y in range(0, h, rows)
+            ]
+            for job in jobs:
+                job.result()
     else:
         ma_f = cv2.resize(mean_a_sub, (w, h), interpolation=cv2.INTER_LINEAR) if s > 1 else mean_a_sub
         mb_f = cv2.resize(mean_b_sub, (w, h), interpolation=cv2.INTER_LINEAR) if s > 1 else mean_b_sub
@@ -576,7 +601,7 @@ def verify_gpu_cpu_parity_and_speedup(full_scale_42mp: bool = True) -> dict[str,
     rng = np.random.default_rng(100)
     sample = np.clip(0.18 + 0.35 * rng.random((256, 320, 3), dtype=np.float32), 0.0, 1.0)
 
-    # First call also warms up Numba JIT cache
+    # Compare reconstruction paths on a deterministic sample.
     dh_gpu, _ = gpu_linear_dehaze(sample, subsample=4, prefer_gpu=True)
     dh_cpu, _ = gpu_linear_dehaze(sample, subsample=4, prefer_gpu=False)
     err_dehaze = float(np.max(np.abs(dh_gpu - dh_cpu)))

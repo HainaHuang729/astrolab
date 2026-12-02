@@ -42,7 +42,7 @@ def apply_stf_params(data: np.ndarray, params: dict[str, list[float]]) -> np.nda
 
 > Apply STF parameters (shadows, midtones, highlights) to mono or RGB image.
 
-[Source](../../../../../backend/engine/stf.py#L91-L111) · [Call site in test_all.py](../../../../../backend/tests/test_all.py#L72) · [Call site in test_v7.py](../../../../../backend/tests/test_v7.py#L137) · [Call site in test_v90.py](../../../../../backend/tests/test_v90.py#L466)
+[Source](../../../../../backend/engine/stf.py#L91-L111) · [Call site in test_all.py](../../../../../backend/tests/test_all.py#L72) · [Call site in test_v7.py](../../../../../backend/tests/test_v7.py#L137)
 
 ## `inverse_mtf`
 

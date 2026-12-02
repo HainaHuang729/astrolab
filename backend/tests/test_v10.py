@@ -20,8 +20,10 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
+from backend.engine import gpu_metal
 from backend.engine.gpu_metal import verify_gpu_cpu_parity_and_speedup
 from backend.engine.memory_guard import run_memory_redline_stress_test
 from backend.main import app
@@ -36,6 +38,22 @@ def test_v10_apple_silicon_gpu_parity_42mp_dehaze_and_4k_bxt_sla():
     assert res["dehaze_elapsed_s"] <= 3.5 and res["dehaze_speedup_x"] >= 4.0, res
     assert res["bxt_4k_elapsed_s"] <= 4.0 and res["bxt_4k_speedup_x"] >= 3.0, res
     assert res["all_passed"] is True, res
+
+
+@pytest.mark.skipif(not gpu_metal._HAS_NUMBA, reason="Numba CPU reconstruction unavailable")
+@pytest.mark.parametrize("mono", [True, False], ids=["mono", "rgb"])
+def test_dehaze_parallel_rows_match_reference_on_odd_dimensions(monkeypatch, mono):
+    """Check the native CPU path, including all row-band boundaries and the final pixel."""
+    monkeypatch.setattr(gpu_metal, "_HAS_MLX", False)
+    monkeypatch.setattr(gpu_metal, "_HAS_MPS", False)
+    monkeypatch.setattr(gpu_metal, "get_num_threads", lambda: 3)
+    rng = np.random.default_rng(521)
+    shape = (1003, 1031) if mono else (1003, 1031, 3)
+    data = rng.random(shape, dtype=np.float32)
+    actual, _ = gpu_metal.gpu_linear_dehaze(data, subsample=4)
+    reference, _ = gpu_metal.gpu_linear_dehaze(data, subsample=4, prefer_gpu=False)
+    assert actual.shape == data.shape and actual.dtype == np.float32
+    np.testing.assert_allclose(actual, reference, rtol=0, atol=1e-3)
 
 
 def test_v10_memory_redline_3x42mp_10_history_steps_under_2_5gb():

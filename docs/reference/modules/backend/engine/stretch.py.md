@@ -18,6 +18,13 @@ def histogram_transform( data: np.ndarray, shadows: float = 0.0, midtones: float
 def _xform(arr: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+norm = np.clip((arr - c0) / (c1 - c0), 0.0, 1.0)
+return mtf(m, norm)
+~~~
+
 [Source](../../../../../backend/engine/stretch.py#L25-L27)
 
 ## `curves_transform`
@@ -35,6 +42,16 @@ def curves_transform( data: np.ndarray, points: list[list[float]] | list[tuple[f
 ```python
 def _eval_lut(arr: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+idx = np.clip(arr * 4095.0, 0.0, 4095.0)
+lo = np.floor(idx).astype(np.int32)
+hi = np.minimum(lo + 1, 4095)
+frac = idx - lo
+…
+~~~
 
 [Source](../../../../../backend/engine/stretch.py#L66-L71)
 
@@ -64,6 +81,16 @@ def ghs_stretch( data: np.ndarray, D: float = 2.0, b: float = 1.0, SP: float = 0
 def _eval_ghs_raw(t: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+if abs(b_val) < 1e-4:
+    # Exponential limit when b -> 0
+    a1 = 1.0
+    q_lp = np.exp(-d_val * (sp - lp))
+…
+~~~
+
 [Source](../../../../../backend/engine/stretch.py#L153-L206)
 
 ## `ghs_stretch._eval_ghs_raw.phi_pos`
@@ -72,6 +99,13 @@ def _eval_ghs_raw(t: np.ndarray) -> np.ndarray
 def phi_pos(u: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+base = np.maximum(1.0 + k * u, 1e-6)
+return (1.0 - np.power(base, 1.0 / b_eff)) / max(d_val, 1e-6)
+~~~
+
 [Source](../../../../../backend/engine/stretch.py#L181-L183)
 
 ## `ghs_stretch._eval_ghs_raw.phi_pos`
@@ -79,6 +113,13 @@ def phi_pos(u: np.ndarray) -> np.ndarray
 ```python
 def phi_pos(u: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+base = np.maximum(1.0 + b_val * d_val * u, 1e-6)
+return (1.0 - np.power(base, -1.0 / b_val)) / max(b_val * d_val, 1e-6) * b_val
+~~~
 
 [Source](../../../../../backend/engine/stretch.py#L189-L191)
 
@@ -97,6 +138,16 @@ def hdrmt( data: np.ndarray, n_layers: int = 6, iterations: int = 1, lightness_o
 ```python
 def _compress_plane(plane: np.ndarray) -> np.ndarray
 ```
+
+Implementation excerpt
+
+~~~python
+cur = plane.copy()
+for _ in range(iters):
+    details, residual = atrous_b3_decompose(cur, n_layers=layers)
+    # Attenuate large-scale bright core smoothly while keeping fine detail intact
+…
+~~~
 
 [Source](../../../../../backend/engine/stretch.py#L231-L241)
 

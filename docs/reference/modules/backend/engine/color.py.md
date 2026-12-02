@@ -8,6 +8,13 @@
 def _ensure_rgb(data: np.ndarray, op_name: str) -> None
 ```
 
+Implementation excerpt
+
+~~~python
+if data.ndim != 3 or data.shape[2] != 3:
+    raise ValueError(f"{op_name} 仅适用于 RGB 彩色图像")
+~~~
+
 [Source](../../../../../backend/engine/color.py#L9-L11)
 
 ## `background_neutralization`
@@ -66,6 +73,14 @@ def combine_color_space( c1: np.ndarray, c2: np.ndarray, c3: np.ndarray, space: 
 def _to_mono(img: np.ndarray) -> np.ndarray
 ```
 
+Implementation excerpt
+
+~~~python
+if img.ndim == 2:
+    return img.astype(np.float32, copy=False)
+return (0.2126 * img[..., 0] + 0.7152 * img[..., 1] + 0.0722 * img[..., 2]).astype(np.float32)
+~~~
+
 [Source](../../../../../backend/engine/color.py#L164-L167)
 
 ## `combine_channels`
@@ -93,6 +108,14 @@ def _bv_to_blackbody_rgb(bv: float) -> tuple[float, float, float]
 ```python
 def _planck_ratio(lam_nm: float, temp: float) -> float
 ```
+
+Implementation excerpt
+
+~~~python
+x_star = c2 / (lam_nm * temp)
+x_sun = c2 / (lam_nm * 5778.0)
+return float((np.expm1(x_sun)) / max(np.expm1(x_star), 1e-9))
+~~~
 
 [Source](../../../../../backend/engine/color.py#L221-L224)
 
@@ -152,6 +175,16 @@ def channel_match( data: np.ndarray, r_dx: float = 0.0, r_dy: float = 0.0, b_dx:
 def _estimate_channel_shift(ch_src: np.ndarray, ch_ref: np.ndarray) -> tuple[float, float]
 ```
 
+Implementation excerpt
+
+~~~python
+s_ref = detect_stars(ch_ref, threshold_sigma=5.0, max_stars=60)
+s_src = detect_stars(ch_src, threshold_sigma=5.0, max_stars=60)
+if len(s_ref) >= 3 and len(s_src) >= 3:
+    ref_pts = np.array([[s["x"], s["y"]] for s in s_ref], dtype=np.float64)
+…
+~~~
+
 [Source](../../../../../backend/engine/color.py#L529-L558)
 
 ## `channel_match._estimate_channel_shift._hp`
@@ -209,6 +242,16 @@ def spfc_calibrate( data: np.ndarray, header: dict[str, Any] | None = None, whit
 ```python
 def _fit_channel_flux(cat_f: np.ndarray, meas_f: np.ndarray) -> tuple[float, float, float]
 ```
+
+Implementation excerpt
+
+~~~python
+ratios = meas_f / np.maximum(cat_f, 1e-8)
+med_r = float(np.median(ratios))
+mad_r = max(1.4826 * float(np.median(np.abs(ratios - med_r))), 1e-6)
+keep = np.abs(ratios - med_r) <= 3.0 * mad_r
+…
+~~~
 
 [Source](../../../../../backend/engine/color.py#L737-L754)
 

@@ -8,6 +8,15 @@
 def format_ra(ra_deg: float) -> str
 ```
 
+Implementation excerpt
+
+~~~python
+ra_h = (ra_deg % 360.0) / 15.0
+h = int(ra_h)
+m = int((ra_h - h) * 60.0)
+return f"{h:02d}h{m:02d}m"
+~~~
+
 [Source](../../../../../backend/engine/astrometry.py#L36-L40)
 
 ## `format_dec`
@@ -16,6 +25,16 @@ def format_ra(ra_deg: float) -> str
 def format_dec(dec_deg: float) -> str
 ```
 
+Implementation excerpt
+
+~~~python
+sign = "+" if dec_deg >= 0 else "-"
+v = abs(dec_deg)
+d = int(v)
+m = int((v - d) * 60.0)
+…
+~~~
+
 [Source](../../../../../backend/engine/astrometry.py#L43-L48)
 
 ## `lookup_dso`
@@ -23,6 +42,12 @@ def format_dec(dec_deg: float) -> str
 ```python
 def lookup_dso(query: str) -> tuple[str, str, float, float, float, str] | None
 ```
+
+Implementation excerpt
+
+~~~python
+return lookup_dso_by_name(query)
+~~~
 
 [Source](../../../../../backend/engine/astrometry.py#L51-L52)
 
@@ -122,6 +147,16 @@ def _quad_descriptor(pts4: np.ndarray) -> tuple[np.ndarray, int, int, int, int] 
 def _proj(pa: np.ndarray, pb: np.ndarray, pc: np.ndarray, pd: np.ndarray) -> tuple[float, float, float, float]
 ```
 
+Implementation excerpt
+
+~~~python
+u = (pb - pa) / diag
+v = np.array([-u[1], u[0]], dtype=np.float64)
+xc = float(np.dot(pc - pa, u)) / diag
+yc = float(np.dot(pc - pa, v)) / diag
+…
+~~~
+
 [Source](../../../../../backend/engine/astrometry.py#L338-L345)
 
 ## `_get_sky_quad_index`
@@ -129,6 +164,15 @@ def _proj(pa: np.ndarray, pb: np.ndarray, pc: np.ndarray, pd: np.ndarray) -> tup
 ```python
 def _get_sky_quad_index() -> tuple[cKDTree | None, list[dict[str, Any]], np.ndarray]
 ```
+
+Implementation excerpt
+
+~~~python
+global _QUAD_CACHE
+if _QUAD_CACHE is not None:
+    return _QUAD_CACHE
+…
+~~~
 
 [Source](../../../../../backend/engine/astrometry.py#L360-L415)
 

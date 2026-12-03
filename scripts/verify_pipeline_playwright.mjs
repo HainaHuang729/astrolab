@@ -7,7 +7,8 @@
  * sheet shows the right step badge, applies the step's recommended tool and
  * waits for the result:
  *   - steps 1–7 must add a history entry and mark the rail step as done;
- *   - step 8 (星云融合 · star separation) must create the Starless and Stars layers.
+ *   - step 8 (星云融合 · star separation) must create the Starless and Stars layers
+ *     while keeping the source image active, so steps 1–7 stay marked done.
  * Fails on any page error or console error.
  */
 
@@ -68,6 +69,7 @@ async function main() {
       const before = await store(() => ({
         history: window.__astrolabStore.getActiveDoc().history_index,
         docs: window.__astrolabStore.documents.length,
+        active: window.__astrolabStore.activeDocId,
       }));
       await page.locator('#inspector-body [id^="btn-run-"]').first().click();
 
@@ -75,6 +77,9 @@ async function main() {
         await page.waitForFunction((n) => window.__astrolabStore.documents.length >= n + 2, before.docs, { timeout: 90000 });
         const names = await store(() => window.__astrolabStore.documents.map((d) => d.name));
         assert.ok(names.some((n) => n.endsWith("_Starless")) && names.some((n) => n.endsWith("_Stars")), "star separation layers");
+        // the source image stays active, so the earlier steps keep their completion marks
+        await page.waitForFunction((a) => window.__astrolabStore.activeDocId === a, before.active);
+        assert.equal(await page.locator("#pipeline-rail .rail-step.done").count(), 7);
       } else {
         await page.waitForFunction((h) => window.__astrolabStore.getActiveDoc().history_index > h, before.history, { timeout: 90000 });
         await page.waitForFunction((rid) => document.querySelector(`#pipeline-rail [data-rail="${rid}"]`)?.classList.contains("done"), id);

@@ -2151,15 +2151,21 @@ function renderInspector() {
     if (stDoc) document.getElementById("rec-st").value = stDoc.id;
 
     document.getElementById("btn-run-sep").addEventListener("click", (e) => {
+      const sourceId = doc?.id;
       execProcess(
         e.target,
         "star-separate",
         {
-          doc_id: doc?.id,
+          doc_id: sourceId,
           sensitivity: parseFloat(document.getElementById("sep-sens").value),
           halo_radius: parseInt(document.getElementById("sep-rad").value, 10),
         },
-        () => showToast("已生成 Starless 与 Stars 两个独立图层")
+        () => {
+          // Stay on the source image so its pipeline progress stays visible;
+          // the two layers are added to the image list and the recombine pickers.
+          if (sourceId && store.documents.some((d) => d.id === sourceId)) store.activeDocId = sourceId;
+          showToast("已生成 Starless 与 Stars 两个图层，可在「图像与历史」中查看");
+        }
       );
     });
     document.getElementById("btn-run-rec").addEventListener("click", (e) => {

@@ -95,7 +95,28 @@ async function main() {
     // "其他算法" opens the library on the category that holds the current tool
     await page.locator("#btn-sheet-alternatives").click();
     await page.locator("#library-dock").waitFor({ state: "visible" });
+    assert.equal(await page.locator(".dock-left").isVisible(), false, "browsing the library closes the sheet");
     assert.equal(await page.locator('#process-categories [aria-expanded="true"]').count(), 1);
+    assert.ok(await page.locator("#library-dock .cs-rail-tag").count() >= 1, "library marks the rail's default tools");
+    await page.keyboard.press("Escape");
+
+    // Mask bar: protect the stars, apply a step through the mask, then go back to the whole image.
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press("7");
+    const activeDoc = () => store(() => window.__astrolabStore.getActiveDoc());
+    await page.locator('#sheet-mask-bar [data-mask="stars"]').click();
+    await page.waitForFunction(() => window.__astrolabStore.getActiveDoc()?.has_active_mask === true, null, { timeout: 60000 });
+    await page.locator('#sheet-mask-bar [data-mask="stars"][aria-pressed="true"]').waitFor();
+    let doc = await activeDoc();
+    assert.equal(doc.mask_inverted, true, "protecting stars inverts the star mask");
+    const masked = doc.history_index;
+    await page.locator('#inspector-body [id^="btn-run-"]').first().click();
+    await page.waitForFunction((h) => window.__astrolabStore.getActiveDoc().history_index > h, masked, { timeout: 90000 });
+    doc = await activeDoc();
+    assert.equal(doc.history[doc.history_index].has_mask, true, "the masked step is recorded with its mask");
+    await page.locator('#sheet-mask-bar [data-mask="off"]').click();
+    await page.waitForFunction(() => window.__astrolabStore.getActiveDoc()?.has_active_mask === false, null, { timeout: 30000 });
+    console.log("  [PASS] mask bar: 保护星点 → masked apply → 整张图");
 
     if (problems.length) throw new Error(`Page problems:\n${problems.join("\n")}`);
     console.log("PASS: AstroLab canvas-shell pipeline gate (8 rail steps applied, 0 page errors).");

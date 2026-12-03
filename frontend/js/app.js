@@ -844,6 +844,107 @@ function syncSheetHeader() {
     badge.textContent = category ? `工具库 · ${category.title}` : "";
     next.hidden = true;
   }
+  syncSheetMaskBar();
+}
+
+// Sheet mask bar. The backend keeps one active mask per image; every process
+// that respects masks blends its result through it until the mask is removed.
+const SHEET_MASKS = [
+  { id: "off", label: "整张图" },
+  { id: "stars", label: "保护星点", create: { mode: "star" }, inverted: true, suffix: "_StarMask" },
+  { id: "bright", label: "仅亮部", create: { mode: "luminance" }, inverted: false, suffix: "_LumMask" },
+  { id: "ha", label: "仅 Ha 红区", create: { mode: "color", hue_preset: "red_ha" }, inverted: false, suffix: "_ColorMask_red_ha" },
+  { id: "shape", label: "形状…" },
+];
+let sheetMaskBusy = false;
+
+function currentSheetMask(doc) {
+  if (!doc?.has_active_mask) return "off";
+  if (doc.mask_spec) return "shape";
+  const maskDoc = store.documents.find((d) => d.id === doc.mask_doc_id);
+  const hit = SHEET_MASKS.find((m) => m.suffix && maskDoc?.name?.endsWith(m.suffix));
+  return hit ? hit.id : "shape";
+}
+
+function syncSheetMaskBar() {
+  const bar = document.getElementById("sheet-mask-bar");
+  if (!bar) return;
+  const doc = store.getActiveDoc();
+  if (!doc || store.activeProcessId === "local_mask") {
+    bar.hidden = true;
+    return;
+  }
+  const kind = currentSheetMask(doc);
+  bar.hidden = false;
+  bar.classList.toggle("active", kind !== "off");
+  const note = kind === "off"
+    ? "应用时作用于整张图"
+    : `应用时只改动蒙版区域${doc.mask_show_overlay ? "，红色为不受影响的区域" : ""}`;
+  bar.innerHTML = `
+    <span class="cs-mask-label">作用范围</span>
+    <span class="cs-mask-seg">${SHEET_MASKS.map((m) =>
+      `<button type="button" data-mask="${m.id}" aria-pressed="${m.id === kind}" ${sheetMaskBusy ? "disabled" : ""}>${m.label}</button>`
+    ).join("")}</span>
+    ${kind === "off" ? "" : `
+      <label><input type="checkbox" data-mask-opt="invert" ${doc.mask_inverted ? "checked" : ""} ${sheetMaskBusy ? "disabled" : ""}/> 反选</label>
+      <label><input type="checkbox" data-mask-opt="overlay" ${doc.mask_show_overlay ? "checked" : ""} ${sheetMaskBusy ? "disabled" : ""}/> 红色显示</label>`}
+    <span class="cs-mask-note" role="status">${sheetMaskBusy ? "正在生成蒙版…" : note}</span>`;
+}
+
+async function runSheetMask(task) {
+  const doc = store.getActiveDoc();
+  if (!doc || sheetMaskBusy) return;
+  sheetMaskBusy = true;
+  syncSheetMaskBar();
+  try {
+    const res = await task(doc);
+    for (const d of [res?.document, res?.target_document, res?.mask_document]) if (d) store.upsertDocument(d);
+    store.activeDocId = doc.id;
+    await refreshWorkspace(false);
+    await viewport?.loadPreview(false);
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    sheetMaskBusy = false;
+    syncSheetMaskBar();
+  }
+}
+
+function chooseSheetMask(id) {
+  const doc = store.getActiveDoc();
+  if (!doc) return showToast("请先打开一张图像", "warn");
+  const choice = SHEET_MASKS.find((m) => m.id === id);
+  if (!choice || id === currentSheetMask(doc)) return;
+  if (id === "shape") {
+    // gradient / radial / sky-ground masks are drawn with on-canvas handles in the mask tool
+    openToolFromAnywhere("local_mask");
+    return;
+  }
+  if (id === "off") {
+    runSheetMask((d) => api.runProcess("mask/detach", { doc_id: d.id }));
+    return;
+  }
+  runSheetMask(async (d) => {
+    const created = await api.runProcess("mask/create", { doc_id: d.id, ...choice.create, auto_attach: true });
+    if (created.mask_document) store.upsertDocument(created.mask_document);
+    const attached = await api.runProcess("mask/attach", {
+      doc_id: d.id,
+      mask_doc_id: created.mask_document.id,
+      enabled: true,
+      inverted: choice.inverted,
+      show_overlay: true,
+    });
+    return { ...attached, mask_document: created.mask_document };
+  });
+}
+
+function setSheetMaskOption(option, value) {
+  runSheetMask((d) => api.runProcess("mask/attach", {
+    doc_id: d.id,
+    enabled: true,
+    inverted: option === "invert" ? value : Boolean(d.mask_inverted),
+    show_overlay: option === "overlay" ? value : Boolean(d.mask_show_overlay),
+  }));
 }
 
 function openAlternatives() {
@@ -899,6 +1000,8 @@ function setLibraryOpen(open) {
   const dock = document.getElementById("library-dock");
   const btn = document.getElementById("btn-toggle-library");
   if (!dock) return;
+  // Browsing the library replaces the current sheet; picking a tool reopens it.
+  if (open && store.leftPanelOpen) setSheetOpen(false);
   if (open && store.workspaceTab !== "pro") applyWorkspaceTab("pro", false);
   document.body.classList.toggle("library-open", open);
   dock.inert = !open;
@@ -1012,6 +1115,15 @@ function initCanvasShell() {
   document.getElementById("btn-library-close")?.addEventListener("click", () => setLibraryOpen(false));
   document.getElementById("btn-sheet-close")?.addEventListener("click", () => setSheetOpen(false));
   document.getElementById("btn-sheet-alternatives")?.addEventListener("click", openAlternatives);
+  const maskBar = document.getElementById("sheet-mask-bar");
+  maskBar?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-mask]");
+    if (btn) chooseSheetMask(btn.dataset.mask);
+  });
+  maskBar?.addEventListener("change", (e) => {
+    const opt = e.target.dataset?.maskOpt;
+    if (opt) setSheetMaskOption(opt, e.target.checked);
+  });
   document.getElementById("btn-sheet-next")?.addEventListener("click", (e) => {
     const target = e.currentTarget.dataset.rail;
     if (target) openPipelineStep(target);
@@ -1477,6 +1589,15 @@ function renderProcessExplorer(resetScroll = false) {
       button.dataset.proc = tool.id;
       button.textContent = tool.name;
       button.title = tool.name;
+      // mark the tools the pipeline rail uses as each step's recommended algorithm
+      const railIndex = PROCESSING_STEPS.findIndex((p) => p.step.tools[0].id === tool.id);
+      if (railIndex >= 0) {
+        const tag = document.createElement("span");
+        tag.className = "cs-rail-tag";
+        tag.textContent = `流程 ${railIndex + 1}`;
+        button.append(tag);
+        button.title = `${tool.name}（流程第 ${railIndex + 1} 步默认算法）`;
+      }
       if (!tool.action) button.setAttribute("aria-pressed", String(active));
       button.addEventListener("click", () => {
         if (!tool.action) {

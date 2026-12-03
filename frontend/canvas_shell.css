@@ -113,6 +113,38 @@
 }
 .cs-step-badge.library { background: var(--bg-well); color: var(--ink-muted); }
 #btn-sheet-next { color: var(--ink-primary); }
+
+/* local mask bar: which region the next "apply" touches */
+.cs-mask-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 2px 14px 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-well);
+  color: var(--ink-muted);
+}
+.cs-mask-bar[hidden] { display: none; }
+.cs-mask-bar .cs-mask-label { color: var(--ink-primary); }
+.cs-mask-seg { display: inline-flex; padding: 2px; border-radius: 6px; background: rgba(0, 0, 0, 0.25); }
+.cs-mask-seg button {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.cs-mask-seg button:hover { color: var(--ink-primary); }
+.cs-mask-seg button[aria-pressed="true"] { background: var(--bg-hover); color: var(--ink-primary); }
+.cs-mask-seg button[aria-pressed="true"][data-mask]:not([data-mask="off"]) { box-shadow: inset 0 -2px 0 #e06a6a; }
+.cs-mask-bar label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.cs-mask-bar .cs-mask-note { margin-left: auto; font-size: 11px; }
+.cs-mask-bar.active .cs-mask-note { color: #e89a9a; }
 .dock-left .inspector-body {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
@@ -187,6 +219,15 @@ body.library-open .cs-library { display: flex; }
 .cs-library #tab-pro-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .cs-library #tab-pro-panel.hidden { display: none !important; }
 .cs-library #process-explorer { flex: 1; min-height: 0; overflow: auto; }
+.cs-rail-tag {
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(79, 179, 169, 0.14);
+  color: var(--accent-oiii);
+  font-size: 10px;
+  vertical-align: 1px;
+}
 
 /* ---------- pipeline rail ---------- */
 .pipeline-rail {

@@ -97,8 +97,22 @@
 .dock-left #tab-develop-panel,
 .dock-left #tab-edit-panel,
 .dock-left #step-nav-footer { display: none !important; }
-.dock-left .inspector-head { padding: 10px 14px 4px; }
-.dock-left .inspector-head .cs-sheet-close { margin-left: auto; }
+.dock-left .inspector-head { padding: 10px 14px 4px; justify-content: flex-start; }
+.dock-left .inspector-head .cs-sheet-close { margin-left: 0; }
+.cs-sheet-actions { display: flex; gap: 6px; margin-left: auto; }
+.cs-step-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: rgba(79, 179, 169, 0.14);
+  color: var(--accent-oiii);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.cs-step-badge.library { background: var(--bg-well); color: var(--ink-muted); }
+#btn-sheet-next { color: var(--ink-primary); }
 .dock-left .inspector-body {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));

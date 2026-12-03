@@ -74,10 +74,25 @@ def _run_playwright_or_dom_gate() -> dict[str, Any]:
                     env=env,
                     capture_output=True,
                     text=True,
-                    timeout=45,
+                    timeout=300,
                 )
                 if proc.returncode == 0:
-                    return {"passed": True, "mode": "playwright_chromium", "detail": proc.stdout.strip()}
+                    pipeline = subprocess.run(
+                        [node_bin, str(REPO_ROOT / "scripts" / "verify_pipeline_playwright.mjs"), url],
+                        cwd=str(REPO_ROOT),
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                    )
+                    if pipeline.returncode != 0:
+                        return {
+                            "passed": False,
+                            "mode": "playwright_chromium",
+                            "detail": (pipeline.stderr or pipeline.stdout).strip(),
+                        }
+                    detail = f"{proc.stdout.strip()} | {pipeline.stdout.strip().splitlines()[-1]}"
+                    return {"passed": True, "mode": "playwright_chromium", "detail": detail}
                 if proc.returncode != 2:
                     return {
                         "passed": False,

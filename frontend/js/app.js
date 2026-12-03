@@ -813,6 +813,47 @@ function renderPipelineRail() {
     track.style.setProperty("--rail-w", last > 0 ? `${center(buttons[last]) - x0}px` : "0px");
   }
   if (focused) rail.querySelector(`[data-rail="${focused}"]`)?.focus();
+  syncSheetHeader();
+}
+
+function categoryForTool(pid) {
+  return PROCESS_CATEGORIES.find((c) => c.groups.some((g) => g.items.some((i) => i.id === pid))) || null;
+}
+
+// Sheet header: which pipeline step this is, a way to the alternatives, and the next step.
+function syncSheetHeader() {
+  const badge = document.getElementById("sheet-step-badge");
+  const next = document.getElementById("btn-sheet-next");
+  if (!badge || !next) return;
+  const stepId = currentPipelineStep();
+  const index = PROCESSING_STEPS.findIndex((p) => p.id === stepId);
+  if (index >= 0) {
+    badge.hidden = false;
+    badge.classList.remove("library");
+    badge.textContent = `${index + 1} · ${PROCESSING_STEPS[index].label}`;
+    const following = PIPELINE[PIPELINE.findIndex((p) => p.id === stepId) + 1];
+    next.hidden = !following;
+    if (following) {
+      next.textContent = `下一步：${following.label} ›`;
+      next.dataset.rail = following.id;
+    }
+  } else {
+    const category = categoryForTool(store.activeProcessId);
+    badge.hidden = !category;
+    badge.classList.add("library");
+    badge.textContent = category ? `工具库 · ${category.title}` : "";
+    next.hidden = true;
+  }
+}
+
+function openAlternatives() {
+  const category = categoryForTool(store.activeProcessId);
+  store.processSearch = "";
+  const search = document.getElementById("process-search");
+  if (search) search.value = "";
+  store.processCategory = category?.id ?? null;
+  setLibraryOpen(true);
+  renderProcessExplorer(true);
 }
 
 function setSheetOpen(open) {
@@ -970,6 +1011,11 @@ function initCanvasShell() {
   );
   document.getElementById("btn-library-close")?.addEventListener("click", () => setLibraryOpen(false));
   document.getElementById("btn-sheet-close")?.addEventListener("click", () => setSheetOpen(false));
+  document.getElementById("btn-sheet-alternatives")?.addEventListener("click", openAlternatives);
+  document.getElementById("btn-sheet-next")?.addEventListener("click", (e) => {
+    const target = e.currentTarget.dataset.rail;
+    if (target) openPipelineStep(target);
+  });
 
   window.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
@@ -1012,7 +1058,8 @@ function initCanvasShell() {
   });
 
   window.addEventListener("resize", syncShellMetrics);
-  new ResizeObserver(syncShellMetrics).observe(document.querySelector(".viewport-stage"));
+  // the canvas container shrinks when the image tabs or DBE tools appear below it
+  new ResizeObserver(syncShellMetrics).observe(document.getElementById("viewport-container"));
   syncShellMetrics();
 }
 

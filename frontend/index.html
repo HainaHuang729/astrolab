@@ -218,9 +218,14 @@
         <!-- Scrollable Active Tool Inspector (Middle Fill) -->
         <section class="inspector-section">
           <div class="inspector-head">
+            <span id="sheet-step-badge" class="cs-step-badge" hidden></span>
             <h2 id="inspector-title">自动裁边</h2>
             <span id="inspector-tier-badge" class="tier-pill"></span>
-            <button id="btn-sheet-close" type="button" class="mini-btn cs-sheet-close" title="收起参数（Esc）" aria-label="收起参数">收起</button>
+            <span class="cs-sheet-actions">
+              <button id="btn-sheet-alternatives" type="button" class="mini-btn" title="在工具库中查看这一步的其他算法">其他算法</button>
+              <button id="btn-sheet-next" type="button" class="mini-btn" hidden>下一步 ›</button>
+              <button id="btn-sheet-close" type="button" class="mini-btn cs-sheet-close" title="收起参数（Esc）" aria-label="收起参数">收起</button>
+            </span>
           </div>
           <div id="inspector-body" class="inspector-body"></div>
         </section>

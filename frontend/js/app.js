@@ -2,6 +2,7 @@
 
 import { api } from "./api.js?v=workflow-demo";
 import { initBlinkModal } from "./blink.js";
+import { initCommandPalette } from "./command_palette.js?v=canvas-shell-1";
 import { CurvesEditor } from "./curves.js";
 import { renderHistogram } from "./histogram.js";
 import {
@@ -722,6 +723,7 @@ function renderStepGroup(tab, stepList) {
 function renderWorkflowStepBar() {
   const devCur = renderStepGroup("develop", DEVELOP_STEPS);
   const editCur = renderStepGroup("edit", EDIT_STEPS);
+  renderPipelineRail();
 
   const doc = store.getActiveDoc();
   const hintEl = document.getElementById("stretch-stage-hint");
@@ -759,6 +761,259 @@ function renderWorkflowStepBar() {
       nextBtn.textContent = "下一步 ›";
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Canvas shell: pipeline rail, tool library drawer, ⌘K palette, focus mode
+// ---------------------------------------------------------------------------
+
+// The guided pipeline: stacking → 8 processing steps → export. Each processing
+// step is bound to its first (recommended) tool; alternatives live in the library.
+const PIPELINE = [
+  { id: "stack", label: "叠加", endpoint: true, action: "btn-open-stacking" },
+  ...DEVELOP_STEPS.map((step) => ({ id: step.id, label: step.label, tab: "develop", step })),
+  ...EDIT_STEPS.map((step) => ({ id: step.id, label: step.label, tab: "edit", step })),
+  { id: "export", label: "导出", endpoint: true, action: "btn-export-modal" },
+];
+const PROCESSING_STEPS = PIPELINE.filter((p) => p.step);
+let commandPalette = null;
+
+function currentPipelineStep() {
+  if (store.workspaceTab === "pro") return null;
+  const list = store.workspaceTab === "edit" ? EDIT_STEPS : DEVELOP_STEPS;
+  const step = findStepForProcess(store.workspaceTab, store.workspaceTools[store.workspaceTab]);
+  return list.includes(step) ? step.id : null;
+}
+
+function renderPipelineRail() {
+  const rail = document.getElementById("pipeline-rail");
+  if (!rail) return;
+  const doc = store.getActiveDoc();
+  const current = store.leftPanelOpen ? currentPipelineStep() : null;
+  const focused = rail.contains(document.activeElement) ? document.activeElement.dataset.rail : null;
+  let keyIndex = 0;
+  rail.innerHTML = `<div class="rail-track"><span class="rail-prog"></span>${PIPELINE.map((p) => {
+    const done = p.step ? isStepCompleted(p.step, doc) : false;
+    const key = p.step ? String(++keyIndex) : "";
+    const cls = ["rail-step", p.endpoint ? "endpoint" : "", done ? "done" : ""].filter(Boolean).join(" ");
+    const title = p.step ? `${p.label}：${p.step.tools[0].label}（${key}）` : p.label;
+    return `<button type="button" class="${cls}" data-rail="${p.id}" title="${title}" aria-current="${p.id === current ? "step" : "false"}"><span class="rail-dot" aria-hidden="true"></span><span class="rail-label">${p.label}</span><span class="rail-key" aria-hidden="true">${key}</span></button>`;
+  }).join("")}</div>`;
+  const buttons = [...rail.querySelectorAll(".rail-step")];
+  const track = rail.querySelector(".rail-track");
+  const center = (b) => b.offsetLeft + b.offsetWidth / 2;
+  if (buttons.length) {
+    const x0 = center(buttons[0]);
+    track.style.setProperty("--rail-x0", `${x0}px`);
+    // progress line reaches the furthest completed (or current) step
+    let last = -1;
+    buttons.forEach((b, i) => {
+      if (b.classList.contains("done") || b.getAttribute("aria-current") === "step") last = i;
+    });
+    track.style.setProperty("--rail-w", last > 0 ? `${center(buttons[last]) - x0}px` : "0px");
+  }
+  if (focused) rail.querySelector(`[data-rail="${focused}"]`)?.focus();
+}
+
+function setSheetOpen(open) {
+  setWorkbenchDock("left", open);
+}
+
+function openPipelineStep(id) {
+  const entry = PIPELINE.find((p) => p.id === id);
+  if (!entry) return;
+  if (entry.action) {
+    const btn = document.getElementById(entry.action);
+    if (btn?.disabled) return showToast(store.getActiveDoc() ? "当前图像暂不能执行此操作" : "请先打开图像", "warn");
+    btn?.click();
+    return;
+  }
+  setLibraryOpen(false);
+  // clicking the step that is already open collapses its sheet
+  const already = store.leftPanelOpen && store.workspaceTab === entry.tab && currentPipelineStep() === entry.id;
+  if (already) {
+    setSheetOpen(false);
+    return;
+  }
+  if (store.workspaceTab !== entry.tab) applyWorkspaceTab(entry.tab, false);
+  selectProcess(entry.step.tools[0].id);
+  setSheetOpen(true);
+}
+
+function openToolFromAnywhere(pid) {
+  const owner = PROCESSING_STEPS.find((p) => p.step.tools.some((t) => t.id === pid));
+  if (owner && owner.step.tools[0].id === pid) {
+    if (store.workspaceTab !== owner.tab) applyWorkspaceTab(owner.tab, false);
+  } else if (store.workspaceTab !== "pro") {
+    applyWorkspaceTab("pro", false);
+  }
+  setLibraryOpen(false);
+  selectProcess(pid);
+  // On narrow screens DBE samples are placed on a clear canvas; selectProcess
+  // has already collapsed the sheet for it.
+  if (!(pid === "dbe" && compactLayout.matches)) setSheetOpen(true);
+}
+
+function setLibraryOpen(open) {
+  const dock = document.getElementById("library-dock");
+  const btn = document.getElementById("btn-toggle-library");
+  if (!dock) return;
+  if (open && store.workspaceTab !== "pro") applyWorkspaceTab("pro", false);
+  document.body.classList.toggle("library-open", open);
+  dock.inert = !open;
+  btn?.setAttribute("aria-expanded", String(open));
+  if (open) {
+    renderProcessExplorer();
+    requestAnimationFrame(() => document.getElementById("process-search")?.focus());
+  }
+}
+
+function setFocusMode(on) {
+  document.body.classList.toggle("focus-mode", on);
+  let hint = document.querySelector(".cs-focus-hint");
+  if (on) {
+    if (!hint) {
+      hint = document.createElement("div");
+      hint.className = "cs-focus-hint";
+      document.body.appendChild(hint);
+    }
+    hint.textContent = "专注模式 · 按 F 或 Esc 退出";
+    hint.style.opacity = "1";
+    clearTimeout(setFocusMode.timer);
+    setFocusMode.timer = setTimeout(() => (hint.style.opacity = "0"), 1800);
+  } else {
+    hint?.remove();
+  }
+  syncShellMetrics();
+}
+
+function syncShellMetrics() {
+  requestAnimationFrame(() => {
+    const workbench = document.getElementById("workbench");
+    const container = document.getElementById("viewport-container");
+    if (!workbench || !container) return;
+    const bottom = workbench.getBoundingClientRect().bottom - container.getBoundingClientRect().bottom;
+    workbench.style.setProperty("--cs-bottom", `${Math.max(0, Math.round(bottom))}px`);
+    renderPipelineRail();
+    viewport?.resizeCanvas();
+  });
+}
+
+function paletteCommands() {
+  const cmds = [];
+  let n = 0;
+  for (const p of PIPELINE) {
+    cmds.push({
+      group: "处理流程",
+      label: p.label,
+      detail: p.step ? p.step.tools[0].label : p.id === "stack" ? "WBPP 校准与叠加" : "导出当前图像",
+      key: p.step ? String(++n) : "",
+      run: () => openPipelineStep(p.id),
+    });
+  }
+  for (const category of PROCESS_CATEGORIES) {
+    for (const group of category.groups) {
+      for (const item of group.items) {
+        cmds.push({
+          group: category.title,
+          label: item.name,
+          detail: group.title,
+          keywords: `${item.keywords || ""} ${item.tag || ""} ${item.id}`,
+          run: () => {
+            if (item.action) {
+              const btn = document.getElementById(item.action);
+              if (btn?.disabled) return showToast("请先打开图像", "warn");
+              return btn?.click();
+            }
+            openToolFromAnywhere(item.id);
+          },
+        });
+      }
+    }
+  }
+  const click = (id) => () => document.getElementById(id)?.click();
+  cmds.push(
+    { group: "文件", label: "打开图像…", detail: "FITS · XISF · TIFF · RAW", key: "", run: click("btn-open-image") },
+    { group: "文件", label: "打开工程…", detail: ".astrolab", run: click("btn-open-project") },
+    { group: "文件", label: "保存工程", run: click("btn-save-project") },
+    { group: "文件", label: "试用示例", detail: "M51 漩涡星系", run: click("btn-empty-demo") },
+    { group: "文件", label: "导出图像…", run: click("btn-export-modal") },
+    { group: "视图", label: "图像、快照与历史", detail: "左侧抽屉", run: click("btn-toggle-right") },
+    { group: "视图", label: "工具库", detail: "右侧抽屉", key: "T", run: () => setLibraryOpen(!document.body.classList.contains("library-open")) },
+    { group: "视图", label: "显示 / 隐藏直方图", key: "H", run: () => document.body.classList.toggle("hud-hidden") },
+    { group: "视图", label: "专注模式", detail: "只显示画面", key: "F", run: () => setFocusMode(true) },
+    { group: "视图", label: "适应窗口", run: click("btn-zoom-fit") },
+    { group: "视图", label: "原始像素 1:1", run: click("btn-zoom-100") },
+    { group: "视图", label: "左右分屏对比", run: click("btn-split-toggle") },
+    { group: "视图", label: "自动屏幕拉伸 STF", key: "A", run: click("btn-stf-toggle") },
+    { group: "视图", label: "WCS 天球星图", run: click("btn-wcs-overlay") },
+    { group: "视图", label: "PSF 测光探针", run: click("btn-psf-probe") },
+    { group: "编辑", label: "撤销", key: "⌘Z", run: click("btn-undo") },
+    { group: "编辑", label: "重做", key: "⇧⌘Z", run: click("btn-redo") },
+    { group: "快照", label: "保存快照", detail: "记住当前版本", run: () => { setWorkbenchDock("right", true); selectReviewTab("snapshots"); document.getElementById("snapshot-name-input")?.focus(); } },
+    { group: "快照", label: "查看快照", run: () => { setWorkbenchDock("right", true); selectReviewTab("snapshots"); } },
+    { group: "快照", label: "查看历史记录", run: () => { setWorkbenchDock("right", true); selectReviewTab("history"); } },
+  );
+  return cmds;
+}
+
+function initCanvasShell() {
+  commandPalette = initCommandPalette({ getCommands: paletteCommands, onRun: (cmd) => cmd.run() });
+
+  document.getElementById("pipeline-rail")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-rail]");
+    if (btn) openPipelineStep(btn.dataset.rail);
+  });
+  document.getElementById("btn-command-palette")?.addEventListener("click", () => commandPalette.open());
+  document.getElementById("btn-toggle-library")?.addEventListener("click", () =>
+    setLibraryOpen(!document.body.classList.contains("library-open"))
+  );
+  document.getElementById("btn-library-close")?.addEventListener("click", () => setLibraryOpen(false));
+  document.getElementById("btn-sheet-close")?.addEventListener("click", () => setSheetOpen(false));
+
+  window.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      commandPalette.isOpen() ? commandPalette.close() : commandPalette.open();
+      return;
+    }
+    if (commandPalette.isOpen()) return;
+    const tag = document.activeElement?.tagName;
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
+    if (e.key === "Escape") {
+      if (document.querySelector(".modal-backdrop:not(.hidden), dialog[open]")) return;
+      if (document.body.classList.contains("library-open")) setLibraryOpen(false);
+      else if (store.rightDrawerOpen) setWorkbenchDock("right", false);
+      else if (store.leftPanelOpen) setSheetOpen(false);
+      else if (document.body.classList.contains("focus-mode")) setFocusMode(false);
+      else return;
+      e.preventDefault();
+      return;
+    }
+    if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (document.querySelector(".modal-backdrop:not(.hidden), dialog[open]")) return;
+    const k = e.key.toLowerCase();
+    if (/^[1-8]$/.test(e.key)) {
+      const entry = PROCESSING_STEPS[Number(e.key) - 1];
+      if (entry) {
+        e.preventDefault();
+        openPipelineStep(entry.id);
+      }
+    } else if (k === "t") {
+      e.preventDefault();
+      setLibraryOpen(!document.body.classList.contains("library-open"));
+    } else if (k === "h") {
+      e.preventDefault();
+      document.body.classList.toggle("hud-hidden");
+    } else if (k === "f") {
+      e.preventDefault();
+      setFocusMode(!document.body.classList.contains("focus-mode"));
+    }
+  });
+
+  window.addEventListener("resize", syncShellMetrics);
+  new ResizeObserver(syncShellMetrics).observe(document.querySelector(".viewport-stage"));
+  syncShellMetrics();
 }
 
 function applyWorkspaceTab(tab, persist = true) {
@@ -1178,7 +1433,7 @@ function renderProcessExplorer(resetScroll = false) {
       if (!tool.action) button.setAttribute("aria-pressed", String(active));
       button.addEventListener("click", () => {
         if (!tool.action) {
-          selectProcess(tool.id);
+          openToolFromAnywhere(tool.id);
           return;
         }
         const action = document.getElementById(tool.action);
@@ -3886,7 +4141,7 @@ function initWorkflowDemo() {
   dialog.addEventListener("close", () => {
     const { tab, tool } = stages[activeStep];
     const target = dialog.returnValue === "edit"
-      ? document.querySelector(`#${tab}-subtools [data-proc="${tool}"]`)
+      ? document.querySelector(`#pipeline-rail [data-rail="${findStepForProcess(tab, tool).id}"]`)
       : document.getElementById("btn-file-menu");
     target?.focus({ preventScroll: true });
   });
@@ -4299,6 +4554,7 @@ function setWorkbenchDock(side, open) {
     document.getElementById(panelId).inert = !visible;
   }
   renderReviewImages();
+  renderPipelineRail();
   requestAnimationFrame(() => viewport?.resizeCanvas());
 }
 
@@ -4380,8 +4636,9 @@ function initTopbarAndShortcuts() {
   for (const id of ["btn-file-menu", "btn-preset-popover", "btn-more-menu", "btn-view-menu"]) {
     bindToolbarMenu(id);
   }
-  setWorkbenchDock("left", !compactLayout.matches);
-  if (matchMedia("(min-width: 1280px)").matches) setWorkbenchDock("right", true);
+  // canvas shell: the image starts unobstructed; panels open on demand
+  setWorkbenchDock("left", false);
+  setWorkbenchDock("right", false);
   compactLayout.addEventListener("change", ({ matches }) => {
     if (matches && store.leftPanelOpen && store.rightDrawerOpen) setWorkbenchDock("left", false);
   });
@@ -4811,7 +5068,7 @@ function initTopbarAndShortcuts() {
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
-    if (e.code === "Space" && !e.repeat && tag !== "BUTTON") {
+    if ((e.code === "Space" || e.key === "\\") && !e.repeat && tag !== "BUTTON") {
       const doc = store.getActiveDoc();
       if (doc && doc.history_index > 0) {
         e.preventDefault();
@@ -4822,8 +5079,7 @@ function initTopbarAndShortcuts() {
     } else if (e.key === "/") {
       e.preventDefault();
       store.processCategory = null;
-      applyWorkspaceTab("pro");
-      document.getElementById("process-search")?.focus();
+      setLibraryOpen(true);
     } else if (e.key === "a" || e.key === "A") {
       document.getElementById("btn-stf-toggle").click();
     } else if (e.key === "m" || e.key === "M") {
@@ -4836,7 +5092,7 @@ function initTopbarAndShortcuts() {
   });
 
   window.addEventListener("keyup", (e) => {
-    if (e.code === "Space" && store.blinkActive) {
+    if ((e.code === "Space" || e.key === "\\") && store.blinkActive) {
       store.blinkActive = false;
       document.getElementById("blink-badge").classList.add("hidden");
       viewport.draw();
@@ -4955,8 +5211,10 @@ async function bootstrap() {
 
   renderPresetCards();
   initProcessLibrary();
+  if (store.workspaceTab === "pro") store.workspaceTab = "develop";
   applyWorkspaceTab(store.workspaceTab, false);
   initTopbarAndShortcuts();
+  initCanvasShell();
   initWorkflowAndRecipes();
   initBlinkModal();
   initStackingModal(async (fit) => {

@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="AstroLab 是 32-bit 线性天文摄影工作台，支持 FITS、RAW、WBPP 校准叠加、WCS 解算和可重放处理配方。" />
   <title>AstroLab 11.5 — macOS 天文摄影专业暗房</title>
-  <link rel="stylesheet" href="/styles.css?v=dbe-sampling" />
+  <link rel="stylesheet" href="/styles.css?v=canvas-shell-1" />
+  <link rel="stylesheet" href="/canvas_shell.css?v=canvas-shell-1" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -43,6 +44,10 @@
         </div>
       </div>
       <div class="workflow-bar">
+        <button id="btn-command-palette" type="button" class="cs-palette-trigger" title="搜索工具、步骤和命令（⌘K）" aria-haspopup="dialog">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4.5 4.5" /></svg>
+          <span>搜索任何工具</span><kbd>⌘K</kbd>
+        </button>
         <button id="btn-open-stacking" type="button" class="stage-tab stack-stage" title="WBPP 校准、配准与叠加">叠加</button>
         <nav class="stage-tabs" role="tablist" aria-label="暗房阶段">
           <button id="btn-tab-develop" class="stage-tab active" data-tab="develop" role="tab" aria-selected="true" aria-controls="tab-develop-panel">冲洗</button>
@@ -75,6 +80,7 @@
           </div>
         </div>
         <div class="toolbar-output-actions">
+          <button id="btn-toggle-library" type="button" class="quiet-btn" title="工具库（T）" aria-controls="library-dock" aria-expanded="false">工具库</button>
           <button id="btn-export-modal" type="button" class="btn-export-gold" disabled>导出图像</button>
           <button id="btn-toggle-right" class="quiet-btn drawer-trigger" title="展开或收起图像、快照与历史" aria-label="图像与历史" aria-controls="review-dock" aria-expanded="false">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
@@ -89,8 +95,8 @@
     </header>
 
     <main id="workbench" class="workbench">
-      <!-- Left Darkroom Control Panel (Fixed Histogram + EXIF + Stepper + Scrollable Sliders + Sticky Footer) -->
-      <aside id="processing-dock" class="dock dock-left" aria-label="处理面板">
+      <!-- Floating histogram and preview controls (H) -->
+      <div id="hud-dock" class="cs-hud" aria-label="直方图与预览">
         <details id="hist-details" class="darkroom-fold" open>
           <summary class="fold-head">
             <span>直方图</span>
@@ -106,47 +112,6 @@
           </div>
           <div id="hist-stats" class="hist-stats mono"></div>
         </details>
-
-        <!-- Tab 1: Develop Stepper (冲洗 1→4) -->
-        <div id="tab-develop-panel" class="tab-zone" role="tabpanel" aria-labelledby="btn-tab-develop">
-          <div class="stepper-head">
-            <span class="stepper-title">线性处理</span>
-          </div>
-          <div id="develop-stepper" class="stepper-row"></div>
-          <div id="develop-subtools" class="subtool-row hidden"></div>
-        </div>
-
-        <!-- Tab 2: Edit Stepper (编辑 1→4) -->
-        <div id="tab-edit-panel" class="tab-zone hidden" role="tabpanel" aria-labelledby="btn-tab-edit">
-          <div class="stepper-head">
-            <span class="stepper-title">成片编辑</span>
-            <span id="stretch-stage-hint" class="stage-hint mono">线性状态</span>
-          </div>
-          <div id="edit-stepper" class="stepper-row"></div>
-          <div id="edit-subtools" class="subtool-row hidden"></div>
-        </div>
-
-        <!-- Tool library -->
-        <div id="tab-pro-panel" class="tab-zone hidden" role="tabpanel" aria-labelledby="btn-tab-pro">
-          <div class="tool-search-row">
-            <input id="process-search" type="search" placeholder="搜索工具（/）" aria-label="搜索工具" aria-controls="process-explorer" autocomplete="off" />
-            <span id="process-tier-summary" class="mono muted" role="status"></span>
-          </div>
-          <div id="process-explorer" class="process-tree-pro">
-            <div id="process-categories" role="group" aria-label="工具分类"></div>
-            <div id="process-results" role="group" aria-label="搜索结果" hidden></div>
-          </div>
-        </div>
-
-        <!-- Scrollable Active Tool Inspector (Middle Fill) -->
-        <section class="inspector-section">
-          <div class="inspector-head">
-            <h2 id="inspector-title">自动裁边</h2>
-            <span id="inspector-tier-badge" class="tier-pill"></span>
-          </div>
-          <div id="inspector-body" class="inspector-body"></div>
-        </section>
-
         <div class="preview-adjustments">
           <details id="stf-manual-details" class="stf-manual-details">
             <summary class="stf-manual-summary">手动 STF</summary>
@@ -210,6 +175,55 @@
             </div>
           </details>
         </div>
+      </div>
+
+      <!-- Tool library drawer (T) -->
+      <aside id="library-dock" class="cs-library" aria-label="工具库" inert>
+        <div class="cs-library-head"><span>工具库</span><button id="btn-library-close" type="button" class="mini-btn" aria-label="关闭工具库">关闭</button></div>
+        <div id="tab-pro-panel" class="tab-zone hidden" role="tabpanel" aria-labelledby="btn-tab-pro">
+          <div class="tool-search-row">
+            <input id="process-search" type="search" placeholder="搜索工具（/）" aria-label="搜索工具" aria-controls="process-explorer" autocomplete="off" />
+            <span id="process-tier-summary" class="mono muted" role="status"></span>
+          </div>
+          <div id="process-explorer" class="process-tree-pro">
+            <div id="process-categories" role="group" aria-label="工具分类"></div>
+            <div id="process-results" role="group" aria-label="搜索结果" hidden></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Left Darkroom Control Panel (Fixed Histogram + EXIF + Stepper + Scrollable Sliders + Sticky Footer) -->
+      <aside id="processing-dock" class="dock dock-left" aria-label="处理面板">
+
+        <!-- Tab 1: Develop Stepper (冲洗 1→4) -->
+        <div id="tab-develop-panel" class="tab-zone" role="tabpanel" aria-labelledby="btn-tab-develop">
+          <div class="stepper-head">
+            <span class="stepper-title">线性处理</span>
+          </div>
+          <div id="develop-stepper" class="stepper-row"></div>
+          <div id="develop-subtools" class="subtool-row hidden"></div>
+        </div>
+
+        <!-- Tab 2: Edit Stepper (编辑 1→4) -->
+        <div id="tab-edit-panel" class="tab-zone hidden" role="tabpanel" aria-labelledby="btn-tab-edit">
+          <div class="stepper-head">
+            <span class="stepper-title">成片编辑</span>
+            <span id="stretch-stage-hint" class="stage-hint mono">线性状态</span>
+          </div>
+          <div id="edit-stepper" class="stepper-row"></div>
+          <div id="edit-subtools" class="subtool-row hidden"></div>
+        </div>
+
+
+        <!-- Scrollable Active Tool Inspector (Middle Fill) -->
+        <section class="inspector-section">
+          <div class="inspector-head">
+            <h2 id="inspector-title">自动裁边</h2>
+            <span id="inspector-tier-badge" class="tier-pill"></span>
+            <button id="btn-sheet-close" type="button" class="mini-btn cs-sheet-close" title="收起参数（Esc）" aria-label="收起参数">收起</button>
+          </div>
+          <div id="inspector-body" class="inspector-body"></div>
+        </section>
 
         <footer id="step-nav-footer" class="step-nav-footer">
           <button id="btn-step-prev" type="button" class="quiet-btn step-nav-btn">‹ 上一步</button>
@@ -274,6 +288,7 @@
           <div id="blink-badge" class="blink-badge hidden">对比视图：上一步</div>
         </div>
 
+        <nav id="pipeline-rail" class="pipeline-rail" aria-label="处理流程"></nav>
         <div id="dbe-canvas-tools" class="dbe-canvas-tools hidden">
           <span id="dbe-canvas-count" class="mono muted" role="status">0 个采样点</span>
           <button id="btn-dbe-params" type="button" class="quiet-btn" aria-controls="processing-dock">DBE 参数</button>
@@ -819,6 +834,6 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="/js/app.js?v=dbe-sampling"></script>
+  <script type="module" src="/js/app.js?v=canvas-shell-1"></script>
 </body>
 </html>

@@ -95,7 +95,9 @@ def _run_playwright_or_dom_gate() -> dict[str, Any]:
     for route in (
         "/",
         "/styles.css",
+        "/canvas_shell.css",
         "/js/app.js",
+        "/js/command_palette.js",
         "/js/api.js",
         "/js/process_catalog.js",
         "/js/webgl_renderer.js",

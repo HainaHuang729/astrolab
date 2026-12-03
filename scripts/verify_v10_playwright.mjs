@@ -10,6 +10,7 @@
  *  - v10.0 GPU Dehaze / GPU BXT-Lite panels
  *  - Desktop toolbar and image-browser thumbnails
  *  - Collapsed tool categories, single expansion, and scoped/global search
+ *  - Canvas shell: pipeline rail, floating sheet, tool library drawer, ⌘K palette, focus mode
  *  - Fit and manual view through dock resize, comparison reset, and demo handoff
  *  - Compact DBE sampling directly on the canvas and parameter round-trip
  *  - Strictly 0 app console errors, app console warnings, and page errors
@@ -34,24 +35,25 @@ async function checkViewportFit(page) {
       centerY: (height / 2 - offsetY) / scale,
     };
   });
+  // Focus mode (F) hides the chrome and resizes the canvas container.
   const toggleDrawer = async () => {
-    const { width } = await readView();
-    await page.click("#btn-toggle-right");
-    await page.waitForFunction((previousWidth) => {
+    const previousHeight = await page.evaluate(() => window.__astrolabViewport.container.getBoundingClientRect().height);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press("f");
+    await page.waitForFunction((before) => {
       const { container, canvas } = window.__astrolabViewport;
-      const nextWidth = container.getBoundingClientRect().width;
-      return Math.abs(nextWidth - previousWidth) > 1 &&
-        canvas.width === Math.floor(nextWidth * window.devicePixelRatio);
-    }, width);
+      const next = container.getBoundingClientRect().height;
+      return Math.abs(next - before) > 1 && canvas.height === Math.floor(next * window.devicePixelRatio);
+    }, previousHeight);
     return readView();
   };
 
-  if (await page.locator("#btn-toggle-right").getAttribute("aria-expanded") === "true") await toggleDrawer();
   const fit = page.locator("#btn-zoom-fit");
   await fit.click();
-  const wide = await readView();
-  const narrow = await toggleDrawer();
-  assert.ok(wide.fits && narrow.fits && narrow.scale < wide.scale, "Fit should survive opening the review dock");
+  const normal = await readView();
+  const focused = await toggleDrawer();
+  assert.ok(normal.fits && focused.fits && focused.scale > normal.scale, "Fit should survive entering focus mode");
+  await toggleDrawer();
   assert.equal(await fit.getAttribute("aria-pressed"), "true");
 
   const canvas = await page.locator("#viewport-canvas").boundingBox();
@@ -66,6 +68,7 @@ async function checkViewportFit(page) {
   const resized = await toggleDrawer();
   assert.equal(resized.scale, panned.scale);
   assert.ok(Math.abs(resized.centerX - panned.centerX) < 1 && Math.abs(resized.centerY - panned.centerY) < 1);
+  await toggleDrawer(); // leave focus mode
 }
 
 async function checkComparisonReset(page, startingStep) {
@@ -102,8 +105,9 @@ async function checkDemoEdit(page, { step, tab, tool, apply }) {
   await page.locator("#demo-dialog").waitFor({ state: "hidden" });
   await page.locator(apply).waitFor({ state: "visible" });
   assert.equal(await page.locator("#btn-toggle-left").getAttribute("aria-expanded"), "true");
-  assert.equal(await page.locator(`#btn-tab-${tab}`).getAttribute("aria-selected"), "true");
-  await page.waitForFunction((pid) => document.activeElement?.dataset.proc === pid, tool);
+  assert.equal(await page.evaluate(() => window.__astrolabStore.workspaceTab), tab);
+  assert.equal(await page.evaluate(() => window.__astrolabStore.activeProcessId), tool);
+  await page.waitForFunction(() => document.activeElement?.closest("#pipeline-rail")?.contains(document.activeElement) && document.activeElement.getAttribute("aria-current") === "step");
   assert.equal(await page.evaluate(() => window.__astrolabStore.getActiveDoc().history_index), step - 1);
 }
 
@@ -114,7 +118,7 @@ async function checkNarrowDbe(page) {
   const canvas = page.locator("#viewport-canvas");
   const sampleCount = page.locator("#dbe-canvas-count");
 
-  await page.click("#btn-tab-pro");
+  await page.click("#btn-toggle-library");
   await page.fill("#process-search", "dbe");
   await page.locator('#process-results [data-proc="dbe"]').press("Enter");
   await params.waitFor({ state: "visible" });
@@ -143,7 +147,7 @@ async function checkNarrowDbe(page) {
   assert.equal(await sampleCount.innerText(), "1 个采样点");
   assert.equal(await page.evaluate(() => window.__astrolabStore.dbeSamples[0].radius), nextRadius);
 
-  await page.click("#btn-tab-edit");
+  await page.click('#pipeline-rail [data-rail="stretch"]');
   assert.equal(await params.isVisible(), false);
 }
 
@@ -199,10 +203,18 @@ async function main() {
       if (Object.values(overflow).some((width) => width > 1)) {
         throw new Error(`Layout overflow at ${vw}x${vh}: ${JSON.stringify(overflow)}`);
       }
-      assert.equal(await page.locator(".topbar .stage-tabs").count(), 1);
+      // Canvas shell: 10-stop pipeline rail, histogram HUD, sheet closed until a step is picked.
+      assert.equal(await page.locator("#pipeline-rail .rail-step").count(), 10);
+      assert.equal(await page.locator(".dock-left").isVisible(), false);
       const histogram = await page.locator("#hist-details").boundingBox();
-      const inspector = await page.locator(".inspector-section").boundingBox();
-      assert.ok(histogram && inspector && histogram.y + histogram.height <= inspector.y);
+      const rail = await page.locator("#pipeline-rail").boundingBox();
+      assert.ok(histogram && rail && histogram.y + histogram.height <= rail.y && histogram.x + histogram.width > vw / 2);
+      await page.keyboard.press("Meta+k");
+      await page.locator(".cs-palette").waitFor({ state: "visible" });
+      await page.keyboard.type("拉伸");
+      assert.ok(await page.locator(".cs-palette-item").count() > 0);
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".cs-palette").isVisible(), false);
 
       // Load the M51 sample and verify that each demo step shows its own image pair.
       const previousDocId = await page.evaluate(() => window.__astrolabStore?.activeDocId);
@@ -232,6 +244,9 @@ async function main() {
         ? { step: 2, tab: "develop", tool: "gc", apply: "#btn-run-gc" }
         : { step: 3, tab: "edit", tool: "mas", apply: "#btn-run-mas" };
       await checkDemoEdit(page, handoff);
+      // images, snapshots and history live in the left drawer, closed by default
+      assert.equal(await page.locator("#review-dock").isVisible(), false);
+      await page.click("#btn-toggle-right");
       await page.locator("#document-list .doc-item.active .doc-select").waitFor({ state: "visible" });
       await page.waitForFunction(() => {
         const img = document.querySelector("#document-list .doc-item.active img");
@@ -286,7 +301,7 @@ async function main() {
       const search = page.locator("#process-search");
       const stackCategory = page.locator('[data-category="stack"]');
       const prepareCategory = page.locator('[data-category="prepare"]');
-      await page.click("#btn-tab-pro");
+      await page.click("#btn-toggle-library");
       await categoryButtons.last().waitFor({ state: "visible" });
       assert.equal(await expandedCategories.count(), 0);
       assert.equal(await visibleTools.count(), 0);
@@ -316,14 +331,18 @@ async function main() {
       assert.equal(await visibleTools.count(), 0, "Clearing global search should restore the category overview");
 
       for (const opId of ["lucky_imaging", "starscape_stack", "dynamic_palette", "gpu_dehaze_fast", "gpu_bxt_fast"]) {
+        // picking a tool closes the library and opens its sheet
+        if (!(await search.isVisible())) await page.click("#btn-toggle-library");
         await search.fill(opId);
         await page.click(`#process-results [data-proc="${opId}"]`, { timeout: 4000 });
         if ((await page.evaluate(() => window.__astrolabStore.activeProcessId)) !== opId) {
           throw new Error(`Tool selection did not switch to ${opId}`);
         }
+        assert.equal(await page.locator(".dock-left").isVisible(), true, `${opId} sheet should open`);
       }
 
       await page.reload({ waitUntil: "networkidle" });
+      await page.click("#btn-toggle-library");
       await categoryButtons.last().waitFor({ state: "visible" });
       assert.equal(await expandedCategories.count(), 0);
       assert.equal(await visibleTools.count(), 0);
@@ -340,7 +359,7 @@ async function main() {
         const top = (selector) => document.querySelector(selector).getBoundingClientRect().top;
         return {
           overflow: topbar.scrollWidth - topbar.clientWidth,
-          rowOffset: top(".stage-tabs") - top("#btn-file-menu"),
+          rowOffset: top(".workflow-bar") - top("#btn-file-menu"),
         };
       });
       assert.ok(layout.overflow <= 1, `${width}px toolbar overflows`);
@@ -357,7 +376,7 @@ async function main() {
     if (consoleIssues.length || pageErrors.length) {
       throw new Error(`Console/Page errors detected:\n${[...consoleIssues, ...pageErrors].join("\n")}`);
     }
-    console.log(`PASS: AstroLab v10.0 Playwright UI & WebGL2 gate (1280x800, 1440x900 & 390px DBE, 0 app errors/warnings, ${driverReadbackWarnings} GL readback diagnostics).`);
+    console.log(`PASS: AstroLab canvas-shell Playwright UI & WebGL2 gate (1280x800, 1440x900 & 390px DBE, 0 app errors/warnings, ${driverReadbackWarnings} GL readback diagnostics).`);
   } finally {
     await browser.close();
   }

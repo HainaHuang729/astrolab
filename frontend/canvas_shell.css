@@ -1,0 +1,312 @@
+/* AstroLab canvas shell — immersive canvas × neutral grey.
+ * Loaded after styles.css. The image owns the whole window; the
+ * processing sheet, histogram, image/history drawer and tool library
+ * float above it. Pure neutral greys so panels never bias colour
+ * judgement; one accent (OIII teal) marks "where am I". */
+
+:root {
+  --bg-void: #121212;
+  --bg-console: #1d1d1d;
+  --bg-panel: #1a1a1a;
+  --bg-wall: #151515;
+  --bg-well: #252525;
+  --bg-surface: #2c2c2c;
+  --bg-hover: #353535;
+  --bg-track: #3b3b3b;
+  --border-hair: rgba(255, 255, 255, 0.07);
+  --border-strong: #454545;
+  --ink-primary: #e6e6e6;
+  --ink-secondary: #cfcfcf;
+  --ink-muted: #a0a0a0;
+  --ink-dim: #8a8a8a;
+  --accent-amber: #4fb3a9;
+  --accent-oiii: #4fb3a9;
+  --sel-surface: #333333;
+  --cs-float: rgba(29, 29, 29, 0.95);
+  --cs-shadow: 0 18px 48px rgba(0, 0, 0, 0.5);
+  --cs-gap: 12px;
+}
+
+/* ---------- top bar: slim, quiet, search in the middle ---------- */
+.topbar {
+  min-height: 44px;
+  background: var(--bg-void);
+  border-bottom: 0;
+}
+#btn-toggle-left,
+.workflow-bar .stage-tabs,
+.workflow-bar #btn-open-stacking {
+  display: none !important;
+}
+.cs-palette-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  min-width: 260px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--border-hair);
+  border-radius: 14px;
+  background: var(--bg-console);
+  color: var(--ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.cs-palette-trigger span { flex: 1; text-align: left; }
+.cs-palette-trigger:hover { color: var(--ink-primary); border-color: rgba(255, 255, 255, 0.14); }
+.cs-palette-trigger kbd,
+.cs-palette kbd {
+  font: 10.5px/1 var(--font-ui);
+  color: var(--ink-dim);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 3px;
+  padding: 2px 4px;
+}
+#btn-toggle-library[aria-expanded="true"] { background: var(--bg-hover); color: var(--ink-primary); }
+
+/* ---------- workbench: canvas fills everything, panels float ---------- */
+.workbench,
+.workbench.left-collapsed,
+.workbench.right-open {
+  display: block;
+  position: relative;
+  --processing-width: 0px;
+  --review-width: 0px;
+}
+.viewport-stage {
+  position: absolute;
+  inset: 0;
+}
+.viewport-container { margin: 0; }
+
+/* processing sheet: floats above the pipeline rail */
+.dock-left {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--cs-bottom, 104px) + 8px);
+  transform: translateX(-50%);
+  width: min(880px, calc(100% - 2 * var(--cs-gap)));
+  max-height: min(46vh, 480px);
+  border: 1px solid var(--border-hair);
+  border-radius: 8px;
+  background: var(--cs-float);
+  box-shadow: var(--cs-shadow);
+  z-index: 30;
+}
+.workbench.left-collapsed .dock-left { display: none; }
+.dock-left #tab-develop-panel,
+.dock-left #tab-edit-panel,
+.dock-left #step-nav-footer { display: none !important; }
+.dock-left .inspector-head { padding: 10px 14px 4px; }
+.dock-left .inspector-head .cs-sheet-close { margin-left: auto; }
+.dock-left .inspector-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  column-gap: 22px;
+  row-gap: 8px;
+  align-items: start;
+  padding: 4px 14px 12px;
+}
+.dock-left .inspector-body > :not(.param-group) { grid-column: 1 / -1; }
+.dock-left .inspector-body > .action-bar:last-child { background: var(--cs-float); }
+
+/* image / snapshot / history drawer — left side */
+.dock-right-drawer {
+  position: absolute;
+  left: var(--cs-gap);
+  top: var(--cs-gap);
+  bottom: calc(var(--cs-bottom, 104px) + 8px);
+  width: min(300px, calc(100% - 2 * var(--cs-gap)));
+  border: 1px solid var(--border-hair);
+  border-radius: 8px;
+  background: var(--cs-float);
+  box-shadow: var(--cs-shadow);
+  z-index: 32;
+}
+.workbench:not(.right-open) .dock-right-drawer { display: none; }
+
+/* histogram HUD — top right */
+.cs-hud {
+  position: absolute;
+  top: var(--cs-gap);
+  right: var(--cs-gap);
+  width: 300px;
+  max-height: calc(100% - var(--cs-bottom, 104px) - 2 * var(--cs-gap));
+  overflow: auto;
+  border: 1px solid var(--border-hair);
+  border-radius: 8px;
+  background: var(--cs-float);
+  z-index: 28;
+}
+.cs-hud .hist-wrap canvas { width: 100%; }
+.cs-hud #hist-details { margin: 0; border: 0; border-bottom: 1px solid var(--border-hair); border-radius: 0; background: transparent; }
+.cs-hud #hist-details .fold-head { padding: 9px 10px 4px; }
+.cs-hud .hist-wrap, .cs-hud .hist-stats { padding-inline: 10px; }
+body.hud-hidden .cs-hud,
+body.library-open .cs-hud { display: none; }
+
+/* tool library drawer — right side */
+.cs-library {
+  position: absolute;
+  top: var(--cs-gap);
+  right: var(--cs-gap);
+  bottom: calc(var(--cs-bottom, 104px) + 8px);
+  width: min(320px, calc(100% - 2 * var(--cs-gap)));
+  display: none;
+  flex-direction: column;
+  border: 1px solid var(--border-hair);
+  border-radius: 8px;
+  background: var(--cs-float);
+  box-shadow: var(--cs-shadow);
+  z-index: 34;
+  overflow: hidden;
+}
+body.library-open .cs-library { display: flex; }
+.cs-library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.cs-library #tab-pro-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.cs-library #tab-pro-panel.hidden { display: none !important; }
+.cs-library #process-explorer { flex: 1; min-height: 0; overflow: auto; }
+
+/* ---------- pipeline rail ---------- */
+.pipeline-rail {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  justify-content: center;
+  gap: 0;
+  padding: 10px 16px 8px;
+  background: var(--bg-void);
+}
+.pipeline-rail .rail-track {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  width: min(980px, 100%);
+}
+.pipeline-rail .rail-track::before,
+.pipeline-rail .rail-prog {
+  content: "";
+  position: absolute;
+  top: 7px;
+  height: 1px;
+}
+.pipeline-rail .rail-track::before {
+  left: var(--rail-x0, 40px);
+  right: var(--rail-x0, 40px);
+  background: rgba(255, 255, 255, 0.13);
+}
+.pipeline-rail .rail-prog {
+  left: var(--rail-x0, 40px);
+  width: var(--rail-w, 0px);
+  background: var(--ink-muted);
+  transition: width 0.25s;
+}
+.rail-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--ink-dim);
+  font: inherit;
+  cursor: pointer;
+}
+.rail-step .rail-dot {
+  width: 9px;
+  height: 9px;
+  margin-top: 3px;
+  border-radius: 50%;
+  border: 1px solid var(--ink-dim);
+  background: var(--bg-void);
+}
+.rail-step .rail-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.rail-step .rail-key { font-size: 10px; color: #6c6c6c; min-height: 12px; }
+.rail-step:hover { color: var(--ink-primary); }
+.rail-step.done { color: var(--ink-muted); }
+.rail-step.done .rail-dot { background: var(--ink-muted); border-color: var(--ink-muted); }
+.rail-step.endpoint .rail-dot { border-radius: 2px; }
+.rail-step[aria-current="step"] { color: var(--ink-primary); }
+.rail-step[aria-current="step"] .rail-dot {
+  width: 13px;
+  height: 13px;
+  margin-top: 1px;
+  background: var(--accent-oiii);
+  border-color: var(--accent-oiii);
+  box-shadow: 0 0 0 4px rgba(79, 179, 169, 0.18);
+}
+.rail-step:focus-visible { outline: 1.5px solid var(--accent-oiii); outline-offset: 2px; border-radius: 4px; }
+
+/* ---------- command palette ---------- */
+.cs-palette-root { position: fixed; inset: 0; z-index: 400; }
+.cs-palette-root[hidden] { display: none; }
+.cs-palette-scrim { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.45); }
+.cs-palette {
+  position: absolute;
+  left: 50%;
+  top: 13vh;
+  width: min(580px, 92vw);
+  transform: translateX(-50%);
+  background: var(--bg-console);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-radius: 8px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+}
+.cs-palette-input { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; border-bottom: 1px solid var(--border-hair); color: var(--ink-dim); }
+.cs-palette-input input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--ink-primary); font: 14px var(--font-ui); }
+.cs-palette-list { max-height: 52vh; overflow: auto; padding: 4px 0 6px; }
+.cs-palette-group { padding: 10px 14px 4px; color: var(--ink-dim); font-size: 11px; }
+.cs-palette-item { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 0 14px; color: var(--ink-muted); cursor: pointer; }
+.cs-palette-item .cs-pi-label { color: var(--ink-primary); white-space: nowrap; }
+.cs-palette-item .cs-pi-detail { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink-dim); }
+.cs-palette-item.active { background: var(--bg-hover); box-shadow: inset 2px 0 0 var(--accent-oiii); }
+.cs-palette-empty { padding: 18px 14px; color: var(--ink-muted); }
+
+/* ---------- focus mode: only the image ---------- */
+body.focus-mode .topbar,
+body.focus-mode .pipeline-rail,
+body.focus-mode .probe-bar,
+body.focus-mode .canvas-doc-tabs,
+body.focus-mode .dock-left,
+body.focus-mode .dock-right-drawer,
+body.focus-mode .cs-hud,
+body.focus-mode .cs-library { display: none !important; }
+.cs-focus-hint {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.65);
+  color: var(--ink-muted);
+  font-size: 11px;
+  z-index: 60;
+  pointer-events: none;
+  transition: opacity 0.6s;
+}
+
+@media (max-width: 900px) {
+  .cs-palette-trigger { min-width: 0; }
+  .cs-palette-trigger span, .cs-palette-trigger kbd { display: none; }
+  .rail-step .rail-key { display: none; }
+  .cs-hud { width: 240px; }
+}
+@media (max-width: 700px) {
+  .rail-step .rail-label { font-size: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pipeline-rail .rail-prog, .cs-focus-hint { transition: none; }
+}

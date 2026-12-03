@@ -56,10 +56,15 @@ async function main() {
         throw new Error(`Layout overflow at ${vw}x${vh}: ${JSON.stringify(overflow)}`);
       }
 
-      // 2. Load synthetic nebula & verify WebGL2 >= 45 FPS slider drag + <= 30ms 1:1 pan latency
+      // 2. Open the M51 sample in the workbench for the performance and snapshot checks.
       await page.click("#btn-file-menu");
       await page.click("#btn-load-demo");
-      await page.waitForFunction(() => Boolean(window.__astrolabStore?.activeDocId), null, { timeout: 8000 });
+      await page.click("#btn-demo-edit", { timeout: 8000 });
+      await page.locator("#demo-dialog").waitFor({ state: "hidden" });
+      await page.waitForFunction(() => {
+        const store = window.__astrolabStore;
+        return store.activeProcessId === "auto_crop" && store.getActiveDoc()?.history_index === 0;
+      });
 
       const perf = await page.evaluate(async () => {
         const vp = window.__astrolabViewport;

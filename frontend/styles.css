@@ -1459,6 +1459,11 @@ html, body {
   z-index: 18;
 }
 
+.dbe-canvas-tools,
+#btn-dbe-pick {
+  display: none;
+}
+
 .blink-badge {
   position: absolute;
   bottom: 12px;
@@ -1783,6 +1788,103 @@ textarea.code-input {
   display: none;
 }
 
+.demo-dialog {
+  width: min(1060px, calc(100vw - 28px));
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-console);
+  color: var(--ink-primary);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 55%);
+}
+
+.demo-dialog::backdrop {
+  background: rgb(0 0 0 / 64%);
+}
+
+.demo-dialog .modal-header .quiet-btn {
+  font-size: 16px;
+  min-width: 28px;
+}
+
+.demo-body {
+  padding: 12px 16px 15px;
+}
+
+.demo-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+#demo-effect {
+  color: var(--ink-secondary);
+}
+
+.demo-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.demo-frame {
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-hair);
+  border-radius: 7px;
+  background: var(--bg-wall);
+}
+
+.demo-frame figcaption {
+  display: flex;
+  gap: 8px;
+  padding: 7px 10px;
+  font-weight: 600;
+  background: var(--bg-well);
+}
+
+.demo-frame figcaption span {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.demo-frame-result figcaption {
+  color: var(--accent-amber);
+}
+
+.demo-frame img {
+  display: block;
+  width: 100%;
+  height: min(43dvh, 348px);
+  object-fit: contain;
+}
+
+.demo-credit {
+  margin: 8px 0 0;
+  color: var(--ink-muted);
+  font-size: 10.5px;
+}
+
+.demo-credit a {
+  color: inherit;
+}
+
+.demo-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+@media (max-width: 600px) {
+  .demo-body { padding-inline: 10px; }
+  .demo-compare { grid-template-columns: 1fr; }
+  .demo-frame img { height: min(24dvh, 205px); }
+}
+
 .modal-footer {
   display: flex;
   justify-content: flex-end;
@@ -2007,6 +2109,30 @@ input[type="file"]::file-selector-button:hover {
 
   .dock-left { left: 0; }
   .dock-right-drawer { right: 0; }
+
+  .workbench:not(.left-collapsed) #dbe-hint-banner,
+  .workbench.right-open #dbe-hint-banner {
+    display: none;
+  }
+
+  .workbench.left-collapsed:not(.right-open) .dbe-canvas-tools:not(.hidden) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+    padding: 3px 9px;
+    border-top: 1px solid var(--border-hair);
+    background: var(--bg-panel);
+  }
+
+  #btn-dbe-params, #btn-dbe-pick {
+    min-height: 36px;
+  }
+
+  #btn-dbe-pick {
+    display: inline-flex;
+  }
 }
 
 @media (max-width: 800px) {

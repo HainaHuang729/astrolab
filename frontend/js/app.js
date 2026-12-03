@@ -1,6 +1,6 @@
 /** Main AstroLab v9.0 darkroom application controller. */
 
-import { api } from "./api.js";
+import { api } from "./api.js?v=workflow-demo";
 import { initBlinkModal } from "./blink.js";
 import { CurvesEditor } from "./curves.js";
 import { renderHistogram } from "./histogram.js";
@@ -16,7 +16,7 @@ import {
 } from "./process_catalog.js";
 import { initStackingModal } from "./stacking.js";
 import { showToast, store } from "./store.js";
-import { ViewportController } from "./viewport.js";
+import { ViewportController } from "./viewport.js?v=dbe-sampling";
 
 let viewport = null;
 let curvesEditor = null;
@@ -24,6 +24,7 @@ let catalogMap = {};
 let astrometryCatalog = [];
 let editingStepState = null;
 let livePreviewTimer = null;
+const compactLayout = matchMedia("(max-width: 900px)");
 
 // Heavy operators routed through the v9.0 Async Task Queue + SSE Progress & Cancel HUD
 const ASYNC_PROCESS_OPS = new Set([
@@ -160,6 +161,14 @@ let inspectorDocumentId = null;
 
 async function refreshWorkspace(fitIfNewDoc = false) {
   const active = store.getActiveDoc();
+  const documentChanged = (active?.id ?? null) !== inspectorDocumentId;
+  if (documentChanged) store.dbeSamples = [];
+  if (!active?.history_index && (store.splitMode || store.blinkActive)) {
+    store.splitMode = false;
+    store.blinkActive = false;
+    document.getElementById("blink-badge").classList.add("hidden");
+    viewport.draw();
+  }
   const emptyEl = document.getElementById("viewport-empty");
   if (emptyEl) emptyEl.classList.toggle("hidden", Boolean(active));
   const metaEl = document.getElementById("canvas-doc-meta");
@@ -187,7 +196,7 @@ async function refreshWorkspace(fitIfNewDoc = false) {
   renderWorkflowStepBar();
   syncManualStfControls();
   syncGpuAdjustControls();
-  if ((active?.id ?? null) !== inspectorDocumentId) {
+  if (documentChanged) {
     clearTimeout(livePreviewTimer);
     viewport.clearLivePreview();
     renderInspector();
@@ -462,6 +471,15 @@ function syncGpuAdjustControls() {
   }
 }
 
+function renderDbeSampleCount() {
+  const count = String(store.dbeSamples.length);
+  const inspector = document.getElementById("dbe-count");
+  if (inspector) inspector.textContent = count;
+  const canvasCount = document.getElementById("dbe-canvas-count");
+  const label = `${count} 个采样点`;
+  if (canvasCount.textContent !== label) canvasCount.textContent = label;
+}
+
 function updateTopbarControls() {
   const doc = store.getActiveDoc();
   const stfBtn = document.getElementById("btn-stf-toggle");
@@ -515,10 +533,10 @@ function updateTopbarControls() {
   document.getElementById("btn-open-batch").disabled = !doc;
   if (saveProjBtn) saveProjBtn.disabled = !doc;
 
-  const dbeBanner = document.getElementById("dbe-hint-banner");
-  if (dbeBanner) {
-    dbeBanner.classList.toggle("hidden", !(doc && store.activeProcessId === "dbe"));
-  }
+  const dbeActive = Boolean(doc && store.activeProcessId === "dbe");
+  document.getElementById("dbe-hint-banner").classList.toggle("hidden", !dbeActive);
+  document.getElementById("dbe-canvas-tools").classList.toggle("hidden", !dbeActive);
+  if (dbeActive) renderDbeSampleCount();
   const roiBanner = document.getElementById("roi-hint-banner");
   if (roiBanner) {
     roiBanner.classList.toggle("hidden", !(doc && store.roiMode));
@@ -589,6 +607,7 @@ function selectProcess(pid) {
   renderProcessExplorer();
   renderInspector();
   updateTopbarControls();
+  if (pid === "dbe" && compactLayout.matches && store.getActiveDoc()) showDbeCanvas();
   viewport?.draw();
 }
 
@@ -841,7 +860,6 @@ async function selectWorkspaceDocument(id) {
   if (id === store.activeDocId) return;
   store.activeDocId = id;
   store.compareSnapshotId = null;
-  store.dbeSamples = [];
   store.roi = null;
   store.cloneSource = null;
   store.cloneStrokes = [];
@@ -1895,7 +1913,8 @@ function renderInspector() {
         <span class="muted"><strong id="dbe-count" class="mono">${store.dbeSamples.length}</strong> 个采样点</span>
       </div>
       <div class="action-bar">
-        <button id="btn-dbe-auto" class="btn btn-cyan">智能自动采样</button>
+        <button id="btn-dbe-pick" type="button" class="btn btn-amber"${doc ? "" : " disabled"}>画布取样</button>
+        <button id="btn-dbe-auto" class="btn btn-cyan">自动采样</button>
         <button id="btn-dbe-clear" class="btn btn-subtle">清空点位</button>
       </div>
       ${sliderField("dbe-rad", "采样半径 (px)", 4, 40, 2, store.dbeRadius)}
@@ -1926,19 +1945,30 @@ function renderInspector() {
       store.dbeRadius = parseInt(e.target.value, 10);
       viewport.draw();
     });
-    document.getElementById("btn-dbe-auto").addEventListener("click", async () => {
+    document.getElementById("btn-dbe-pick").addEventListener("click", showDbeCanvas);
+    const autoButton = document.getElementById("btn-dbe-auto");
+    autoButton.addEventListener("click", async () => {
       if (!doc) return showToast("请先打开图像", "warn");
-      const res = await api.runProcess("dbe/auto-samples", {
-        doc_id: doc.id,
-        box_radius: store.dbeRadius,
-      });
-      store.dbeSamples = res.samples || [];
-      document.getElementById("dbe-count").textContent = String(store.dbeSamples.length);
-      viewport.draw();
+      const previousSamples = store.dbeSamples;
+      autoButton.disabled = true;
+      try {
+        const res = await api.runProcess("dbe/auto-samples", {
+          doc_id: doc.id,
+          box_radius: store.dbeRadius,
+        });
+        if (store.activeDocId !== doc.id || store.dbeSamples !== previousSamples) return;
+        store.dbeSamples = res.samples || [];
+        renderDbeSampleCount();
+        viewport.draw();
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        autoButton.disabled = false;
+      }
     });
     document.getElementById("btn-dbe-clear").addEventListener("click", () => {
       store.dbeSamples = [];
-      document.getElementById("dbe-count").textContent = "0";
+      renderDbeSampleCount();
       viewport.draw();
     });
     document.getElementById("btn-run-dbe").addEventListener("click", (e) => {
@@ -3817,12 +3847,91 @@ function renderSchemaInspector(spec, titleEl, body, doc) {
   });
 }
 
-async function loadDemoNebula() {
-  const res = await api.createDemoDocument();
-  store.upsertDocument(res.document);
-  store.activeDocId = res.document.id;
-  await refreshWorkspace(true);
-  showToast("已生成 M42 合成线性星云 (含光害梯度与星点)");
+function initWorkflowDemo() {
+  const dialog = document.getElementById("demo-dialog");
+  const triggers = [document.getElementById("btn-load-demo"), document.getElementById("btn-empty-demo")];
+  const buttons = Array.from(dialog.querySelectorAll("[data-demo-step]"));
+  const editButton = document.getElementById("btn-demo-edit");
+  const effect = document.getElementById("demo-effect");
+  const stages = [
+    { name: "样片原图" },
+    { name: "裁边后", effect: "AutoCrop 移除斜黑边", tab: "develop", tool: "auto_crop" },
+    { name: "去光害后", effect: "GC 减弱背景亮度差与偏色", tab: "develop", tool: "gc" },
+    { name: "拉伸后", effect: "MAS 提亮暗弱旋臂", tab: "edit", tool: "mas" },
+  ];
+  let demoDoc = null;
+  let activeStep = 1;
+
+  const showStep = (index) => {
+    activeStep = index;
+    for (const button of buttons) {
+      const selected = Number(button.dataset.demoStep) === index;
+      button.classList.toggle("active", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    }
+    effect.textContent = stages[index].effect;
+    for (const [side, version] of [["before", index - 1], ["after", index]]) {
+      const name = stages[version].name;
+      const image = document.getElementById(`demo-${side}`);
+      document.getElementById(`demo-${side}-label`).textContent = name;
+      image.alt = `M51 漩涡星系 · ${name}`;
+      image.src = `${api.previewUrl(demoDoc.id, `history:${version}`, demoDoc.revision)}&stf=0&max_dim=1040`;
+    }
+  };
+
+  for (const button of buttons) {
+    button.addEventListener("click", () => showStep(Number(button.dataset.demoStep)));
+  }
+  dialog.addEventListener("keydown", (event) => event.stopPropagation());
+  dialog.addEventListener("close", () => {
+    const { tab, tool } = stages[activeStep];
+    const target = dialog.returnValue === "edit"
+      ? document.querySelector(`#${tab}-subtools [data-proc="${tool}"]`)
+      : document.getElementById("btn-file-menu");
+    target?.focus({ preventScroll: true });
+  });
+
+  editButton.addEventListener("click", async () => {
+    const step = activeStep;
+    const { tab, tool } = stages[step];
+    const docId = demoDoc.id;
+    const controls = [editButton, ...buttons];
+    for (const control of controls) control.disabled = true;
+    try {
+      const res = await api.jumpHistory(docId, step - 1);
+      store.upsertDocument(res.document);
+      if (store.activeDocId !== docId) return;
+      if (dialog.open && demoDoc.id === docId) {
+        store.workspaceTools[tab] = tool;
+        applyWorkspaceTab(tab);
+      }
+      await refreshWorkspace(true);
+      if (dialog.open && demoDoc.id === docId) dialog.close("edit");
+    } catch (err) {
+      if (dialog.open && demoDoc.id === docId) effect.textContent = err.message;
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+  });
+
+  const loadDemo = async () => {
+    for (const trigger of triggers) trigger.disabled = true;
+    try {
+      const res = await api.createDemoDocument("m51");
+      if (res.sample !== "m51") throw new Error("请重新启动 AstroLab 以加载 M51 示例。");
+      demoDoc = res.document;
+      store.upsertDocument(demoDoc);
+      await selectWorkspaceDocument(demoDoc.id);
+      showStep(1);
+      dialog.returnValue = "";
+      dialog.showModal();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      for (const trigger of triggers) trigger.disabled = false;
+    }
+  };
+  for (const trigger of triggers) trigger.addEventListener("click", loadDemo);
 }
 
 async function handleFileUploads(files) {
@@ -4172,7 +4281,7 @@ function initWorkflowAndRecipes() {
 function setWorkbenchDock(side, open) {
   if (side === "left") store.leftPanelOpen = open;
   else store.rightDrawerOpen = open;
-  if (open && matchMedia("(max-width: 900px)").matches) {
+  if (open && compactLayout.matches) {
     if (side === "left") store.rightDrawerOpen = false;
     else store.leftPanelOpen = false;
   }
@@ -4191,6 +4300,11 @@ function setWorkbenchDock(side, open) {
   }
   renderReviewImages();
   requestAnimationFrame(() => viewport?.resizeCanvas());
+}
+
+function showDbeCanvas() {
+  setWorkbenchDock("left", false);
+  document.getElementById("btn-dbe-params").focus();
 }
 
 function selectReviewTab(name) {
@@ -4266,7 +4380,6 @@ function initTopbarAndShortcuts() {
   for (const id of ["btn-file-menu", "btn-preset-popover", "btn-more-menu", "btn-view-menu"]) {
     bindToolbarMenu(id);
   }
-  const compactLayout = matchMedia("(max-width: 900px)");
   setWorkbenchDock("left", !compactLayout.matches);
   if (matchMedia("(min-width: 1280px)").matches) setWorkbenchDock("right", true);
   compactLayout.addEventListener("change", ({ matches }) => {
@@ -4309,6 +4422,10 @@ function initTopbarAndShortcuts() {
   document.getElementById("btn-toggle-right").addEventListener("click", () => {
     setWorkbenchDock("right", !store.rightDrawerOpen);
   });
+  document.getElementById("btn-dbe-params").addEventListener("click", () => {
+    setWorkbenchDock("left", true);
+    document.getElementById("btn-dbe-pick").focus();
+  });
   document.getElementById("btn-footer-history").addEventListener("click", () => {
     setWorkbenchDock("right", true);
     selectReviewTab("history");
@@ -4348,8 +4465,7 @@ function initTopbarAndShortcuts() {
     e.target.value = "";
   });
 
-  document.getElementById("btn-load-demo").addEventListener("click", loadDemoNebula);
-  document.getElementById("btn-empty-demo").addEventListener("click", loadDemoNebula);
+  initWorkflowDemo();
 
   document.getElementById("btn-zoom-fit").addEventListener("click", () => viewport.fitToScreen());
   document.getElementById("btn-zoom-100").addEventListener("click", () => viewport.zoom100());
@@ -4386,11 +4502,13 @@ function initTopbarAndShortcuts() {
   });
 
   document.getElementById("btn-split-toggle").addEventListener("click", () => {
-    if (store.compareSnapshotId) store.compareSnapshotId = null;
+    const leavingSnapshot = Boolean(store.compareSnapshotId);
+    store.compareSnapshotId = null;
     store.splitMode = !store.splitMode;
     updateTopbarControls();
     renderSnapshots();
-    viewport.draw();
+    if (leavingSnapshot && viewport.fitMode) viewport.fitToScreen();
+    else viewport.draw();
   });
 
   document.getElementById("btn-mask-overlay").addEventListener("click", async () => {
@@ -4730,10 +4848,7 @@ async function bootstrap() {
   viewport = new ViewportController(
     document.getElementById("viewport-canvas"),
     document.getElementById("viewport-container"),
-    () => {
-      const el = document.getElementById("dbe-count");
-      if (el) el.textContent = String(store.dbeSamples.length);
-    },
+    renderDbeSampleCount,
     () => {
       const el = document.getElementById("roi-readout");
       if (el && store.roi) {

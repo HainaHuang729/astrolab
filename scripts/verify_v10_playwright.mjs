@@ -10,12 +10,142 @@
  *  - v10.0 GPU Dehaze / GPU BXT-Lite panels
  *  - Desktop toolbar and image-browser thumbnails
  *  - Collapsed tool categories, single expansion, and scoped/global search
+ *  - Fit and manual view through dock resize, comparison reset, and demo handoff
+ *  - Compact DBE sampling directly on the canvas and parameter round-trip
  *  - Strictly 0 app console errors, app console warnings, and page errors
  */
 
 import assert from "node:assert/strict";
 
 const BASE_URL = process.argv[2] || process.env.ASTROLAB_URL || "http://127.0.0.1:8766";
+
+async function checkViewportFit(page) {
+  const readView = () => page.evaluate(() => {
+    const viewport = window.__astrolabViewport;
+    const { width, height } = viewport.container.getBoundingClientRect();
+    const doc = window.__astrolabStore.getActiveDoc();
+    const { scale, offsetX, offsetY } = viewport;
+    return {
+      width,
+      scale,
+      fits: offsetX >= -1 && offsetY >= -1 &&
+        offsetX + doc.width * scale <= width + 1 && offsetY + doc.height * scale <= height + 1,
+      centerX: (width / 2 - offsetX) / scale,
+      centerY: (height / 2 - offsetY) / scale,
+    };
+  });
+  const toggleDrawer = async () => {
+    const { width } = await readView();
+    await page.click("#btn-toggle-right");
+    await page.waitForFunction((previousWidth) => {
+      const { container, canvas } = window.__astrolabViewport;
+      const nextWidth = container.getBoundingClientRect().width;
+      return Math.abs(nextWidth - previousWidth) > 1 &&
+        canvas.width === Math.floor(nextWidth * window.devicePixelRatio);
+    }, width);
+    return readView();
+  };
+
+  if (await page.locator("#btn-toggle-right").getAttribute("aria-expanded") === "true") await toggleDrawer();
+  const fit = page.locator("#btn-zoom-fit");
+  await fit.click();
+  const wide = await readView();
+  const narrow = await toggleDrawer();
+  assert.ok(wide.fits && narrow.fits && narrow.scale < wide.scale, "Fit should survive opening the review dock");
+  assert.equal(await fit.getAttribute("aria-pressed"), "true");
+
+  const canvas = await page.locator("#viewport-canvas").boundingBox();
+  const x = canvas.x + canvas.width / 2;
+  const y = canvas.y + canvas.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 32, y + 16, { steps: 16 });
+  await page.mouse.up();
+  assert.equal(await fit.getAttribute("aria-pressed"), "false");
+  const panned = await readView();
+  const resized = await toggleDrawer();
+  assert.equal(resized.scale, panned.scale);
+  assert.ok(Math.abs(resized.centerX - panned.centerX) < 1 && Math.abs(resized.centerY - panned.centerY) < 1);
+}
+
+async function checkComparisonReset(page, startingStep) {
+  const compare = page.locator("#btn-split-toggle");
+  const waitForStep = (step) => page.waitForFunction(
+    (index) => window.__astrolabStore.getActiveDoc()?.history_index === index, step
+  );
+  const assertComparisonCleared = async () => {
+    assert.equal(await compare.isEnabled(), false);
+    assert.equal(await compare.getAttribute("aria-pressed"), "false");
+    assert.equal(await page.evaluate(() => window.__astrolabStore.splitMode), false);
+  };
+
+  await compare.click();
+  assert.equal(await compare.getAttribute("aria-pressed"), "true");
+  for (let step = startingStep - 1; step >= 0; step--) {
+    await page.click("#btn-undo");
+    await waitForStep(step);
+  }
+  await assertComparisonCleared();
+
+  await page.click("#btn-redo");
+  await waitForStep(1);
+  await compare.click();
+  await page.click("#btn-footer-history");
+  await page.click('#history-list .hist-item[data-idx="0"]');
+  await waitForStep(0);
+  await assertComparisonCleared();
+}
+
+async function checkDemoEdit(page, { step, tab, tool, apply }) {
+  await page.click(`[data-demo-step="${step}"]`);
+  await page.click("#btn-demo-edit");
+  await page.locator("#demo-dialog").waitFor({ state: "hidden" });
+  await page.locator(apply).waitFor({ state: "visible" });
+  assert.equal(await page.locator("#btn-toggle-left").getAttribute("aria-expanded"), "true");
+  assert.equal(await page.locator(`#btn-tab-${tab}`).getAttribute("aria-selected"), "true");
+  await page.waitForFunction((pid) => document.activeElement?.dataset.proc === pid, tool);
+  assert.equal(await page.evaluate(() => window.__astrolabStore.getActiveDoc().history_index), step - 1);
+}
+
+async function checkNarrowDbe(page) {
+  const dockToggle = page.locator("#btn-toggle-left");
+  const params = page.locator("#btn-dbe-params");
+  const pick = page.locator("#btn-dbe-pick");
+  const canvas = page.locator("#viewport-canvas");
+  const sampleCount = page.locator("#dbe-canvas-count");
+
+  await page.click("#btn-tab-pro");
+  await page.fill("#process-search", "dbe");
+  await page.locator('#process-results [data-proc="dbe"]').press("Enter");
+  await params.waitFor({ state: "visible" });
+  assert.equal(await dockToggle.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "btn-dbe-params");
+
+  const tapCenter = async () => {
+    const { width, height } = await canvas.boundingBox();
+    await canvas.tap({ position: { x: width / 2, y: height / 2 } });
+  };
+  await tapCenter();
+  assert.equal(await sampleCount.innerText(), "1 个采样点");
+
+  await params.click();
+  assert.equal(await dockToggle.getAttribute("aria-expanded"), "true");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "btn-dbe-pick");
+  assert.equal(await page.locator("#dbe-count").innerText(), "1");
+  const radius = page.locator("#dbe-rad");
+  await radius.press("ArrowRight");
+  const nextRadius = Number(await radius.inputValue());
+
+  await pick.click();
+  await tapCenter();
+  assert.equal(await sampleCount.innerText(), "0 个采样点");
+  await tapCenter();
+  assert.equal(await sampleCount.innerText(), "1 个采样点");
+  assert.equal(await page.evaluate(() => window.__astrolabStore.dbeSamples[0].radius), nextRadius);
+
+  await page.click("#btn-tab-edit");
+  assert.equal(await params.isVisible(), false);
+}
 
 async function main() {
   let chromium;
@@ -74,7 +204,7 @@ async function main() {
       const inspector = await page.locator(".inspector-section").boundingBox();
       assert.ok(histogram && inspector && histogram.y + histogram.height <= inspector.y);
 
-      // 2. Load synthetic nebula & verify WebGL2 >= 45 FPS slider drag + <= 30ms 1:1 pan latency
+      // Load the M51 sample and verify that each demo step shows its own image pair.
       const previousDocId = await page.evaluate(() => window.__astrolabStore?.activeDocId);
       await page.click("#btn-file-menu");
       await page.click("#btn-load-demo");
@@ -82,6 +212,26 @@ async function main() {
         const active = window.__astrolabStore?.activeDocId;
         return active && active !== id;
       }, previousDocId, { timeout: 8000 });
+      await page.locator("#demo-dialog").waitFor({ state: "visible" });
+      for (const [index, label] of ["裁边后", "去光害后", "拉伸后"].entries()) {
+        const step = index + 1;
+        const button = page.locator(`[data-demo-step="${step}"]`);
+        await button.click();
+        assert.equal(await button.getAttribute("aria-pressed"), "true");
+        assert.equal(await page.locator("#demo-after-label").innerText(), label);
+        await page.waitForFunction((n) => {
+          const ready = (side, version) => {
+            const image = document.getElementById(`demo-${side}`);
+            const source = new URL(image.currentSrc || image.src);
+            return image.complete && image.naturalWidth > 0 && source.searchParams.get("version") === `history:${version}`;
+          };
+          return ready("before", n - 1) && ready("after", n);
+        }, step);
+      }
+      const handoff = vw === 1280
+        ? { step: 2, tab: "develop", tool: "gc", apply: "#btn-run-gc" }
+        : { step: 3, tab: "edit", tool: "mas", apply: "#btn-run-mas" };
+      await checkDemoEdit(page, handoff);
       await page.locator("#document-list .doc-item.active .doc-select").waitFor({ state: "visible" });
       await page.waitForFunction(() => {
         const img = document.querySelector("#document-list .doc-item.active img");
@@ -101,6 +251,9 @@ async function main() {
       await duplicate.hover();
       await duplicate.locator('[data-action="close"]').click();
       await duplicate.waitFor({ state: "detached" });
+
+      await checkViewportFit(page);
+      await checkComparisonReset(page, handoff.step - 1);
 
       const perf = await page.evaluate(async () => {
         const vp = window.__astrolabViewport;
@@ -178,8 +331,9 @@ async function main() {
       await context.close();
     }
 
-    for (const width of [320, 801]) {
-      const page = await browser.newPage({ viewport: { width, height: 812 } });
+    for (const width of [320, 390, 801]) {
+      const page = await browser.newPage({ viewport: { width, height: 812 }, hasTouch: width === 390 });
+      page.on("pageerror", (err) => pageErrors.push(`[${width}x812 pageerror] ${err.message}`));
       await page.goto(BASE_URL, { waitUntil: "networkidle" });
       const layout = await page.evaluate(() => {
         const topbar = document.querySelector(".topbar");
@@ -190,14 +344,20 @@ async function main() {
         };
       });
       assert.ok(layout.overflow <= 1, `${width}px toolbar overflows`);
-      assert.equal(layout.rowOffset > 20, width === 320, `${width}px toolbar wraps incorrectly`);
+      assert.equal(layout.rowOffset > 20, width <= 800, `${width}px toolbar wraps incorrectly`);
+      if (width === 390) {
+        await page.click("#btn-file-menu");
+        await page.click("#btn-load-demo");
+        await checkDemoEdit(page, { step: 3, tab: "edit", tool: "mas", apply: "#btn-run-mas" });
+        await checkNarrowDbe(page);
+      }
       await page.close();
     }
 
     if (consoleIssues.length || pageErrors.length) {
       throw new Error(`Console/Page errors detected:\n${[...consoleIssues, ...pageErrors].join("\n")}`);
     }
-    console.log(`PASS: AstroLab v10.0 Playwright UI & WebGL2 gate (1280x800 & 1440x900, 0 app errors/warnings, ${driverReadbackWarnings} GL readback diagnostics).`);
+    console.log(`PASS: AstroLab v10.0 Playwright UI & WebGL2 gate (1280x800, 1440x900 & 390px DBE, 0 app errors/warnings, ${driverReadbackWarnings} GL readback diagnostics).`);
   } finally {
     await browser.close();
   }

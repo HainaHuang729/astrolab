@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 
 from backend.engine.io_handler import RAW_EXTS, load_image_bytes
 from backend.engine.jobs import job_manager
+from backend.engine.pyramid import PyramidCache
 from backend.main import app
 from backend.state import workspace
 
@@ -78,9 +79,28 @@ def _build_synthetic_dng_bytes(
     return buf.getvalue()
 
 
+@pytest.mark.parametrize("layout", ["mono", "single_channel", "rgb"])
+def test_v90_strided_tile_preserves_rgba16f_bytes(layout: str):
+    rgb = np.linspace(-0.25, 1.25, 30, dtype=np.float32).reshape(2, 5, 3)[:, ::2]
+    images = {"mono": rgb[..., 0], "single_channel": rgb[..., :1], "rgb": rgb}
+    image = images[layout]
+    rgb_values = rgb if layout == "rgb" else rgb[..., :1]
+    alpha = np.array([[-0.25, 0.125, 0.875], [0.65, 1.25, 0.5]], dtype=np.float32)
+    cache = PyramidCache()
+
+    for mask in (None, alpha):
+        raw, tile_w, tile_h, level_w, level_h = cache.get_tile_rgba16f(
+            "test", 1, "current", image, 0, 0, 0, mask=mask
+        )
+        expected = np.empty((2, 3, 4), dtype="<f2")
+        expected[..., :3] = np.clip(rgb_values, 0.0, 1.0)
+        expected[..., 3] = 1.0 if mask is None else np.clip(mask, 0.0, 1.0)
+        assert (tile_w, tile_h, level_w, level_h) == (3, 2, 3, 2)
+        assert raw == expected.tobytes()
+
+
 def test_v90_42mp_large_format_open_base_and_1to1_tile_budget():
     """42MP (7968x5320, Sony A7R II resolution) open + Auto-STF + WebGL2 RGBA16F base <= 3.5s, 1:1 tile <= 30ms."""
-    client = TestClient(app)
     t_open0 = time.perf_counter()
 
     # Allocate realistic 42.4 MP RGB float32 frame (7968 x 5320 x 3)
@@ -96,36 +116,38 @@ def test_v90_42mp_large_format_open_base_and_1to1_tile_budget():
 
     doc = workspace.create_document("Sony_A7R2_42MP_Test.ARW", arr, header={"MAKE": "SONY", "MODEL": "ILCE-7RM2"})
     try:
-        p_info = client.get(f"/api/documents/{doc.id}/pyramid-info")
-        assert p_info.status_code == 200
-        meta = p_info.json()
-        assert meta["width"] == 7968 and meta["height"] == 5320
-        assert meta["levels"][0]["scale"] == 1.0
+        # Share the ASGI loop across requests, as the running server does.
+        with TestClient(app) as client:
+            p_info = client.get(f"/api/documents/{doc.id}/pyramid-info")
+            assert p_info.status_code == 200
+            meta = p_info.json()
+            assert meta["width"] == 7968 and meta["height"] == 5320
+            assert meta["levels"][0]["scale"] == 1.0
 
-        base_res = client.get(f"/api/documents/{doc.id}/webgl-base?max_dim=2048")
-        assert base_res.status_code == 200
-        tw = int(base_res.headers["X-Width"])
-        th = int(base_res.headers["X-Height"])
-        assert tw == 2048
-        assert len(base_res.content) == tw * th * 8  # RGBA16F = 8 bytes/pixel
+            base_res = client.get(f"/api/documents/{doc.id}/webgl-base?max_dim=2048")
+            assert base_res.status_code == 200
+            tw = int(base_res.headers["X-Width"])
+            th = int(base_res.headers["X-Height"])
+            assert tw == 2048
+            assert len(base_res.content) == tw * th * 8  # RGBA16F = 8 bytes/pixel
 
-        open_to_first_screen_s = time.perf_counter() - t_open0
-        assert open_to_first_screen_s <= 3.5, f"42MP first screen took {open_to_first_screen_s:.2f}s (> 3.5s)"
+            open_to_first_screen_s = time.perf_counter() - t_open0
+            assert open_to_first_screen_s <= 3.5, f"42MP first screen took {open_to_first_screen_s:.2f}s (> 3.5s)"
 
-        # Measure 1:1 native resolution (level=0) 512x512 tile fetch latency
-        tx_center = 3960 // 512
-        ty_center = 2640 // 512
-        t_tile0 = time.perf_counter()
-        tile_res = client.get(f"/api/documents/{doc.id}/tile/0/{tx_center}/{ty_center}")
-        tile_ms = (time.perf_counter() - t_tile0) * 1000.0
-        assert tile_res.status_code == 200
-        assert int(tile_res.headers["X-Tile-Width"]) == 512
-        assert int(tile_res.headers["X-Tile-Height"]) == 512
-        assert tile_ms <= 30.0, f"1:1 level-0 tile took {tile_ms:.2f}ms (> 30ms)"
+            # Measure 1:1 native resolution (level=0) 512x512 tile fetch latency
+            tx_center = 3960 // 512
+            ty_center = 2640 // 512
+            t_tile0 = time.perf_counter()
+            tile_res = client.get(f"/api/documents/{doc.id}/tile/0/{tx_center}/{ty_center}")
+            tile_ms = (time.perf_counter() - t_tile0) * 1000.0
+            assert tile_res.status_code == 200
+            assert int(tile_res.headers["X-Tile-Width"]) == 512
+            assert int(tile_res.headers["X-Tile-Height"]) == 512
+            assert tile_ms <= 30.0, f"1:1 level-0 tile took {tile_ms:.2f}ms (> 30ms)"
 
-        # Decode IEEE-754 float16 tile and verify zero precision loss on nebula core
-        rgba16 = np.frombuffer(tile_res.content, dtype="<f2").reshape((512, 512, 4))
-        assert float(np.max(rgba16[..., 0])) == pytest.approx(0.65, abs=1e-3)
+            # Decode IEEE-754 float16 tile and verify zero precision loss on nebula core
+            rgba16 = np.frombuffer(tile_res.content, dtype="<f2").reshape((512, 512, 4))
+            assert float(np.max(rgba16[..., 0])) == pytest.approx(0.65, abs=1e-3)
     finally:
         workspace.delete_doc(doc.id)
 

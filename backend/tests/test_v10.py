@@ -15,12 +15,14 @@ Covers all 4 v10.0 commercial-grade roadmap dimensions:
 
 from __future__ import annotations
 
+import io
 import plistlib
 import tempfile
 from pathlib import Path
 
 import numpy as np
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from backend.engine.gpu_metal import verify_gpu_cpu_parity_and_speedup
 from backend.engine.memory_guard import run_memory_redline_stress_test
@@ -100,3 +102,36 @@ def test_v10_fastapi_routes_and_registry_operators():
         assert gc_res.status_code == 200 and "after_rss_mb" in gc_res.json()
     finally:
         client.delete(f"/api/documents/{doc_id}")
+
+
+def test_m51_demo_shows_three_real_processing_steps():
+    client = TestClient(app)
+    response = client.post("/api/documents/demo", params={"sample": "m51"})
+    assert response.status_code == 200
+    demo = response.json()
+    doc = demo["document"]
+    path = f"/api/documents/{doc['id']}"
+    try:
+        assert demo["sample"] == "m51"
+        assert doc["header"]["OBJECT"] == "M51"
+        assert doc["history_index"] == 3
+        assert [step["op"] for step in doc["history"]] == ["", "auto_crop", "gradient_correction", "mas"]
+
+        frames = []
+        for index in range(4):
+            preview = client.get(f"{path}/preview", params={"version": f"history:{index}", "stf": 0})
+            assert preview.status_code == 200
+            with Image.open(io.BytesIO(preview.content)) as image:
+                frames.append(np.asarray(image, dtype=np.float32))
+        original, cropped, corrected, stretched = frames
+        assert original.shape[0] > cropped.shape[0]
+        assert original.shape[1] > cropped.shape[1]
+        assert cropped.shape == corrected.shape == stretched.shape
+        height, width = cropped.shape[:2]
+        sky = np.s_[int(height * 0.86):int(height * 0.94), int(width * 0.80):int(width * 0.92)]
+        assert np.ptp(corrected[sky].mean(axis=(0, 1))) < np.ptp(cropped[sky].mean(axis=(0, 1)))
+        assert np.percentile(stretched, 95) > np.percentile(corrected, 95) + 20
+        assert client.get(f"{path}/preview", params={"version": "history:4"}).status_code == 404
+        assert client.get(path).json()["document"]["history_index"] == 3
+    finally:
+        client.delete(path)

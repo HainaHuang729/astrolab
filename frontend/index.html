@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="description" content="AstroLab 是 32-bit 线性天文摄影工作台，支持 FITS、RAW、WBPP 校准叠加、WCS 解算和可重放处理配方。" />
   <title>AstroLab 11.5 — macOS 天文摄影专业暗房</title>
-  <link rel="stylesheet" href="/styles.css?v=darkroom" />
+  <link rel="stylesheet" href="/styles.css?v=dbe-sampling" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -29,7 +29,7 @@
               <button id="btn-open-project" type="button" class="more-item">打开 .astrolab 工程</button>
               <input id="project-upload-input" type="file" accept=".astrolab,.zip" hidden />
               <button id="btn-save-project" type="button" class="more-item" title="保存 .astrolab 工程" disabled>保存工程</button>
-              <button id="btn-load-demo" type="button" class="more-item">加载示例星云</button>
+              <button id="btn-load-demo" type="button" class="more-item">示例 · M51 漩涡星系</button>
               <div class="popover-field">
                 <label for="raw-import-mode">RAW 导入模式</label>
                 <select id="raw-import-mode">
@@ -237,7 +237,7 @@
           </div>
 
           <div id="dbe-hint-banner" class="dbe-banner hidden">
-            <span>点击暗空采样，避开星点和星云。点击采样框移除。</span>
+            <span>点暗空添加采样，点采样框移除。</span>
           </div>
           <div id="roi-hint-banner" class="dbe-banner hidden">
             <span>框选暗空作为背景参考。</span>
@@ -274,6 +274,10 @@
           <div id="blink-badge" class="blink-badge hidden">对比视图：上一步</div>
         </div>
 
+        <div id="dbe-canvas-tools" class="dbe-canvas-tools hidden">
+          <span id="dbe-canvas-count" class="mono muted" role="status">0 个采样点</span>
+          <button id="btn-dbe-params" type="button" class="quiet-btn" aria-controls="processing-dock">DBE 参数</button>
+        </div>
         <div id="canvas-doc-tabs" class="canvas-doc-tabs hidden" role="group" aria-label="打开的图像"></div>
         <footer class="probe-bar">
           <div class="probe-left">
@@ -288,7 +292,7 @@
           </div>
           <div class="probe-tools">
             <div class="view-group" role="group" aria-label="缩放">
-              <button id="btn-zoom-fit" class="hud-btn" title="适应窗口">适应</button>
+              <button id="btn-zoom-fit" class="hud-btn" aria-pressed="false" title="适应窗口">适应</button>
               <button id="btn-zoom-100" class="hud-btn" title="原始像素">1:1</button>
               <span id="zoom-readout" class="hud-readout mono">100%</span>
             </div>
@@ -379,6 +383,42 @@
       </aside>
     </main>
   </div>
+
+  <dialog id="demo-dialog" class="demo-dialog" aria-labelledby="demo-title">
+    <div class="modal-header">
+      <h3 id="demo-title">M51 漩涡星系</h3>
+      <form method="dialog">
+        <button class="quiet-btn" aria-label="关闭示例" title="关闭">×</button>
+      </form>
+    </div>
+    <div class="demo-body">
+      <div class="demo-nav">
+        <div class="stage-tabs" role="group" aria-label="示例处理步骤">
+          <button type="button" class="stage-tab active" data-demo-step="1" aria-pressed="true" autofocus>裁边</button>
+          <button type="button" class="stage-tab" data-demo-step="2" aria-pressed="false">去光害</button>
+          <button type="button" class="stage-tab" data-demo-step="3" aria-pressed="false">拉伸</button>
+        </div>
+        <span id="demo-effect" role="status"></span>
+      </div>
+      <div class="demo-compare">
+        <figure class="demo-frame">
+          <figcaption>处理前 <span id="demo-before-label"></span></figcaption>
+          <img id="demo-before" alt="" />
+        </figure>
+        <figure class="demo-frame demo-frame-result">
+          <figcaption>处理后 <span id="demo-after-label"></span></figcaption>
+          <img id="demo-after" alt="" />
+        </figure>
+      </div>
+      <p class="demo-credit">
+        <a href="https://esahubble.org/images/heic0506a/" target="_blank" rel="noopener noreferrer">NASA, ESA, S. Beckwith (STScI), and The Hubble Heritage Team (STScI/AURA)</a>
+        <span> · 黑边与光害为演示模拟</span>
+      </p>
+      <div class="demo-actions">
+        <button id="btn-demo-edit" type="button" class="btn btn-amber">在工作台编辑</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Stacking -->
   <div id="stacking-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="stacking-title">
@@ -779,6 +819,6 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script type="module" src="/js/app.js?v=darkroom"></script>
+  <script type="module" src="/js/app.js?v=dbe-sampling"></script>
 </body>
 </html>

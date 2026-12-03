@@ -38,8 +38,8 @@ export const api = {
       body: JSON.stringify({ raw_mode: rawMode }),
     }),
 
-  createDemoDocument: () =>
-    requestJSON("/api/documents/demo", { method: "POST" }),
+  createDemoDocument: (sample = "nebula") =>
+    requestJSON(`/api/documents/demo?sample=${encodeURIComponent(sample)}`, { method: "POST" }),
 
   getDocument: (docId) => requestJSON(`/api/documents/${docId}`),
 

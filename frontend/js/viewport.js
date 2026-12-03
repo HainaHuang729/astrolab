@@ -43,6 +43,8 @@ export class ViewportController {
     this.scale = 1;
     this.offsetX = 0;
     this.offsetY = 0;
+    this.fitMode = true;
+    this.canvasSize = null;
 
     this.isPanning = false;
     this.isDraggingSplit = false;
@@ -57,7 +59,7 @@ export class ViewportController {
     this.roiDragStart = null;
     this.previewRoiDragStart = null;
     this.gameDragStart = null;
-    this.panStart = { x: 0, y: 0 };
+    this.panStart = null;
     this.pointerMoved = false;
     this.lastProbeAt = 0;
     this.probeTimer = null;
@@ -73,11 +75,29 @@ export class ViewportController {
   resizeCanvas() {
     const rect = this.container.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
+    const previous = this.canvasSize;
+    if (previous?.width === rect.width && previous.height === rect.height && previous.dpr === dpr) return;
+
+    this.canvasSize = { width: rect.width, height: rect.height, dpr };
     this.canvas.width = Math.max(1, Math.floor(rect.width * dpr));
     this.canvas.height = Math.max(1, Math.floor(rect.height * dpr));
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     if (this.webgl?.available) {
       this.webgl.resize(rect.width, rect.height, dpr);
+    }
+    if (this.fitMode && store.getActiveDoc()) {
+      this.fitToScreen(rect);
+      return;
+    }
+    if (previous) {
+      const dx = (rect.width - previous.width) / 2;
+      const dy = (rect.height - previous.height) / 2;
+      this.offsetX += dx;
+      this.offsetY += dy;
+      if (this.panStart) {
+        this.panStart.offsetX += dx;
+        this.panStart.offsetY += dy;
+      }
     }
     this.draw();
   }
@@ -121,12 +141,14 @@ export class ViewportController {
       this.currentImg = null;
       this.prevImg = null;
       this.loadedDocId = null;
+      this.updateZoomHud();
       this.draw();
       return;
     }
 
     const hadPrevDoc = this.loadedDocId !== null;
     const isNew = this.loadedDocId !== doc.id;
+    const resetView = !(store.syncView && hadPrevDoc) && (isNew || fitIfNewDoc);
     this.loadedDocId = doc.id;
     store.previewNonce += 1;
     const nonce = store.previewNonce;
@@ -143,7 +165,7 @@ export class ViewportController {
         }
         const results = await Promise.all(tasks);
         if (results[0]) {
-          if (!(store.syncView && hadPrevDoc) && (isNew || fitIfNewDoc)) {
+          if (resetView || (this.fitMode && !isNew)) {
             this.fitToScreen();
           } else {
             this.draw();
@@ -172,7 +194,7 @@ export class ViewportController {
       }
       this.currentImg = curr;
       this.prevImg = prev;
-      if (!(store.syncView && hadPrevDoc) && (isNew || fitIfNewDoc)) {
+      if (resetView || (this.fitMode && !isNew)) {
         this.fitToScreen();
       } else {
         this.draw();
@@ -182,10 +204,10 @@ export class ViewportController {
     }
   }
 
-  fitToScreen() {
+  fitToScreen(rect = this.container.getBoundingClientRect()) {
     const doc = store.getActiveDoc();
     if (!doc) return;
-    const rect = this.container.getBoundingClientRect();
+    this.fitMode = true;
     const pad = 28;
     const availW = store.compareSnapshotId ? rect.width * 0.5 - pad : rect.width - pad;
     const sx = Math.max(32, availW) / doc.width;
@@ -200,6 +222,7 @@ export class ViewportController {
   zoom100() {
     const doc = store.getActiveDoc();
     if (!doc) return;
+    this.fitMode = false;
     const rect = this.container.getBoundingClientRect();
     this.scale = 1.0;
     this.offsetX = (rect.width - doc.width) / 2;
@@ -211,6 +234,7 @@ export class ViewportController {
   zoom400() {
     const doc = store.getActiveDoc();
     if (!doc) return;
+    this.fitMode = false;
     const rect = this.container.getBoundingClientRect();
     this.scale = 4.0;
     this.offsetX = (rect.width - doc.width * 4.0) / 2;
@@ -222,6 +246,10 @@ export class ViewportController {
   updateZoomHud() {
     const el = document.getElementById("zoom-readout");
     if (el) el.textContent = `${Math.round(this.scale * 100)}%`;
+    const fitButton = document.getElementById("btn-zoom-fit");
+    const fitted = Boolean(this.fitMode && store.getActiveDoc());
+    fitButton.classList.toggle("active", fitted);
+    fitButton.setAttribute("aria-pressed", String(fitted));
   }
 
   screenToImage(clientX, clientY) {
@@ -911,6 +939,7 @@ export class ViewportController {
         this.offsetX = anchorX - (anchorX - this.offsetX) * ratio;
         this.offsetY = sy - (sy - this.offsetY) * ratio;
         this.scale = nextScale;
+        this.fitMode = false;
         this.updateZoomHud();
         this.draw();
       },
@@ -1007,7 +1036,7 @@ export class ViewportController {
       }
       this.isPanning = true;
       this.pointerMoved = false;
-      this.panStart = { x: e.clientX - this.offsetX, y: e.clientY - this.offsetY };
+      this.panStart = { x: e.clientX, y: e.clientY, offsetX: this.offsetX, offsetY: this.offsetY };
     });
 
     window.addEventListener("mousemove", (e) => {
@@ -1118,13 +1147,16 @@ export class ViewportController {
         return;
       }
       if (this.isPanning) {
-        const nx = e.clientX - this.panStart.x;
-        const ny = e.clientY - this.panStart.y;
-        if (Math.hypot(nx - this.offsetX, ny - this.offsetY) > 3) {
-          this.pointerMoved = true;
+        const dx = e.clientX - this.panStart.x;
+        const dy = e.clientY - this.panStart.y;
+        if (!this.pointerMoved && Math.hypot(dx, dy) <= 3) return;
+        this.pointerMoved = true;
+        if (this.fitMode) {
+          this.fitMode = false;
+          this.updateZoomHud();
         }
-        this.offsetX = nx;
-        this.offsetY = ny;
+        this.offsetX = this.panStart.offsetX + dx;
+        this.offsetY = this.panStart.offsetY + dy;
         this.draw();
         return;
       }
@@ -1187,6 +1219,7 @@ export class ViewportController {
       }
       if (!this.isPanning) return;
       this.isPanning = false;
+      this.panStart = null;
 
       if (!this.pointerMoved && store.activeProcessId === "dbe") {
         const doc = store.getActiveDoc();
@@ -1197,13 +1230,13 @@ export class ViewportController {
             (s) => Math.hypot(s.x - ix, s.y - iy) <= (s.radius || store.dbeRadius) + 4
           );
           if (hitIdx >= 0) {
-            store.dbeSamples.splice(hitIdx, 1);
+            store.dbeSamples = store.dbeSamples.filter((_, index) => index !== hitIdx);
           } else {
-            store.dbeSamples.push({
-              x: Math.round(ix),
-              y: Math.round(iy),
+            store.dbeSamples = [...store.dbeSamples, {
+              x: Math.min(doc.width - 1, Math.round(ix)),
+              y: Math.min(doc.height - 1, Math.round(iy)),
               radius: store.dbeRadius,
-            });
+            }];
           }
           if (this.onDbeChanged) this.onDbeChanged();
           this.draw();

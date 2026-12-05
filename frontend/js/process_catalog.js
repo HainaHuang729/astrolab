@@ -70,8 +70,8 @@ export const EDIT_STEPS = [
       { id: "lhe", label: "局部对比 LHE" },
       { id: "local_mask", label: "分区遮罩" },
     ],
-    matchOps: ["curves", "hdrmt", "lhe", "exp_transform"],
-    matchLabels: ["Curves", "曲线", "HDR", "LHE", "指数"],
+    matchOps: ["curves", "hdrmt", "lhe", "exp_transform", "orton_dream_glow"],
+    matchLabels: ["Curves", "曲线", "HDR", "LHE", "指数", "Orton", "柔光"],
   },
   {
     id: "finish_color",
@@ -81,8 +81,8 @@ export const EDIT_STEPS = [
       { id: "color_saturation", label: "饱和度" },
       { id: "selective_color", label: "分色精调" },
     ],
-    matchOps: ["color_saturation", "selective_color", "nbn"],
-    matchLabels: ["饱和", "SelectiveColor", "分色", "NBN"],
+    matchOps: ["color_saturation", "selective_color", "nbn", "widefield_defringe"],
+    matchLabels: ["饱和", "SelectiveColor", "分色", "NBN", "去紫蓝", "Defringe"],
   },
   {
     id: "blend",
@@ -94,8 +94,8 @@ export const EDIT_STEPS = [
       { id: "continuum_blend", label: "Ha 注入" },
       { id: "image_blend", label: "图层混合" },
     ],
-    matchOps: ["star_sep", "star_reduction", "star_reduce", "continuum_blend", "image_blend"],
-    matchLabels: ["星点", "星云", "缩星", "连续谱", "ImageBlend"],
+    matchOps: ["star_sep", "star_reduction", "star_reduce", "round_edge_stars", "thin_faint_stars", "continuum_blend", "image_blend"],
+    matchLabels: ["星点", "星云", "缩星", "圆星", "减碎星", "连续谱", "ImageBlend"],
   },
 ];
 
@@ -142,6 +142,12 @@ export const PRESET_CARDS = [
     name: "裁边去光害",
     sub: "仅线性净化，留足调色空间",
     gradient: "radial-gradient(circle at 40% 55%, #4b556b 0%, #242834 55%, #121318 100%)",
+  },
+  {
+    id: "nightscape_milkyway",
+    name: "广域银河",
+    sub: "护地去光害 · 去紫圆星 · Orton 柔光",
+    gradient: "linear-gradient(180deg, #1b243b 0%, #4a3f6b 45%, #8f5662 72%, #111512 100%)",
   },
 ];
 
@@ -261,6 +267,8 @@ export const PROCESS_CATEGORIES = [
         items: [
           { id: "star_sep", name: "星点/星云分离与回填", tag: "星云", tier: "basic", stage: "nonlinear", keywords: "starless stars separate screen" },
           { id: "star_reduce", name: "星点缩星 (StarReduce)", tag: "缩星", tier: "basic", stage: "nonlinear", keywords: "shrink star reduction" },
+          { id: "round_edge_stars", name: "边角星点圆化 (EdgeRound)", tag: "圆星", tier: "basic", stage: "nonlinear", keywords: "edge corner coma astigmatism round stars widefield" },
+          { id: "thin_faint_stars", name: "按星等减星 (StarThin)", tag: "减碎星", tier: "basic", stage: "nonlinear", keywords: "thin faint stars magnitude density milky way" },
         ],
       },
     ],
@@ -289,6 +297,7 @@ export const PROCESS_CATEGORIES = [
           { id: "exp_transform", name: "Exponential 暗晕提亮", tag: "暗晕", tier: "pro", stage: "nonlinear", keywords: "smi pip faint dust" },
           { id: "rescale", name: "Rescale 动态范围归一化", tag: "归一化", tier: "pro", stage: "utility", keywords: "normalize clip rescale" },
           { id: "dark_structure_enhance", name: "暗尘埃结构增强 (DSE)", tag: "DSE", tier: "pro", stage: "nonlinear", keywords: "dark dust nebula lane" },
+          { id: "orton_dream_glow", name: "Orton 梦幻柔光", tag: "柔光", tier: "basic", stage: "nonlinear", keywords: "orton dream glow mist haze pro-mist nightscape" },
         ],
       },
     ],
@@ -315,6 +324,7 @@ export const PROCESS_CATEGORIES = [
           { id: "dynamic_palette", name: "Dynamic Foraxx/SHO 窄带混色", tag: "动态色板", tier: "basic", stage: "nonlinear", keywords: "foraxx sho hoo hso dynamic narrowband live" },
           { id: "nbn", name: "NBN 窄带调色板", tag: "SHO", tier: "pro", stage: "nonlinear", keywords: "hoo sho hso foraxx palette" },
           { id: "correct_magenta_stars", name: "品红星点校正", tag: "去品红", tier: "pro", stage: "nonlinear", keywords: "magenta stars narrowband" },
+          { id: "widefield_defringe", name: "广角去紫/蓝边 (Defringe)", tag: "去紫蓝", tier: "basic", stage: "nonlinear", keywords: "defringe purple violet blue loca chromatic aberration nightscape" },
         ],
       },
       {

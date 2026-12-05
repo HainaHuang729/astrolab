@@ -492,8 +492,8 @@ export class ViewportController {
       this.drawWcsOverlay(ctx, rect);
     }
 
-    // GAME Interactive Ellipses overlay
-    if (store.activeProcessId === "mask" && store.gameEllipses.length > 0) {
+    // GAME Interactive Ellipses overlay (also shared with Nightscape subject picker)
+    if ((store.activeProcessId === "mask" || store.activeProcessId === "starscape_stack") && store.gameEllipses.length > 0) {
       ctx.save();
       ctx.strokeStyle = "#f0c27b";
       ctx.fillStyle = "rgba(240, 194, 123, 0.14)";

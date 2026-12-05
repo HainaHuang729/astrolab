@@ -6,7 +6,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from scipy.ndimage import convolve1d
+from scipy.ndimage import convolve1d, gaussian_filter, maximum_filter
 
 B3_SPLINE_KERNEL = np.array([1.0 / 16.0, 1.0 / 4.0, 3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0], dtype=np.float32)
 
@@ -168,52 +168,79 @@ def star_reduction(
     return np.clip(data * (1.0 - blend) + eroded * blend, 0.0, 1.0).astype(np.float32)
 
 
+def compute_edge_weight(
+    height: int,
+    width: int,
+    inner_radius: float = 0.52,
+    power: float = 1.35,
+) -> np.ndarray:
+    """Compute normalized box-elliptical edge/corner weight covering outer borders and corners."""
+    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+    cx, cy = max(width * 0.5, 1.0), max(height * 0.5, 1.0)
+    r_ellip = np.hypot((xx - cx) / cx, (yy - cy) / cy) / np.sqrt(2.0)
+    r_box = np.maximum(np.abs(xx - cx) / cx, np.abs(yy - cy) / cy) * 0.92
+    r_edge = np.maximum(r_ellip, r_box)
+    ir = float(np.clip(inner_radius, 0.1, 0.92))
+    span = max(1.0 - ir - 0.04, 0.05)
+    return (np.clip((r_edge - ir) / span, 0.0, 1.0) ** float(max(0.2, power))).astype(np.float32)
+
+
 def separate_stars(
     data: np.ndarray,
     sensitivity: float = 3.5,
     halo_radius: int = 3,
+    edge_halo_radius: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Separate image into Starless (nebula/background) and Stars layers in 32-bit float.
 
     Uses multiscale normalized Gaussian hole-filling so 32-bit dynamic range is preserved
     without 8-bit quantization, and computes the exact Screen complement for stars:
         1 - (1 - starless) * (1 - stars) == data
+    Optionally blends a wider outer-edge/corner separation when edge_halo_radius > halo_radius.
     """
     from backend.engine.mask import create_star_mask
 
-    raw_mask = create_star_mask(
-        data,
-        threshold_sigma=sensitivity,
-        layers=4,
-        dilate_radius=max(1, int(halo_radius)),
-        blur_sigma=1.0,
-    )
-    hole = (raw_mask > 0.16).astype(np.float32)
-    keep = 1.0 - hole
+    def _separate_core(sens: float, h_rad: int) -> tuple[np.ndarray, np.ndarray]:
+        raw_mask = create_star_mask(
+            data,
+            threshold_sigma=sens,
+            layers=4,
+            dilate_radius=max(1, int(h_rad)),
+            blur_sigma=1.0,
+        )
+        hole = (raw_mask > 0.16).astype(np.float32)
+        keep = 1.0 - hole
 
-    def _inpaint_plane(plane: np.ndarray) -> np.ndarray:
-        est = plane.copy()
-        # Coarse-to-fine normalized convolution hole filling
-        for sigma in (18.0, 9.0, 4.0, 1.8):
-            num = cv2.GaussianBlur(est * keep, (0, 0), sigmaX=sigma, sigmaY=sigma)
-            den = cv2.GaussianBlur(keep, (0, 0), sigmaX=sigma, sigmaY=sigma)
-            filled = np.where(den > 1e-5, num / np.maximum(den, 1e-5), est)
-            est = np.where(hole > 0.5, filled, plane)
-        # Feather transition around star boundary
-        soft = np.clip(raw_mask * 1.25, 0.0, 1.0)
-        return np.clip(plane * (1.0 - soft) + est * soft, 0.0, 1.0).astype(np.float32)
+        def _inpaint_plane(plane: np.ndarray) -> np.ndarray:
+            est = plane.copy()
+            for sigma in (18.0, 9.0, 4.0, 1.8):
+                num = cv2.GaussianBlur(est * keep, (0, 0), sigmaX=sigma, sigmaY=sigma)
+                den = cv2.GaussianBlur(keep, (0, 0), sigmaX=sigma, sigmaY=sigma)
+                filled = np.where(den > 1e-5, num / np.maximum(den, 1e-5), est)
+                est = np.where(hole > 0.5, filled, plane)
+            soft = np.clip(raw_mask * 1.25, 0.0, 1.0)
+            return np.clip(plane * (1.0 - soft) + est * soft, 0.0, 1.0).astype(np.float32)
 
-    if data.ndim == 2:
-        inpainted = _inpaint_plane(data)
-    else:
-        inpainted = np.empty_like(data, dtype=np.float32)
-        for c in range(3):
-            inpainted[..., c] = _inpaint_plane(data[..., c])
+        if data.ndim == 2:
+            inpainted = _inpaint_plane(data)
+        else:
+            inpainted = np.empty_like(data, dtype=np.float32)
+            for c in range(3):
+                inpainted[..., c] = _inpaint_plane(data[..., c])
 
-    starless = np.minimum(data, inpainted).astype(np.float32)
-    stars = np.clip(1.0 - (1.0 - data) / np.maximum(1.0 - starless, 1e-4), 0.0, 1.0).astype(
-        np.float32
-    )
+        starless_c = np.minimum(data, inpainted).astype(np.float32)
+        stars_c = np.clip(1.0 - (1.0 - data) / np.maximum(1.0 - starless_c, 1e-4), 0.0, 1.0).astype(
+            np.float32
+        )
+        return starless_c, stars_c
+
+    starless, stars = _separate_core(sensitivity, halo_radius)
+    if int(edge_halo_radius) > int(halo_radius):
+        sl_wide, st_wide = _separate_core(max(1.8, float(sensitivity) - 0.6), int(edge_halo_radius))
+        w_edge = compute_edge_weight(data.shape[0], data.shape[1])
+        wb = w_edge[..., np.newaxis] if data.ndim == 3 else w_edge
+        starless = np.clip(starless * (1.0 - wb) + sl_wide * wb, 0.0, 1.0).astype(np.float32)
+        stars = np.clip(stars * (1.0 - wb) + st_wide * wb, 0.0, 1.0).astype(np.float32)
     return starless, stars
 
 
@@ -228,6 +255,111 @@ def recombine_stars(
     s_scaled = np.clip(stars * float(np.clip(star_strength, 0.0, 2.0)), 0.0, 1.0)
     out = 1.0 - (1.0 - np.clip(starless, 0.0, 1.0)) * (1.0 - s_scaled)
     return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+def round_edge_stars(
+    data: np.ndarray,
+    strength: float = 0.85,
+    inner_radius: float = 0.52,
+    core_sigma: float = 1.2,
+    peak_threshold: float = 0.04,
+    chromatic_clamp: float = 0.85,
+    corner_attenuate: float = 0.15,
+) -> np.ndarray:
+    """Replace outer-edge/corner optical coma streaks with symmetric peak-centered circular PSFs."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    st = float(np.clip(strength, 0.0, 1.0))
+    if st <= 1e-4:
+        return work.copy()
+
+    lum_in = work if work.ndim == 2 else (0.2126 * work[..., 0] + 0.7152 * work[..., 1] + 0.0722 * work[..., 2])
+    is_stars_layer = float(np.median(lum_in)) < 0.03
+    if not is_stars_layer:
+        starless, stars_work = separate_stars(work, sensitivity=3.0, halo_radius=3, edge_halo_radius=6)
+    else:
+        starless, stars_work = None, work
+
+    h, w = stars_work.shape[:2]
+    w_edge = compute_edge_weight(h, w, inner_radius=inner_radius)
+    w_round = np.clip((w_edge - 0.10) / 0.55, 0.0, 1.0) * st
+
+    out = stars_work.copy()
+    if out.ndim == 3 and out.shape[2] == 3:
+        lum_c = (0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]).astype(np.float32)
+        cc = float(np.clip(chromatic_clamp, 0.0, 1.0))
+        max_b = lum_c * 1.04 + 0.002
+        max_r = lum_c * 1.08 + 0.002
+        out[..., 2] = out[..., 2] * (1.0 - cc * w_edge) + np.minimum(out[..., 2], max_b) * (cc * w_edge)
+        out[..., 0] = out[..., 0] * (1.0 - cc * w_edge) + np.minimum(out[..., 0], max_r) * (cc * w_edge)
+        lum_o = (0.2126 * out[..., 0] + 0.7152 * out[..., 1] + 0.0722 * out[..., 2]).astype(np.float32)
+        c_sig = max(0.5, 0.7 * float(core_sigma))
+        core_vals = np.clip(gaussian_filter(out, sigma=(c_sig, c_sig, 0.0)) * 1.30, 0.0, 1.0).astype(np.float32)
+    else:
+        lum_o = out.astype(np.float32, copy=False)
+        c_sig = max(0.5, 0.7 * float(core_sigma))
+        core_vals = np.clip(gaussian_filter(out, sigma=(c_sig, c_sig)) * 1.30, 0.0, 1.0).astype(np.float32)
+
+    lum_pk = gaussian_filter(lum_o, sigma=max(0.6, 0.65 * float(core_sigma)))
+    ksize = max(5, int(round(float(core_sigma) * 4.0)) | 1)
+    is_peak = (lum_pk == maximum_filter(lum_pk, size=ksize)) & (lum_o > float(peak_threshold))
+    mask_pk = is_peak[..., np.newaxis] if out.ndim == 3 else is_peak
+    imp = np.where(mask_pk, core_vals, 0.0).astype(np.float32)
+
+    s1 = float(np.clip(core_sigma, 0.6, 4.0))
+    s2 = s1 * 1.9
+    sig1 = (s1, s1, 0.0) if out.ndim == 3 else (s1, s1)
+    sig2 = (s2, s2, 0.0) if out.ndim == 3 else (s2, s2)
+    g1 = gaussian_filter(imp, sigma=sig1) * (2.0 * np.pi * s1 * s1)
+    g2 = gaussian_filter(imp, sigma=sig2) * (2.0 * np.pi * s2 * s2)
+    stars_round = np.clip((0.85 * g1 + 0.15 * g2) * 0.90, 0.0, 1.0).astype(np.float32)
+
+    wr = w_round[..., np.newaxis] if out.ndim == 3 else w_round
+    res = out * (1.0 - wr) + stars_round * wr
+    att = 1.0 - float(np.clip(corner_attenuate, 0.0, 0.6)) * (w_edge ** 2)
+    res *= att[..., np.newaxis] if out.ndim == 3 else att
+    res = np.clip(res, 0.0, 1.0).astype(np.float32)
+
+    if starless is not None:
+        return recombine_stars(starless, res, star_strength=1.0)
+    return res
+
+
+def thin_faint_stars(
+    data: np.ndarray,
+    amount: float = 0.65,
+    magnitude_pivot: float = 0.18,
+    star_sensitivity: float = 2.8,
+    halo_radius: int = 3,
+) -> np.ndarray:
+    """Attenuate faint background carpet stars while keeping brighter constellation stars intact."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    amt = float(np.clip(amount, 0.0, 1.0))
+    if amt <= 1e-4:
+        return work.copy()
+
+    lum_in = work if work.ndim == 2 else (0.2126 * work[..., 0] + 0.7152 * work[..., 1] + 0.0722 * work[..., 2])
+    is_stars_layer = float(np.median(lum_in)) < 0.03
+    if not is_stars_layer:
+        starless, stars_work = separate_stars(work, sensitivity=star_sensitivity, halo_radius=halo_radius)
+    else:
+        starless, stars_work = None, work
+
+    lum_st = (
+        stars_work
+        if stars_work.ndim == 2
+        else (0.2126 * stars_work[..., 0] + 0.7152 * stars_work[..., 1] + 0.0722 * stars_work[..., 2]).astype(np.float32)
+    )
+    peak_mag = maximum_filter(gaussian_filter(lum_st, sigma=1.2), size=9)
+    low = max(0.02, float(magnitude_pivot) * 0.30)
+    span = max(0.05, float(magnitude_pivot) * 1.15)
+    t = np.clip((peak_mag - low) / span, 0.0, 1.0)
+    keep_w = ((1.0 - 0.90 * amt) + (0.90 * amt) * (t * t * (3.0 - 2.0 * t))).astype(np.float32)
+    kw = keep_w[..., np.newaxis] if stars_work.ndim == 3 else keep_w
+    thinned = np.clip(stars_work * kw, 0.0, 1.0).astype(np.float32)
+
+    if starless is not None:
+        return recombine_stars(starless, thinned, star_strength=1.0)
+    return thinned
 
 
 def mmt_denoise(

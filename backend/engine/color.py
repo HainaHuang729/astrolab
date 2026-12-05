@@ -582,6 +582,102 @@ def correct_magenta_stars(data: np.ndarray, amount: float = 0.75) -> np.ndarray:
     return np.clip(1.0 - fixed_inv, 0.0, 1.0).astype(np.float32)
 
 
+def widefield_defringe(
+    data: np.ndarray,
+    purple_strength: float = 0.85,
+    blue_compress: float = 0.70,
+    protect_ha: bool = True,
+    stars_only_mode: bool = False,
+) -> np.ndarray:
+    """Suppress wide-field f/1.8 purple/violet LoCA halos and electric-blue spherochromatism."""
+    _ensure_rgb(data, "广角去紫蓝边 (WidefieldDefringe)")
+    ps = float(np.clip(purple_strength, 0.0, 1.0))
+    bc = float(np.clip(blue_compress, 0.0, 1.0))
+    work = np.clip(data.astype(np.float32, copy=True), 0.0, 1.0)
+    if ps <= 1e-4 and bc <= 1e-4:
+        return work
+
+    r, g, b = work[..., 0], work[..., 1], work[..., 2]
+
+    if stars_only_mode:
+        if ps > 1e-4:
+            excess_m = np.maximum(0.0, np.minimum(r, b) - g)
+            b = np.maximum(0.0, b - 0.95 * ps * excess_m)
+            r = np.maximum(0.0, r - 0.85 * ps * excess_m)
+
+            violet_w = (
+                np.clip((b - g - 0.020) / 0.075, 0.0, 1.0)
+                * np.clip((r - 0.70 * g) / np.maximum(0.30 * g, 0.02), 0.0, 1.0)
+            ) * ps
+            nat_b = g + 0.18 * np.maximum(0.0, b - g)
+            b = b * (1.0 - 0.92 * violet_w) + np.minimum(b, nat_b) * (0.92 * violet_w)
+            r = r * (1.0 - 0.75 * violet_w) + np.minimum(r, g) * (0.75 * violet_w)
+
+        if bc > 1e-4:
+            rg_max = np.maximum(r, g)
+            b_exc = np.maximum(0.0, b - rg_max)
+            b_comp = rg_max + np.minimum(b_exc, 0.025) + (1.0 - 0.78 * bc) * np.maximum(0.0, b_exc - 0.025)
+            lum = (0.2126 * r + 0.7152 * g + 0.0722 * b).astype(np.float32)
+            blue_dot_w = (
+                np.clip((b - 1.22 * g - 0.025) / 0.08, 0.0, 1.0)
+                * np.clip((0.40 - lum) / 0.20, 0.0, 1.0)
+            ) * bc
+            b = b_comp * (1.0 - 0.75 * blue_dot_w) + lum * (0.75 * blue_dot_w)
+
+        return np.clip(np.stack([r, g, b], axis=-1), 0.0, 1.0).astype(np.float32)
+
+    ha_guard: np.ndarray | float = 1.0
+    if protect_ha:
+        from backend.engine.mask import create_ha_emission_mask
+
+        ha_guard = 1.0 - create_ha_emission_mask(work, pre_sigma=4.0, diffuse_sigma=10.0)
+
+    cmax = np.maximum(np.maximum(r, g), b)
+    cmin = np.minimum(np.minimum(r, g), b)
+    delta = cmax - cmin
+    sat = np.where(cmax > 1e-6, delta / np.maximum(cmax, 1e-6), 0.0)
+
+    h_raw = np.zeros_like(delta)
+    m_r = (cmax == r) & (delta > 1e-6)
+    m_g = (cmax == g) & (delta > 1e-6) & (~m_r)
+    m_b = (delta > 1e-6) & (~m_r) & (~m_g)
+    h_raw[m_r] = ((g[m_r] - b[m_r]) / delta[m_r]) % 6.0
+    h_raw[m_g] = ((b[m_g] - r[m_g]) / delta[m_g]) + 2.0
+    h_raw[m_b] = ((r[m_b] - g[m_b]) / delta[m_b]) + 4.0
+    h_deg = (h_raw * 60.0) % 360.0
+    lum = (0.2126 * r + 0.7152 * g + 0.0722 * b).astype(np.float32)
+
+    out = work.copy()
+    if ps > 1e-4:
+        h_lo = np.clip((h_deg - 235.0) / 14.0, 0.0, 1.0)
+        h_hi = np.clip((330.0 - h_deg) / 16.0, 0.0, 1.0)
+        sat_w = np.clip((sat - 0.13) / 0.17, 0.0, 1.0)
+        lum_w = np.clip((lum - 0.05) / 0.08, 0.0, 1.0)
+        pm = np.clip(h_lo * h_hi * sat_w * lum_w * ha_guard * ps, 0.0, 1.0)
+        pm3 = pm[..., np.newaxis]
+        out = out * (1.0 - 0.85 * pm3) + lum[..., np.newaxis] * (0.85 * pm3)
+        out[..., 2] = np.maximum(0.0, out[..., 2] - 0.30 * np.maximum(0.0, b - g) * pm)
+        out[..., 0] = np.maximum(0.0, out[..., 0] - 0.25 * np.maximum(0.0, r - g) * pm)
+
+        dip = np.maximum(0.0, np.minimum(out[..., 0], out[..., 2]) - out[..., 1])
+        dip_w = np.clip((dip - 0.025) / 0.055, 0.0, 1.0) * ha_guard * ps
+        out[..., 2] = np.maximum(0.0, out[..., 2] - 0.85 * dip * dip_w)
+        out[..., 0] = np.maximum(0.0, out[..., 0] - 0.75 * dip * dip_w)
+
+    if bc > 1e-4:
+        bh_lo = np.clip((h_deg - 190.0) / 14.0, 0.0, 1.0)
+        bh_hi = np.clip((246.0 - h_deg) / 14.0, 0.0, 1.0)
+        bsat_w = np.clip((sat - 0.26) / 0.22, 0.0, 1.0)
+        bexc_w = np.clip((b - np.maximum(r, g) - 0.040) / 0.080, 0.0, 1.0)
+        bm = np.clip(bh_lo * bh_hi * bsat_w * bexc_w * ha_guard * bc, 0.0, 1.0)
+        bm3 = bm[..., np.newaxis]
+        out = out * (1.0 - 0.60 * bm3) + lum[..., np.newaxis] * (0.60 * bm3)
+        b_ceil = np.maximum(r, g) + 0.030
+        out[..., 2] = out[..., 2] * (1.0 - 0.85 * bm) + np.minimum(out[..., 2], b_ceil) * (0.85 * bm)
+
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
 def dark_structure_enhance(
     data: np.ndarray,
     n_layers: int = 6,

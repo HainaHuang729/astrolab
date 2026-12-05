@@ -43,6 +43,17 @@ AUTO_PRESETS: dict[str, dict[str, Any]] = {
             {"op": "hdrmt", "label": "HDRMT 核心防过曝", "params": {"n_layers": 6, "iterations": 1, "lightness_only": True, "amount": 0.55}},
         ],
     },
+    "nightscape_milkyway": {
+        "name": "广域银河星野一键精修",
+        "steps": [
+            {"op": "gradient_correction", "label": "护地 GC 去光害", "params": {"scale": 4.0, "smoothness": 0.7, "structure_protection": 0.85, "protect_ground": True}},
+            {"op": "mas", "label": "MAS 自适应拉伸", "params": {"target_bg": 0.18, "aggressiveness": 0.60, "highlight_protect": 0.80, "color_preserve": 0.88}},
+            {"op": "widefield_defringe", "label": "广域星点去紫蓝边", "params": {"purple_strength": 0.85, "blue_compress": 0.70, "protect_ha": True, "stars_only_mode": False}},
+            {"op": "round_edge_stars", "label": "边缘星点彗差收圆", "params": {"strength": 0.80, "inner_radius": 0.55, "core_sigma": 1.2}},
+            {"op": "thin_faint_stars", "label": "暗碎星稀疏减星", "params": {"amount": 0.55, "magnitude_pivot": 0.18}},
+            {"op": "orton_dream_glow", "label": "Orton 双尺度电影柔光", "params": {"amount": 0.22, "radius_mid": 12.0, "radius_wide": 30.0, "star_bloom": 0.16}},
+        ],
+    },
 }
 
 

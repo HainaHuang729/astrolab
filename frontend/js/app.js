@@ -89,6 +89,7 @@ function buildCurrentLocalMaskSpec() {
       target: store.localSky.target,
       feather_px: store.localSky.feather_px,
       horizon_bias: store.localSky.horizon_bias,
+      refine_treeline: Boolean(store.localSky.refine_treeline),
     };
   }
   return {
@@ -154,6 +155,7 @@ function syncDocLocalMaskToStore(doc) {
       target: sp.target || "sky",
       feather_px: Number(sp.feather_px ?? 14),
       horizon_bias: Number(sp.horizon_bias ?? 0),
+      refine_treeline: Boolean(sp.refine_treeline ?? false),
     };
   }
 }
@@ -599,6 +601,7 @@ function selectProcess(pid) {
   store.activeProcessId = pid;
   store.workspaceTools[store.workspaceTab] = pid;
   store.roiMode = false;
+  store.gameMode = false;
   clearTimeout(livePreviewTimer);
   if (pid === "local_mask") {
     syncDocLocalMaskToStore(store.getActiveDoc());
@@ -1823,6 +1826,9 @@ function renderInspector() {
         </div>
         ${sliderField("lm-sky-feather", "地平线羽化过渡 (px)", 0, 60, 1, sk.feather_px, (v) => `${Math.round(v)} px`)}
         ${sliderField("lm-sky-bias", "地平线上下微调偏移", -0.25, 0.25, 0.01, sk.horizon_bias, (v) => v.toFixed(2))}
+        <div class="checkbox-row">
+          <label><input id="lm-sky-refine" type="checkbox" ${sk.refine_treeline ? "checked" : ""} /> sRGB 树冠轮廓精细抠图（防逆光灰边）</label>
+        </div>
       </div>
 
       <div class="checkbox-row">
@@ -1903,6 +1909,9 @@ function renderInspector() {
     document.getElementById("lm-sky-bias")?.addEventListener("input", (e) => {
       store.localSky.horizon_bias = parseFloat(e.target.value);
     });
+    document.getElementById("lm-sky-refine")?.addEventListener("change", (e) => {
+      store.localSky.refine_treeline = Boolean(e.target.checked);
+    });
 
     document.getElementById("lm-invert")?.addEventListener("change", () => {
       if (doc && doc.has_active_mask) applyCurrentLocalMask();
@@ -1946,6 +1955,7 @@ function renderInspector() {
         </select>
       </div>
       <div class="checkbox-row">
+        <label><input id="gc-protect-ground" type="checkbox" /> 保护地景（仅对天空采样去光害）</label>
         <label><input id="gc-bg-doc" type="checkbox" /> 输出提取的背景梯度图</label>
       </div>
       <div class="action-bar">
@@ -1961,6 +1971,7 @@ function renderInspector() {
         smoothness: parseFloat(document.getElementById("gc-smooth").value),
         structure_protection: parseFloat(document.getElementById("gc-prot").value),
         correction: document.getElementById("gc-corr").value,
+        protect_ground: document.getElementById("gc-protect-ground").checked,
         create_bg_model: document.getElementById("gc-bg-doc").checked,
       });
     });
@@ -2253,6 +2264,7 @@ function renderInspector() {
     body.innerHTML = `
       ${sliderField("sep-sens", "星点检测灵敏度 (σ, 越低抓越暗星)", 1.8, 7.0, 0.2, 3.5, (v) => v.toFixed(1))}
       ${sliderField("sep-rad", "星芒晕斑扩展半径 (px)", 1, 7, 1, 3)}
+      ${sliderField("sep-edge-rad", "边缘彗差扩大摘星半径 (px, 0=关闭)", 0, 12, 1, 0)}
       <div class="action-bar">
         <button id="btn-run-sep" class="btn btn-amber">分离 Starless + Stars</button>
       </div>
@@ -2265,6 +2277,7 @@ function renderInspector() {
       </div>`;
     bindSliderReadout("sep-sens", (v) => v.toFixed(1));
     bindSliderReadout("sep-rad");
+    bindSliderReadout("sep-edge-rad");
     bindSliderReadout("rec-str", (v) => v.toFixed(2));
     const slDoc = store.documents.find((d) => d.name.endsWith("_Starless"));
     const stDoc = store.documents.find((d) => d.name.endsWith("_Stars"));
@@ -2280,6 +2293,7 @@ function renderInspector() {
           doc_id: sourceId,
           sensitivity: parseFloat(document.getElementById("sep-sens").value),
           halo_radius: parseInt(document.getElementById("sep-rad").value, 10),
+          edge_halo_radius: parseInt(document.getElementById("sep-edge-rad").value, 10),
         },
         () => {
           // Stay on the source image so its pipeline progress stays visible;
@@ -3035,6 +3049,7 @@ function renderInspector() {
           <option value="star">StarMask (小波星点蒙版)</option>
           <option value="range">RangeSelection (亮度范围蒙版)</option>
           <option value="color">ColorMask (色相选区蒙版)</option>
+          <option value="sky_ground">SkyGround (天地/树冠遮罩)</option>
           <option value="game">GAME 几何椭圆蒙版</option>
           <option value="luminance">Luminance (亮度蒙版)</option>
         </select>
@@ -3054,6 +3069,7 @@ function renderInspector() {
           <label>目标色相预设</label>
           <select id="mk-hue-preset">
             <option value="red_ha">Ha 氢α 红 (0°)</option>
+            <option value="red_ha_diffuse">Ha 弥散红区 (防误染暖金)</option>
             <option value="gold_sii">SII / 琥珀金 (35°)</option>
             <option value="green">绿色通道 (120°)</option>
             <option value="cyan_oiii">OIII 青蓝 (195°)</option>
@@ -3065,6 +3081,20 @@ function renderInspector() {
         ${sliderField("mk-hue-center", "中心色相角 (°)", 0, 360, 5, 0)}
         ${sliderField("mk-hue-width", "色相容差宽度 (°)", 10, 120, 5, 35)}
         ${sliderField("mk-min-sat", "最低饱和度门限", 0.02, 0.6, 0.02, 0.12, (v) => v.toFixed(2))}
+      </div>
+      <div id="mask-sky-opts" class="hidden">
+        <div class="param-row">
+          <label>作用区域</label>
+          <select id="mk-sky-target">
+            <option value="sky">天空区域 (保护地景)</option>
+            <option value="ground">地景森林 (保护星空)</option>
+          </select>
+        </div>
+        ${sliderField("mk-sky-feather", "地平线羽化 (px)", 2, 48, 2, 12, (v) => `${Math.round(v)} px`)}
+        ${sliderField("mk-sky-bias", "地平线偏移", -0.25, 0.25, 0.02, 0.0, (v) => v.toFixed(2))}
+        <div class="checkbox-row">
+          <label><input id="mk-sky-refine" type="checkbox" checked /> sRGB 树冠精细抠图</label>
+        </div>
       </div>
       <div id="mask-game-opts" class="hidden">
         <div class="param-row">
@@ -3105,6 +3135,8 @@ function renderInspector() {
     bindSliderReadout("mk-min-sat", (v) => v.toFixed(2));
     bindSliderReadout("mk-game-angle");
     bindSliderReadout("mk-game-feather", (v) => v.toFixed(2));
+    bindSliderReadout("mk-sky-feather", (v) => `${Math.round(v)} px`);
+    bindSliderReadout("mk-sky-bias", (v) => v.toFixed(2));
     document.getElementById("mk-game-angle")?.addEventListener("input", (e) => {
       store.gameAngle = parseFloat(e.target.value);
     });
@@ -3116,6 +3148,7 @@ function renderInspector() {
       document.getElementById("mask-star-opts").classList.toggle("hidden", modeSel.value !== "star");
       document.getElementById("mask-range-opts").classList.toggle("hidden", modeSel.value !== "range");
       document.getElementById("mask-color-opts").classList.toggle("hidden", modeSel.value !== "color");
+      document.getElementById("mask-sky-opts").classList.toggle("hidden", modeSel.value !== "sky_ground");
       document.getElementById("mask-game-opts").classList.toggle("hidden", modeSel.value !== "game");
       store.gameMode = modeSel.value === "game";
       updateTopbarControls();
@@ -3154,6 +3187,10 @@ function renderInspector() {
         hue_center: parseFloat(document.getElementById("mk-hue-center").value),
         hue_width: parseFloat(document.getElementById("mk-hue-width").value),
         min_sat: parseFloat(document.getElementById("mk-min-sat").value),
+        sky_target: document.getElementById("mk-sky-target")?.value || "sky",
+        feather_px: parseFloat(document.getElementById("mk-sky-feather")?.value || 12),
+        horizon_bias: parseFloat(document.getElementById("mk-sky-bias")?.value || 0),
+        refine_treeline: Boolean(document.getElementById("mk-sky-refine")?.checked),
         game_mode: document.getElementById("mk-game-mode")?.value || "gradient",
         ellipses: ellipsesPayload,
         auto_attach: true,
@@ -3387,6 +3424,9 @@ function renderInspector() {
     const docChecks = store.documents.length
       ? store.documents.map((d) => `<label><input class="ss-doc-chk" type="checkbox" value="${d.id}" checked /> ${d.name} (${d.width}×${d.height})</label>`).join("")
       : `<div class="empty-hint">暂无工作区图像</div>`;
+    const docOpts = store.documents.length
+      ? store.documents.map((d) => `<option value="${d.id}">${d.name} (${d.width}×${d.height})</option>`).join("")
+      : `<option value="">暂无文档</option>`;
     body.innerHTML = `
       <div class="param-row">
         <label>上传三脚架固定机位星野序列帧 (≥2 张)</label>
@@ -3399,10 +3439,96 @@ function renderInspector() {
       <div class="action-bar">
         <button id="btn-demo-starscape" class="btn btn-cyan">运行 10 帧银河山脊双栈演示</button>
         <button id="btn-run-starscape" class="btn btn-amber">执行星野双栈</button>
+      </div>
+      <hr style="border-color:rgba(255,255,255,0.1);margin:12px 0;" />
+      <div style="font-size:12px;font-weight:600;margin-bottom:6px;">星野天地合成（树冠 sRGB 抠图 + 人物灯笼三帧）</div>
+      <div class="param-row-2">
+        <div><label>天空帧</label><select id="nc-sky-doc">${docOpts}</select></div>
+        <div><label>前景/森林帧</label><select id="nc-ground-doc">${docOpts}</select></div>
+      </div>
+      <div class="param-row">
+        <label>人物/灯笼补光帧（可选）</label>
+        <select id="nc-subject-doc"><option value="">无（仅双帧天地合成）</option>${store.documents.length ? docOpts : ""}</select>
+      </div>
+      ${sliderField("nc-canopy-clamp", "树冠天光溢色单调钳位", 0.0, 1.0, 0.05, 0.85, (v) => v.toFixed(2))}
+      ${sliderField("nc-forest-denoise", "暗部森林噪点清理", 0.0, 1.0, 0.05, 0.65, (v) => v.toFixed(2))}
+      ${sliderField("nc-horizon-veil", "近地平线连续大气薄雾", 0.0, 0.40, 0.02, 0.12, (v) => v.toFixed(2))}
+      ${sliderField("nc-pitch-offset", "竖直仰拍全景接片偏移 (px)", 0, 2400, 10, 0, (v) => `${Math.round(v)} px`)}
+      <div class="param-row">
+        <label>人物实景椭圆区域 cx,cy,rx,ry（留空仅下方 Lighten）</label>
+        <input id="nc-subject-ellipse" type="text" placeholder="如 0.50,0.80,0.06,0.12 或点击画布拖拽" />
+      </div>
+      <div class="action-bar">
+        <button id="btn-nc-pick-ellipse" type="button" class="btn btn-cyan">${store.gameMode ? "停止画布框选" : "画布拖拽框选人物"}</button>
+        <button id="btn-nc-clear-ellipse" type="button" class="btn btn-subtle">清除</button>
+        <button id="btn-run-nightscape-composite" class="btn btn-amber">执行天地合成</button>
       </div>`;
     bindSliderReadout("ss-feather", (v) => `${Math.round(v)} px`);
     bindSliderReadout("ss-bias", (v) => v.toFixed(2));
     bindSliderReadout("ss-sigma", (v) => v.toFixed(1));
+    bindSliderReadout("nc-canopy-clamp", (v) => v.toFixed(2));
+    bindSliderReadout("nc-forest-denoise", (v) => v.toFixed(2));
+    bindSliderReadout("nc-horizon-veil", (v) => v.toFixed(2));
+    bindSliderReadout("nc-pitch-offset", (v) => `${Math.round(v)} px`);
+    if (store.documents.length >= 2) {
+      document.getElementById("nc-ground-doc").selectedIndex = 1;
+    }
+    document.getElementById("btn-nc-pick-ellipse")?.addEventListener("click", (e) => {
+      store.gameMode = !store.gameMode;
+      if (store.gameMode) {
+        store.gameEllipses = [];
+        showToast("请在画布上按住左键拖拽框选人物区域");
+      }
+      e.target.textContent = store.gameMode ? "停止画布框选" : "画布拖拽框选人物";
+      updateTopbarControls();
+      viewport?.draw();
+    });
+    document.getElementById("btn-nc-clear-ellipse")?.addEventListener("click", () => {
+      store.gameMode = false;
+      store.gameEllipses = [];
+      const inp = document.getElementById("nc-subject-ellipse");
+      if (inp) inp.value = "";
+      const pickBtn = document.getElementById("btn-nc-pick-ellipse");
+      if (pickBtn) pickBtn.textContent = "画布拖拽框选人物";
+      updateTopbarControls();
+      viewport?.draw();
+    });
+    document.getElementById("btn-run-nightscape-composite").addEventListener("click", async (e) => {
+      const skyId = document.getElementById("nc-sky-doc").value;
+      const gndId = document.getElementById("nc-ground-doc").value;
+      const subjId = document.getElementById("nc-subject-doc").value || null;
+      if (!skyId || !gndId) return showToast("请先打开天空帧与地景帧文档", "warn");
+      const rawEll = (document.getElementById("nc-subject-ellipse").value || "").trim();
+      let subjectEllipse = null;
+      if (rawEll) {
+        const parts = rawEll.split(/[,，\s]+/).map(Number);
+        if (parts.length !== 4 || parts.some((v) => !Number.isFinite(v))) {
+          return showToast("人物椭圆格式应为 cx,cy,rx,ry，例如 0.50,0.80,0.06,0.12", "warn");
+        }
+        subjectEllipse = { cx: parts[0], cy: parts[1], rx: parts[2], ry: parts[3], feather: 0.25 };
+      }
+      e.target.disabled = true;
+      try {
+        const res = await api.nightscapeComposite({
+          sky_doc_id: skyId,
+          ground_doc_id: gndId,
+          subject_doc_id: subjId,
+          canopy_clamp: parseFloat(document.getElementById("nc-canopy-clamp").value),
+          forest_denoise: parseFloat(document.getElementById("nc-forest-denoise").value),
+          horizon_veil: parseFloat(document.getElementById("nc-horizon-veil").value),
+          pitch_offset: parseInt(document.getElementById("nc-pitch-offset").value, 10),
+          subject_ellipse: subjectEllipse,
+        });
+        store.upsertDocument(res.document);
+        store.activeDocId = res.document.id;
+        await refreshWorkspace(true);
+        showToast(`天地合成完成 · 接片偏移 ${res.composite_info.effective_pitch_offset}px`);
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        e.target.disabled = false;
+      }
+    });
     document.getElementById("btn-demo-starscape").addEventListener("click", async (e) => {
       e.target.disabled = true;
       try {
@@ -4647,6 +4773,14 @@ function initWorkflowAndRecipes() {
             { op: "dynamic_psf_deconv", label: "DynamicPSF 反卷积", params: { iterations: 8, deringing: 0.015 } },
             { op: "mas", label: "MAS 自适应拉伸", params: { target_bg: 0.18, aggressiveness: 0.65 } },
           ],
+          nightscape_milkyway: [
+            { op: "gradient_correction", label: "护地 GC 去光害", params: { scale: 4.0, smoothness: 0.7, structure_protection: 0.85, protect_ground: true } },
+            { op: "mas", label: "MAS 自适应拉伸", params: { target_bg: 0.18, aggressiveness: 0.60, highlight_protect: 0.80, color_preserve: 0.88 } },
+            { op: "widefield_defringe", label: "广域星点去紫蓝边", params: { purple_strength: 0.85, blue_compress: 0.70, protect_ha: true, stars_only_mode: false } },
+            { op: "round_edge_stars", label: "边缘星点彗差收圆", params: { strength: 0.80, inner_radius: 0.55, core_sigma: 1.2 } },
+            { op: "thin_faint_stars", label: "暗碎星稀疏减星", params: { amount: 0.55, magnitude_pivot: 0.18 } },
+            { op: "orton_dream_glow", label: "Orton 双尺度电影柔光", params: { amount: 0.22, radius_mid: 12.0, radius_wide: 30.0, star_bloom: 0.16 } },
+          ],
         };
         steps = presetMap[presetId] || [];
       }
@@ -5318,6 +5452,21 @@ async function bootstrap() {
     () => {
       const cnt = document.getElementById("mk-game-count");
       if (cnt) cnt.textContent = String(store.gameEllipses.length);
+      if (store.activeProcessId === "starscape_stack" && store.gameEllipses.length > 0) {
+        const activeDoc = store.getActiveDoc();
+        const ell = store.gameEllipses[store.gameEllipses.length - 1];
+        store.gameEllipses = [ell];
+        if (activeDoc && activeDoc.width > 0 && activeDoc.height > 0) {
+          const inp = document.getElementById("nc-subject-ellipse");
+          if (inp) {
+            const cx = Math.max(0, Math.min(1, ell.cx / activeDoc.width)).toFixed(3);
+            const cy = Math.max(0, Math.min(1, ell.cy / activeDoc.height)).toFixed(3);
+            const rx = Math.max(0.01, Math.min(0.5, ell.rx / activeDoc.width)).toFixed(3);
+            const ry = Math.max(0.01, Math.min(0.5, ell.ry / activeDoc.height)).toFixed(3);
+            inp.value = `${cx},${cy},${rx},${ry}`;
+          }
+        }
+      }
     },
     async (ix, iy) => {
       const doc = store.getActiveDoc();

@@ -597,3 +597,48 @@ def debanding_reduction(
         "banding_rms_after": round(float(np.mean(ras)), 6),
         "direction": dir_norm,
     }
+
+
+def orton_dream_glow(
+    data: np.ndarray,
+    amount: float = 0.25,
+    radius_mid: float = 12.0,
+    radius_wide: float = 32.0,
+    lum_threshold: float = 0.08,
+    star_bloom: float = 0.18,
+    bloom_desaturate: float = 0.65,
+) -> np.ndarray:
+    """Apply dual-scale dreamy Orton mist glow and desaturated highlight Pro-Mist bloom."""
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    amt = float(np.clip(amount, 0.0, 1.0))
+    sb = float(np.clip(star_bloom, 0.0, 1.0))
+    if amt <= 1e-4 and sb <= 1e-4:
+        return work.copy()
+
+    rm = float(max(1.0, radius_mid))
+    rw = float(max(rm + 1.0, radius_wide))
+    lum = _lum2d(work)
+    out = work.copy()
+
+    if amt > 1e-4:
+        glow_m = cv2.GaussianBlur(work, (0, 0), sigmaX=rm, sigmaY=rm)
+        glow_w = cv2.GaussianBlur(work, (0, 0), sigmaX=rw, sigmaY=rw)
+        dream_glow = (0.55 * glow_m + 0.45 * glow_w).astype(np.float32)
+        lum_gate = np.maximum(lum, _lum2d(dream_glow))
+        glow_alpha = (np.clip((lum_gate - float(lum_threshold)) / 0.34, 0.0, 1.0) * amt).astype(np.float32)
+        if work.ndim == 3:
+            glow_alpha = glow_alpha[..., np.newaxis]
+        screen_glow = 1.0 - (1.0 - work) * (1.0 - dream_glow)
+        out = np.clip(work * (1.0 - glow_alpha) + screen_glow * glow_alpha, 0.0, 1.0).astype(np.float32)
+
+    if sb > 1e-4:
+        hi = np.maximum(0.0, work - 0.55).astype(np.float32)
+        b_sig = max(2.0, rm * 0.6)
+        bloom = cv2.GaussianBlur(hi, (0, 0), sigmaX=b_sig, sigmaY=b_sig)
+        if bloom.ndim == 3:
+            bd = float(np.clip(bloom_desaturate, 0.0, 1.0))
+            lum_b = _lum2d(bloom)[..., np.newaxis]
+            bloom = ((1.0 - bd) * bloom + bd * lum_b).astype(np.float32)
+        out = np.clip(out + sb * bloom, 0.0, 1.0).astype(np.float32)
+
+    return out

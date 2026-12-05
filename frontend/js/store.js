@@ -43,7 +43,7 @@ export const store = {
   localMaskEditHandles: false,
   localGrad: { x1: 0.5, y1: 0.18, x2: 0.5, y2: 0.68, feather: 0.85 },
   localRadial: { cx: 0.5, cy: 0.5, rx: 0.30, ry: 0.24, angle_deg: 0, feather: 0.40 },
-  localSky: { target: "sky", feather_px: 14.0, horizon_bias: 0.0 },
+  localSky: { target: "sky", feather_px: 14.0, horizon_bias: 0.0, refine_treeline: false },
   // Multi-version virtual snapshot comparison state (v9.0)
   compareSnapshotId: null, // when set, enables Side-by-Side 1:1 Sync Snapshot review
   activeJob: null,

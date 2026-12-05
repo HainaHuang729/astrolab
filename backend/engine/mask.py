@@ -81,6 +81,36 @@ def create_range_mask(
     return np.clip(mask, 0.0, 1.0).astype(np.float32)
 
 
+def create_ha_emission_mask(
+    data: np.ndarray,
+    dust_reject: float = 0.90,
+    threshold: float = 0.015,
+    pre_sigma: float = 4.0,
+    diffuse_sigma: float = 10.0,
+    lum_floor: float = 0.10,
+) -> np.ndarray:
+    """Create a diffuse H-alpha emission mask that rejects warm golden Milky Way dust."""
+    if data.ndim == 2:
+        return create_luminance_mask(data)
+
+    work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
+    if pre_sigma > 0:
+        work = cv2.GaussianBlur(work, (0, 0), sigmaX=float(pre_sigma), sigmaY=float(pre_sigma))
+
+    r, g, b = work[..., 0], work[..., 1], work[..., 2]
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    rg_diff = r - g
+    gb_diff = np.maximum(0.0, g - b)
+    ha_exc = np.maximum(0.0, rg_diff - float(dust_reject) * gb_diff - float(threshold))
+    rb_ok = np.clip((r - b - 0.005) / 0.035, 0.0, 1.0)
+    lum_ok = np.clip((lum - float(lum_floor)) / 0.14, 0.0, 1.0)
+    ha_raw = (np.clip(ha_exc / 0.050, 0.0, 1.0) * rb_ok * lum_ok).astype(np.float32)
+
+    if diffuse_sigma > 0:
+        ha_raw = cv2.GaussianBlur(ha_raw, (0, 0), sigmaX=float(diffuse_sigma), sigmaY=float(diffuse_sigma))
+    return np.clip(ha_raw * 1.15, 0.0, 1.0).astype(np.float32)
+
+
 def create_color_mask(
     data: np.ndarray,
     hue_preset: str = "red_ha",
@@ -92,6 +122,12 @@ def create_color_mask(
     """Create a selective ColorMask by hue band & saturation threshold."""
     if data.ndim == 2:
         return create_luminance_mask(data)
+    if hue_preset == "red_ha_diffuse":
+        return create_ha_emission_mask(
+            data,
+            pre_sigma=max(1.5, float(blur_sigma) * 1.5),
+            diffuse_sigma=max(2.0, float(blur_sigma) * 4.0),
+        )
 
     presets = {
         "red_ha": (0.0, 35.0),
@@ -267,20 +303,18 @@ def create_radial_mask(
     return mask
 
 
-def create_sky_ground_mask(
-    data: np.ndarray,
-    target: str = "sky",
-    feather_px: float = 14.0,
-    horizon_bias: float = 0.0,
-    invert: bool = False,
-) -> tuple[np.ndarray, dict[str, Any]]:
-    """Semantic Sky-Ground segmentation via multi-cue horizon profile detection & feathered signed distance.
+def _linear_to_srgb(arr: np.ndarray) -> np.ndarray:
+    """Convert normalized linear data in [0, 1] to perceptual sRGB luminance."""
+    x = np.clip(arr.astype(np.float32, copy=False), 0.0, 1.0)
+    return np.where(
+        x <= 0.0031308,
+        12.92 * x,
+        1.055 * np.power(np.maximum(x, 1e-8), 1.0 / 2.4) - 0.055,
+    ).astype(np.float32)
 
-    Combines vertical luminance jump, local high-frequency ground/star-suppressed texture gradient,
-    and upper-sky reference similarity on a downsampled working grid, fits a smooth continuous
-    horizon curve y_h(x), and generates an exact-clamped feathered mask where pixels beyond
-    +/- feather_px are strictly 1.0 or 0.0.
-    """
+
+def _estimate_coarse_horizon(data: np.ndarray, horizon_bias: float = 0.0) -> np.ndarray:
+    """Estimate a smooth 1D horizon curve y_h(x) (W,) across columns."""
     h, w = data.shape[:2]
     scale = min(1.0, 512.0 / float(max(h, w, 1)))
     sw = max(32, int(round(w * scale)))
@@ -343,15 +377,145 @@ def create_sky_ground_mask(
     x_full = np.linspace(0.0, sw - 1.0, w, dtype=np.float32)
     x_sub = np.arange(sw, dtype=np.float32)
     horizon_full = np.interp(x_full, x_sub, hy_smooth) * (float(h) / float(sh))
+    return np.clip(horizon_full.astype(np.float32), 0.0, float(max(h - 1, 0)))
+
+
+def create_treeline_alpha_mask(
+    data: np.ndarray,
+    ridge_y: np.ndarray | None = None,
+    horizon_bias: float = 0.0,
+    low_frac: float = 0.025,
+    high_frac: float = 0.50,
+    feather_sigma: float = 0.8,
+    assume_linear: bool | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Perceptual sRGB treeline alpha matting for serrated silhouettes and backlit canopy gaps.
+
+    Computes local per-column sky/tree references in perceptual sRGB luminance so linear
+    backlit canopy bleed cannot leak into the foreground mask as opaque grey.
+    """
+    h, w = data.shape[:2]
+    lum_in = create_luminance_mask(data)
+    if assume_linear is None:
+        is_linear = bool(float(np.percentile(lum_in, 90)) < 0.16)
+    else:
+        is_linear = bool(assume_linear)
+
+    lum = _linear_to_srgb(lum_in) if is_linear else np.clip(lum_in, 0.0, 1.0).astype(np.float32)
+
+    if ridge_y is None:
+        ridge = _estimate_coarse_horizon(data, horizon_bias=horizon_bias)
+    else:
+        r_arr = np.asarray(ridge_y, dtype=np.float32).ravel()
+        if r_arr.size != w:
+            r_arr = np.interp(
+                np.linspace(0.0, max(r_arr.size - 1, 0), w, dtype=np.float32),
+                np.arange(r_arr.size, dtype=np.float32),
+                r_arr,
+            ).astype(np.float32)
+        ridge = np.clip(r_arr, 0.0, float(max(h - 1, 0)))
+
+    sw = min(w, 256)
+    lum_sub = cv2.resize(lum, (sw, h), interpolation=cv2.INTER_AREA) if sw < w else lum
+    x_sub = np.linspace(0.0, max(w - 1, 0), sw, dtype=np.float32)
+    ridge_sub = np.interp(x_sub, np.arange(w, dtype=np.float32), ridge)
+
+    sky_lo = max(4, int(round(0.03 * h)))
+    sky_hi = max(sky_lo + 6, int(round(0.14 * h)))
+    tree_lo = max(3, int(round(0.015 * h)))
+    tree_hi = max(tree_lo + 6, int(round(0.12 * h)))
+
+    fallback_sky = float(np.percentile(lum[: max(4, h // 4), :], 45))
+    fallback_tree = float(np.percentile(lum[max(0, (3 * h) // 4) :, :], 35))
+    sky_ref_sub = np.empty(sw, dtype=np.float32)
+    tree_ref_sub = np.empty(sw, dtype=np.float32)
+
+    for c in range(sw):
+        rc = float(ridge_sub[c])
+        sy0 = max(0, int(round(rc - sky_hi)))
+        sy1 = max(sy0 + 1, int(round(rc - sky_lo)))
+        sky_band = lum_sub[sy0:sy1, c]
+        sky_ref_sub[c] = float(np.percentile(sky_band, 45)) if sky_band.size >= 3 else fallback_sky
+
+        ty0 = min(h - 1, int(round(rc + tree_lo)))
+        ty1 = min(h, max(ty0 + 1, int(round(rc + tree_hi))))
+        tree_band = lum_sub[ty0:ty1, c]
+        tree_ref_sub[c] = float(np.percentile(tree_band, 35)) if tree_band.size >= 3 else fallback_tree
+
+    sig_col = max(2.0, sw * 0.04)
+    sky_ref_sub = cv2.GaussianBlur(sky_ref_sub.reshape(1, -1), (0, 0), sigmaX=sig_col).ravel()
+    tree_ref_sub = cv2.GaussianBlur(tree_ref_sub.reshape(1, -1), (0, 0), sigmaX=sig_col).ravel()
+
+    x_full = np.arange(w, dtype=np.float32)
+    sky_ref = np.interp(x_full, x_sub, sky_ref_sub).astype(np.float32)
+    tree_ref = np.interp(x_full, x_sub, tree_ref_sub).astype(np.float32)
+
+    contrast = np.maximum(sky_ref - tree_ref, 0.04)
+    lo = tree_ref + float(low_frac) * contrast
+    hi = np.maximum(tree_ref + float(high_frac) * contrast, lo + 1e-3)
+
+    u = np.clip((lum - lo[None, :]) / np.maximum(hi[None, :] - lo[None, :], 1e-4), 0.0, 1.0)
+    alpha = (u * u * (3.0 - 2.0 * u)).astype(np.float32)
 
     yy_full = np.arange(h, dtype=np.float32)[:, None]
-    signed_d = yy_full - horizon_full[None, :]  # negative = sky (above horizon), positive = ground
+    dy = yy_full - ridge[None, :]
+    m_up = max(12.0, 0.10 * h)
+    m_dn = max(16.0, 0.14 * h)
+    force_sky = np.clip((-dy - 0.55 * m_up) / max(0.45 * m_up, 1.0), 0.0, 1.0)
+    force_gnd = np.clip((dy - 0.55 * m_dn) / max(0.45 * m_dn, 1.0), 0.0, 1.0)
+    alpha = np.maximum(alpha, force_sky) * (1.0 - force_gnd)
 
+    if float(feather_sigma) > 0.05:
+        alpha = cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), sigmaX=float(feather_sigma))
+    alpha = np.clip(alpha, 0.0, 1.0).astype(np.float32)
+
+    info = {
+        "horizon_y_median_px": round(float(np.median(ridge)), 1),
+        "horizon_y_norm": round(float(np.median(ridge)) / max(float(h), 1.0), 4),
+        "sky_fraction": round(float(np.mean(alpha > 0.5)), 4),
+        "used_srgb_transfer": is_linear,
+        "low_frac": round(float(low_frac), 4),
+        "high_frac": round(float(high_frac), 4),
+        "feather_sigma": round(float(feather_sigma), 2),
+    }
+    return alpha, ridge, info
+
+
+def create_sky_ground_mask(
+    data: np.ndarray,
+    target: str = "sky",
+    feather_px: float = 14.0,
+    horizon_bias: float = 0.0,
+    invert: bool = False,
+    refine_treeline: bool = False,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Semantic Sky-Ground segmentation via multi-cue horizon profile detection & feathered signed distance.
+
+    Combines vertical luminance jump, local high-frequency ground/star-suppressed texture gradient,
+    and upper-sky reference similarity on a downsampled working grid, fits a smooth continuous
+    horizon curve y_h(x), and generates an exact-clamped feathered mask where pixels beyond
+    +/- feather_px are strictly 1.0 or 0.0.
+    """
+    h, _ = data.shape[:2]
+    horizon_full = _estimate_coarse_horizon(data, horizon_bias=horizon_bias)
     fw = max(0.5, float(feather_px))
-    u = np.clip((signed_d + fw) / (2.0 * fw), 0.0, 1.0)
-    smooth = u * u * (3.0 - 2.0 * u)
-    # sky_mask is exact 1.0 when signed_d <= -fw, exact 0.0 when signed_d >= +fw
-    sky_mask = np.where(signed_d <= -fw, 1.0, np.where(signed_d >= fw, 0.0, 1.0 - smooth)).astype(np.float32)
+
+    if refine_treeline:
+        f_sig = max(0.5, min(fw * 0.15, 2.5))
+        sky_mask, _, t_info = create_treeline_alpha_mask(
+            data,
+            ridge_y=horizon_full,
+            horizon_bias=horizon_bias,
+            feather_sigma=f_sig,
+        )
+    else:
+        yy_full = np.arange(h, dtype=np.float32)[:, None]
+        signed_d = yy_full - horizon_full[None, :]  # negative = sky (above horizon), positive = ground
+        u = np.clip((signed_d + fw) / (2.0 * fw), 0.0, 1.0)
+        smooth = u * u * (3.0 - 2.0 * u)
+        # sky_mask is exact 1.0 when signed_d <= -fw, exact 0.0 when signed_d >= +fw
+        sky_mask = np.where(signed_d <= -fw, 1.0, np.where(signed_d >= fw, 0.0, 1.0 - smooth)).astype(np.float32)
+        t_info = None
 
     want_ground = str(target).lower().strip() == "ground"
     eff_invert = want_ground ^ bool(invert)
@@ -360,13 +524,16 @@ def create_sky_ground_mask(
     else:
         out_mask = sky_mask
 
-    info = {
+    info: dict[str, Any] = {
         "target": "ground" if want_ground else "sky",
         "horizon_y_median_px": round(float(np.median(horizon_full)), 1),
         "horizon_y_norm": round(float(np.median(horizon_full)) / max(float(h), 1.0), 4),
         "sky_fraction": round(float(np.mean(sky_mask > 0.5)), 4),
         "feather_px": round(fw, 2),
     }
+    if t_info is not None:
+        info["refine_treeline"] = True
+        info["used_srgb_transfer"] = t_info["used_srgb_transfer"]
     return out_mask, info
 
 
@@ -421,6 +588,7 @@ def rasterize_mask_spec(
             feather_px=float(spec.get("feather_px", 14.0)),
             horizon_bias=float(spec.get("horizon_bias", 0.0)),
             invert=invert,
+            refine_treeline=bool(spec.get("refine_treeline", False)),
         )
         return m
     raise ValueError(f"不支持的参数化遮罩类型: {kind}")

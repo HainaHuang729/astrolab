@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from backend.engine.advanced import apply_defect_map, debanding_reduction, detect_linear_defects
+from backend.engine.advanced import apply_defect_map, debanding_reduction, detect_linear_defects, orton_dream_glow
 from backend.engine.background import abe, auto_background_samples, dbe, gradient_correction
 from backend.engine.bxt_lite import bxt_lite_deconvolution
 from backend.engine.bxt_radial import bxt_radial_continuous_deconvolution
@@ -34,6 +34,7 @@ from backend.engine.color import (
     selective_color_correction,
     spcc_calibrate,
     spfc_calibrate,
+    widefield_defringe,
 )
 from backend.engine.denoise_sharpen import (
     acdnr_denoise,
@@ -43,9 +44,11 @@ from backend.engine.denoise_sharpen import (
     morphological_transform,
     multiscale_tgv_denoise,
     rl_deconvolution,
+    round_edge_stars,
     spatially_variant_deconvolution,
     star_reduction,
     tgv_denoise,
+    thin_faint_stars,
     unsharp_mask,
 )
 from backend.engine.geometry import (
@@ -349,6 +352,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
                     {"value": "divide", "label": "除以暗角梯度"},
                 ],
             ),
+            ParamSpec("protect_ground", "保护地景（仅提取天空背景）", "bool", False),
         ],
         fn=_run_gc,
     ),
@@ -365,6 +369,7 @@ PROCESS_SPECS: list[ProcessSpec] = [
             ParamSpec("box_radius", "采样半径", "int", 12, 4, 40, 2),
             ParamSpec("tolerance", "暗背景容差 (MAD σ)", "float", 1.5, 0.5, 4.0, 0.1),
             ParamSpec("correction", "校正方式", "select", "subtract"),
+            ParamSpec("protect_ground", "保护地景（仅提取天空背景）", "bool", False),
         ],
         fn=_run_abe,
     ),
@@ -1257,6 +1262,78 @@ PROCESS_SPECS: list[ProcessSpec] = [
             ParamSpec("luminance_only", "仅锐化亮度通道", "bool", True),
         ],
         fn=lambda d, p: gpu_bxt_lite_deconv(d, **p),
+    ),
+    ProcessSpec(
+        id="widefield_defringe",
+        name="广角去紫/蓝边 (Defringe)",
+        category="背景与色彩 (线性)",
+        stage="nonlinear",
+        tier="basic",
+        tag="去紫蓝",
+        tip="抑制大光圈广角镜头星周的蓝紫/品红轴向色差与高饱和艳蓝球差晕，同时自动保护真实 Hα 红区与凉蓝夜空。",
+        custom_ui=False,
+        params=[
+            ParamSpec("purple_strength", "去紫/品红边强度", "float", 0.85, 0.0, 1.0, 0.05),
+            ParamSpec("blue_compress", "艳蓝球差晕压缩", "float", 0.70, 0.0, 1.0, 0.05),
+            ParamSpec("protect_ha", "自动保护 Hα 红区", "bool", True),
+            ParamSpec("stars_only_mode", "纯星点图层模式", "bool", False),
+        ],
+        fn=_wrap_simple(widefield_defringe),
+    ),
+    ProcessSpec(
+        id="round_edge_stars",
+        name="边角星点圆化 (EdgeRound)",
+        category="降噪、星云分离与锐化",
+        stage="nonlinear",
+        tier="basic",
+        tag="圆星",
+        tip="自动识别四边与四角彗差/像散拖尾，在星点质心重建对称圆形点源星像，不损伤中心星场。",
+        custom_ui=False,
+        params=[
+            ParamSpec("strength", "圆化替换强度", "float", 0.85, 0.0, 1.0, 0.05),
+            ParamSpec("inner_radius", "边缘起始半径", "float", 0.52, 0.2, 0.85, 0.02),
+            ParamSpec("core_sigma", "点源核半径 (px)", "float", 1.2, 0.6, 3.0, 0.1),
+            ParamSpec("peak_threshold", "星峰检测门限", "float", 0.04, 0.01, 0.20, 0.01),
+            ParamSpec("chromatic_clamp", "边缘色差钳制", "float", 0.85, 0.0, 1.0, 0.05),
+            ParamSpec("corner_attenuate", "最外角渐暗收敛", "float", 0.15, 0.0, 0.50, 0.02),
+        ],
+        fn=_wrap_simple(round_edge_stars),
+    ),
+    ProcessSpec(
+        id="thin_faint_stars",
+        name="按星等减星 (StarThin)",
+        category="降噪、星云分离与锐化",
+        stage="nonlinear",
+        tier="basic",
+        tag="减碎星",
+        tip="按局部星等峰值选择性压薄暗弱背景碎星，保留明亮主星与星座骨架，让银河星云更干净通透。",
+        custom_ui=False,
+        params=[
+            ParamSpec("amount", "暗星压薄强度", "float", 0.65, 0.0, 1.0, 0.05),
+            ParamSpec("magnitude_pivot", "亮暗星分界亮度", "float", 0.18, 0.05, 0.50, 0.01),
+            ParamSpec("star_sensitivity", "星点分离灵敏度 (σ)", "float", 2.8, 1.5, 6.0, 0.1),
+            ParamSpec("halo_radius", "星点抽取半径 (px)", "int", 3, 1, 6, 1),
+        ],
+        fn=_wrap_simple(thin_faint_stars),
+    ),
+    ProcessSpec(
+        id="orton_dream_glow",
+        name="Orton 梦幻柔光",
+        category="拉伸与动态范围",
+        stage="nonlinear",
+        tier="basic",
+        tag="柔光",
+        tip="双尺度 Screen 柔雾氛围叠加去色亮星 Pro-Mist 光晕，提升银河星野的通透朦胧感。",
+        custom_ui=False,
+        params=[
+            ParamSpec("amount", "Orton 柔光强度", "float", 0.25, 0.0, 0.80, 0.02),
+            ParamSpec("radius_mid", "中尺度柔光半径", "float", 12.0, 3.0, 40.0, 1.0),
+            ParamSpec("radius_wide", "宽尺度氛围半径", "float", 32.0, 10.0, 96.0, 2.0),
+            ParamSpec("lum_threshold", "柔光起始亮度阈值", "float", 0.08, 0.0, 0.40, 0.02),
+            ParamSpec("star_bloom", "亮星 Pro-Mist 溢光", "float", 0.18, 0.0, 0.60, 0.02),
+            ParamSpec("bloom_desaturate", "溢光去色度 (防蓝晕)", "float", 0.65, 0.0, 1.0, 0.05),
+        ],
+        fn=_wrap_simple(orton_dream_glow),
     ),
     ProcessSpec(
         id="stf_bake",

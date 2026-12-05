@@ -610,6 +610,13 @@ export const api = {
   starscapeStackDemo: () =>
     requestJSON("/api/v95/starscape/demo", { method: "POST" }),
 
+  nightscapeComposite: (payload) =>
+    requestJSON("/api/v95/nightscape/composite", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   listGaiaPacks: () => requestJSON("/api/v95/gaia-packs"),
 
   installGaiaPack: (packId, starCount = 1200) =>

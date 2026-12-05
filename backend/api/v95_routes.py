@@ -18,7 +18,7 @@ from backend.engine.lucky_imaging import (
     run_lucky_imaging_pipeline,
 )
 from backend.engine.palette_live import GaiaRegionalPackManager, mix_dynamic_narrowband
-from backend.engine.starscape_stack import run_sky_ground_dual_stack
+from backend.engine.starscape_stack import composite_nightscape, run_sky_ground_dual_stack
 from backend.engine.v95_benchmarks import run_v95_benchmark_checks
 from backend.state import workspace
 
@@ -59,6 +59,25 @@ class StarscapeDocsRequest(BaseModel):
     feather_px: float = 12.0
     horizon_bias: float = 0.0
     sigma_clip: float = 2.6
+
+
+class NightscapeCompositeRequest(BaseModel):
+    sky_doc_id: str
+    ground_doc_id: str
+    subject_doc_id: str | None = None
+    pitch_offset: int = Field(default=0, ge=0, le=6000)
+    horizon_bias: float = Field(default=0.0, ge=-0.5, le=0.5)
+    low_frac: float = Field(default=0.025, ge=0.0, le=0.35)
+    high_frac: float = Field(default=0.50, ge=0.10, le=0.95)
+    feather_sigma: float = Field(default=0.8, ge=0.0, le=5.0)
+    forest_denoise: float = Field(default=0.65, ge=0.0, le=1.0)
+    canopy_clamp: float = Field(default=0.85, ge=0.0, le=1.0)
+    horizon_veil: float = Field(default=0.12, ge=0.0, le=0.60)
+    subject_align: bool = True
+    subject_chroma_denoise: float = Field(default=0.60, ge=0.0, le=1.0)
+    subject_sharpen: float = Field(default=0.25, ge=0.0, le=1.5)
+    subject_ellipse: dict[str, float] | None = None
+    assume_linear: bool | None = None
 
 
 @router.post("/lucky/stack")
@@ -234,6 +253,42 @@ def run_starscape_dual_stack_demo() -> dict[str, Any]:
     info_clean = {k: v for k, v in info.items() if k not in ("sky_master", "ground_master", "sky_mask")}
     doc = workspace.create_document("MilkyWay_Starscape_DualStack.fits", fused, stf_enabled=True)
     return {"document": doc.summary(), "dual_stack_info": info_clean}
+
+
+@router.post("/nightscape/composite")
+def run_nightscape_composite(req: NightscapeCompositeRequest) -> dict[str, Any]:
+    sky_doc = workspace.get_doc(req.sky_doc_id)
+    ground_doc = workspace.get_doc(req.ground_doc_id)
+    subj_doc = workspace.get_doc(req.subject_doc_id) if req.subject_doc_id else None
+    try:
+        fused, info = composite_nightscape(
+            sky_doc.data,
+            ground_doc.data,
+            None if subj_doc is None else subj_doc.data,
+            pitch_offset=req.pitch_offset,
+            horizon_bias=req.horizon_bias,
+            low_frac=req.low_frac,
+            high_frac=req.high_frac,
+            feather_sigma=req.feather_sigma,
+            forest_denoise=req.forest_denoise,
+            canopy_clamp=req.canopy_clamp,
+            horizon_veil=req.horizon_veil,
+            subject_align=req.subject_align,
+            subject_chroma_denoise=req.subject_chroma_denoise,
+            subject_sharpen=req.subject_sharpen,
+            subject_ellipse=req.subject_ellipse,
+            assume_linear=req.assume_linear,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    doc = workspace.create_document(
+        name="Nightscape_Composite.fits",
+        data=fused,
+        header={"OBJECT": "NightscapeComposite"},
+        stf_enabled=bool(sky_doc.stf_enabled),
+    )
+    return {"document": doc.summary(), "composite_info": info}
 
 
 @router.post("/palette/mix")

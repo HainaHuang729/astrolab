@@ -90,6 +90,7 @@ class ABERequest(BaseModel):
     box_radius: int = Field(default=12, ge=4, le=64)
     tolerance: float = Field(default=1.5, ge=0.2, le=6.0)
     correction: str = "subtract"
+    protect_ground: bool = False
     create_bg_model: bool = False
 
 
@@ -99,6 +100,7 @@ class DBEAutoRequest(BaseModel):
     grid_y: int = Field(default=6, ge=3, le=16)
     box_radius: int = Field(default=12, ge=4, le=64)
     tolerance: float = Field(default=1.5, ge=0.2, le=6.0)
+    protect_ground: bool = False
 
 
 class DBERequest(BaseModel):
@@ -118,6 +120,7 @@ class GCRequest(BaseModel):
     smoothness: float = Field(default=0.6, ge=0.05, le=4.0)
     structure_protection: float = Field(default=0.8, ge=0.1, le=1.5)
     correction: str = "subtract"
+    protect_ground: bool = False
     create_bg_model: bool = False
 
 
@@ -269,6 +272,7 @@ class MaskCreateRequest(BaseModel):
     sky_target: str = "sky"
     feather_px: float = 14.0
     horizon_bias: float = 0.0
+    refine_treeline: bool = False
     auto_attach: bool = True
 
 
@@ -317,6 +321,7 @@ class StarSeparateRequest(BaseModel):
     doc_id: str
     sensitivity: float = Field(default=3.5, ge=1.5, le=8.0)
     halo_radius: int = Field(default=3, ge=1, le=8)
+    edge_halo_radius: int = Field(default=0, ge=0, le=12)
 
 
 class StarRecombineRequest(BaseModel):
@@ -339,7 +344,9 @@ class RecipeRunRequest(BaseModel):
 @router.post("/abe")
 def run_abe(req: ABERequest) -> dict[str, Any]:
     doc = _doc(req.doc_id)
-    out, model = abe(doc.data, req.degree, req.box_radius, req.tolerance, req.correction)
+    out, model = abe(
+        doc.data, req.degree, req.box_radius, req.tolerance, req.correction, protect_ground=req.protect_ground
+    )
     created = []
     if req.create_bg_model:
         bg_doc = workspace.create_document(f"{doc.name}_ABE_BG", model, stf_enabled=True)
@@ -353,7 +360,7 @@ def run_abe(req: ABERequest) -> dict[str, Any]:
 def run_dbe_auto_samples(req: DBEAutoRequest) -> dict[str, Any]:
     doc = _doc(req.doc_id)
     samples = auto_background_samples(
-        doc.data, req.grid_x, req.grid_y, req.box_radius, req.tolerance
+        doc.data, req.grid_x, req.grid_y, req.box_radius, req.tolerance, protect_ground=req.protect_ground
     )
     return {"samples": samples}
 
@@ -392,7 +399,7 @@ def run_dbe(req: DBERequest) -> dict[str, Any]:
 def run_gradient_correction(req: GCRequest) -> dict[str, Any]:
     doc = _doc(req.doc_id)
     out, model = gradient_correction(
-        doc.data, req.scale, req.smoothness, req.structure_protection, req.correction
+        doc.data, req.scale, req.smoothness, req.structure_protection, req.correction, protect_ground=req.protect_ground
     )
     created = []
     if req.create_bg_model:
@@ -651,6 +658,7 @@ def run_local_mask_attach(req: LocalMaskSpecRequest) -> dict[str, Any]:
                 feather_px=float(req.spec.get("feather_px", 14.0)),
                 horizon_bias=float(req.spec.get("horizon_bias", 0.0)),
                 invert=bool(req.spec.get("invert", False)),
+                refine_treeline=bool(req.spec.get("refine_treeline", False)),
             )
             mask_info.update(s_info)
         else:
@@ -726,6 +734,7 @@ def run_mask_create(req: MaskCreateRequest) -> dict[str, Any]:
             feather_px=req.feather_px,
             horizon_bias=req.horizon_bias,
             invert=req.invert,
+            refine_treeline=req.refine_treeline,
         )
         mask_info.update(sg_info)
         suffix = f"SkyMask_{target}"
@@ -807,7 +816,7 @@ def run_star_reduction(req: StarReduceRequest) -> dict[str, Any]:
 @router.post("/star-separate")
 def run_star_separate(req: StarSeparateRequest) -> dict[str, Any]:
     doc = _doc(req.doc_id)
-    starless, stars = separate_stars(doc.data, req.sensitivity, req.halo_radius)
+    starless, stars = separate_stars(doc.data, req.sensitivity, req.halo_radius, req.edge_halo_radius)
     base = doc.name.rsplit(".", 1)[0]
     d_starless = workspace.create_document(
         f"{base}_Starless", starless, header=dict(doc.header), stf_enabled=doc.stf_enabled

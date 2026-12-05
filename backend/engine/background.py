@@ -78,22 +78,46 @@ def _sample_box_values(data: np.ndarray, samples: list[dict[str, Any]], default_
     return np.asarray(pts, dtype=np.float64), np.asarray(vals, dtype=np.float64)
 
 
+def _resolve_sky_mask(
+    data: np.ndarray,
+    sky_mask: np.ndarray | None,
+    protect_ground: bool,
+) -> np.ndarray | None:
+    if sky_mask is not None:
+        return np.clip(sky_mask.astype(np.float32, copy=False), 0.0, 1.0)
+    if protect_ground:
+        from backend.engine.mask import create_sky_ground_mask
+
+        sm, _ = create_sky_ground_mask(data, target="sky", feather_px=12.0, refine_treeline=True)
+        return np.clip(sm.astype(np.float32, copy=False), 0.0, 1.0)
+    return None
+
+
 def auto_background_samples(
     data: np.ndarray,
     grid_x: int = 8,
     grid_y: int = 6,
     box_radius: int = 12,
     tolerance: float = 1.5,
+    *,
+    sky_mask: np.ndarray | None = None,
+    protect_ground: bool = False,
 ) -> list[dict[str, Any]]:
-    """Place a grid of samples and discard boxes sitting on bright nebula/stars."""
+    """Place a grid of samples and discard boxes sitting on bright nebula/stars or foreground ground."""
     h, w = data.shape[:2]
     lum = (
         data
         if data.ndim == 2
         else (0.2126 * data[..., 0] + 0.7152 * data[..., 1] + 0.0722 * data[..., 2])
     )
-    g_med = float(np.median(lum))
-    g_mad = max(float(np.median(np.abs(lum - g_med))) * 1.4826, 1e-5)
+    sm = _resolve_sky_mask(data, sky_mask, protect_ground)
+    if sm is not None and int(np.sum(sm > 0.75)) >= 32:
+        sky_vals = lum[sm > 0.75]
+        g_med = float(np.median(sky_vals))
+        g_mad = max(float(np.median(np.abs(sky_vals - g_med))) * 1.4826, 1e-5)
+    else:
+        g_med = float(np.median(lum))
+        g_mad = max(float(np.median(np.abs(lum - g_med))) * 1.4826, 1e-5)
     limit = g_med + float(tolerance) * g_mad
 
     r = max(4, min(box_radius, min(h, w) // 16))
@@ -101,43 +125,55 @@ def auto_background_samples(
     ys = np.linspace(r + 8, max(r + 9, h - r - 8), max(2, grid_y), dtype=int)
 
     candidates: list[tuple[float, int, int]] = []
+    all_sky_boxes: list[tuple[float, int, int]] = []
     all_boxes: list[tuple[float, int, int]] = []
     for cy in ys:
         for cx in xs:
-            patch = lum[max(0, cy - r) : min(h, cy + r + 1), max(0, cx - r) : min(w, cx + r + 1)]
+            y0, y1 = max(0, cy - r), min(h, cy + r + 1)
+            x0, x1 = max(0, cx - r), min(w, cx + r + 1)
+            patch = lum[y0:y1, x0:x1]
             p_med = float(np.median(patch))
             all_boxes.append((p_med, int(cx), int(cy)))
+            if sm is not None and float(np.mean(sm[y0:y1, x0:x1])) < 0.85:
+                continue
+            all_sky_boxes.append((p_med, int(cx), int(cy)))
             if p_med <= limit:
                 candidates.append((p_med, int(cx), int(cy)))
 
     if len(candidates) < 6:
-        # Fall back to darkest 40% of grid boxes if tolerance was tight
-        all_boxes.sort(key=lambda item: item[0])
-        candidates = all_boxes[: max(6, len(all_boxes) // 2)]
+        pool = all_sky_boxes if len(all_sky_boxes) >= 3 else all_boxes
+        pool.sort(key=lambda item: item[0])
+        candidates = pool[: max(6, len(pool) // 2)]
 
     return [{"x": cx, "y": cy, "radius": int(r)} for _, cx, cy in candidates]
 
 
-def _apply_bg_correction(data: np.ndarray, model: np.ndarray, correction: str) -> np.ndarray:
+def _apply_bg_correction(
+    data: np.ndarray,
+    model: np.ndarray,
+    correction: str,
+    valid_mask: np.ndarray | None = None,
+) -> np.ndarray:
+    use_vm = valid_mask is not None and int(np.sum(valid_mask)) >= 16
     if correction == "divide":
         out = np.empty_like(data, dtype=np.float32)
         if data.ndim == 2:
-            med = float(np.median(model))
+            med = float(np.median(model[valid_mask] if use_vm else model))
             out = (data / np.maximum(model, 1e-5)) * med
         else:
             for c in range(3):
-                med = float(np.median(model[..., c]))
+                med = float(np.median(model[..., c][valid_mask] if use_vm else model[..., c]))
                 out[..., c] = (data[..., c] / np.maximum(model[..., c], 1e-5)) * med
         return np.clip(out, 0.0, 1.0).astype(np.float32)
 
     # Subtract model while preserving original median pedestal per channel
     out = np.empty_like(data, dtype=np.float32)
     if data.ndim == 2:
-        med = float(np.median(model))
+        med = float(np.median(model[valid_mask] if use_vm else model))
         out = data - model + med
     else:
         for c in range(3):
-            med = float(np.median(model[..., c]))
+            med = float(np.median(model[..., c][valid_mask] if use_vm else model[..., c]))
             out[..., c] = data[..., c] - model[..., c] + med
     return np.clip(out, 0.0, 1.0).astype(np.float32)
 
@@ -148,11 +184,17 @@ def abe(
     box_radius: int = 12,
     tolerance: float = 1.5,
     correction: str = "subtract",
+    *,
+    sky_mask: np.ndarray | None = None,
+    protect_ground: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Automatic Background Extraction via auto-sampling and 2D polynomial fit."""
     h, w = data.shape[:2]
     deg = max(1, min(4, int(degree)))
-    samples = auto_background_samples(data, grid_x=9, grid_y=7, box_radius=box_radius, tolerance=tolerance)
+    sm = _resolve_sky_mask(data, sky_mask, protect_ground)
+    samples = auto_background_samples(
+        data, grid_x=9, grid_y=7, box_radius=box_radius, tolerance=tolerance, sky_mask=sm
+    )
     pts, vals = _sample_box_values(data, samples, box_radius)
 
     if data.ndim == 2:
@@ -161,7 +203,12 @@ def abe(
         model = np.empty_like(data, dtype=np.float32)
         for c in range(3):
             model[..., c] = _fit_poly_surface(pts, vals[:, c], w, h, deg)
-    return _apply_bg_correction(data, model, correction), np.clip(model, 0.0, 1.0)
+    valid_sky = (sm > 0.75) if sm is not None else None
+    corrected = _apply_bg_correction(data, model, correction, valid_mask=valid_sky)
+    if sm is not None:
+        w_blend = sm[..., None] if data.ndim == 3 else sm
+        corrected = np.clip(data.astype(np.float32, copy=False) * (1.0 - w_blend) + corrected * w_blend, 0.0, 1.0).astype(np.float32)
+    return corrected, np.clip(model, 0.0, 1.0)
 
 
 def dbe(
@@ -172,6 +219,8 @@ def dbe(
     method: str = "tps",
     poly_degree: int = 2,
     correction: str = "subtract",
+    *,
+    valid_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Dynamic Background Extraction using user/auto samples and Thin Plate Spline or polynomial fit."""
     h, w = data.shape[:2]
@@ -207,7 +256,7 @@ def dbe(
         for c in range(3):
             model[..., c] = build_channel_surface(vals[:, c])
 
-    return _apply_bg_correction(data, model, correction), np.clip(model, 0.0, 1.0)
+    return _apply_bg_correction(data, model, correction, valid_mask=valid_mask), np.clip(model, 0.0, 1.0)
 
 
 def gradient_correction(
@@ -216,6 +265,9 @@ def gradient_correction(
     smoothness: float = 0.6,
     structure_protection: float = 0.8,
     correction: str = "subtract",
+    *,
+    sky_mask: np.ndarray | None = None,
+    protect_ground: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Modern structure-aware automatic GradientCorrection (PixInsight 1.8.9-2+/1.9.x style)."""
     from backend.engine.denoise_sharpen import atrous_b3_decompose
@@ -226,29 +278,37 @@ def gradient_correction(
         if data.ndim == 2
         else (0.2126 * data[..., 0] + 0.7152 * data[..., 1] + 0.0722 * data[..., 2]).astype(np.float32)
     )
+    sm = _resolve_sky_mask(data, sky_mask, protect_ground)
+    sky_eval = (sm > 0.75) if sm is not None and int(np.sum(sm > 0.75)) >= 32 else None
+
     # Use multiscale wavelet structure map to avoid placing samples on stars or bright nebula cores
     details, residual = atrous_b3_decompose(lum, n_layers=5)
     struct_energy = np.maximum(details[0], 0.0) + np.maximum(details[1], 0.0) + np.maximum(details[2], 0.0)
-    s_med = float(np.median(struct_energy))
-    s_mad = max(float(np.median(np.abs(struct_energy - s_med))) * 1.4826, 1e-6)
+    se_ref = struct_energy[sky_eval] if sky_eval is not None else struct_energy
+    s_med = float(np.median(se_ref))
+    s_mad = max(float(np.median(np.abs(se_ref - s_med))) * 1.4826, 1e-6)
     prot = float(np.clip(structure_protection, 0.1, 1.5))
     struct_mask = struct_energy > (s_med + (3.2 - 1.5 * min(prot, 1.2)) * s_mad)
 
     # Also mask high-residual diffuse cores above background
-    res_med = float(np.median(residual))
-    res_mad = max(float(np.median(np.abs(residual - res_med))) * 1.4826, 1e-5)
+    res_ref = residual[sky_eval] if sky_eval is not None else residual
+    res_med = float(np.median(res_ref))
+    res_mad = max(float(np.median(np.abs(res_ref - res_med))) * 1.4826, 1e-5)
     struct_mask |= residual > (res_med + (2.5 - 1.0 * min(prot, 1.2)) * res_mad)
 
     dil_r = max(3, int(round(8 * prot)))
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * dil_r + 1, 2 * dil_r + 1))
     struct_mask = cv2.dilate(struct_mask.astype(np.uint8), kernel) > 0
+    if sm is not None:
+        struct_mask |= (sm < 0.85)
 
     box_r = max(6, min(20, min(h, w) // 24))
     xs = np.linspace(box_r + 6, max(box_r + 7, w - box_r - 6), 12, dtype=int)
     ys = np.linspace(box_r + 6, max(box_r + 7, h - box_r - 6), 9, dtype=int)
 
     samples: list[dict[str, Any]] = []
-    fallback: list[tuple[float, int, int]] = []
+    fallback_sky: list[tuple[float, int, int]] = []
+    fallback_all: list[tuple[float, int, int]] = []
     for cy in ys:
         for cx in xs:
             x0, x1 = max(0, cx - box_r), min(w, cx + box_r + 1)
@@ -256,20 +316,30 @@ def gradient_correction(
             patch_mask = struct_mask[y0:y1, x0:x1]
             patch_lum = lum[y0:y1, x0:x1]
             frac_struct = float(np.mean(patch_mask))
-            fallback.append((float(np.median(patch_lum)), int(cx), int(cy)))
-            if frac_struct < 0.35:
-                samples.append({"x": int(cx), "y": int(cy), "radius": box_r})
+            in_sky = (sm is None) or (float(np.mean(sm[y0:y1, x0:x1])) >= 0.85)
+            item = (float(np.median(patch_lum)), int(cx), int(cy))
+            fallback_all.append(item)
+            if in_sky:
+                fallback_sky.append(item)
+                if frac_struct < 0.35:
+                    samples.append({"x": int(cx), "y": int(cy), "radius": box_r})
 
     if len(samples) < 8:
-        fallback.sort(key=lambda item: item[0])
-        samples = [{"x": cx, "y": cy, "radius": box_r} for _, cx, cy in fallback[:18]]
+        pool = fallback_sky if len(fallback_sky) >= 6 else fallback_all
+        pool.sort(key=lambda item: item[0])
+        samples = [{"x": cx, "y": cy, "radius": box_r} for _, cx, cy in pool[:18]]
 
     eff_smooth = max(0.05, float(smoothness)) * max(0.5, float(scale) / 3.0)
-    return dbe(
+    corrected, model = dbe(
         data,
         samples=samples,
         sample_radius=box_r,
         smoothing=eff_smooth,
         method="tps",
         correction=correction,
+        valid_mask=sky_eval,
     )
+    if sm is not None:
+        w_blend = sm[..., None] if data.ndim == 3 else sm
+        corrected = np.clip(data.astype(np.float32, copy=False) * (1.0 - w_blend) + corrected * w_blend, 0.0, 1.0).astype(np.float32)
+    return corrected, model

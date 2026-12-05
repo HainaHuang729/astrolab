@@ -21,7 +21,13 @@ import numpy as np
 from scipy.ndimage import median_filter
 from scipy.spatial import cKDTree
 
+from backend.engine.denoise_sharpen import acdnr_denoise
 from backend.engine.jobs import check_cancel, report_job_progress
+from backend.engine.mask import (
+    _estimate_coarse_horizon,
+    create_radial_mask,
+    create_treeline_alpha_mask,
+)
 
 
 def _to_lum(img: np.ndarray) -> np.ndarray:
@@ -439,4 +445,428 @@ def run_sky_ground_dual_stack(
         "sky_mask": eff_sky_mask,
     }
     report_job_progress(1.0, "星野地景双栈融合完成", f"星空偏心率 {ecc_stacked:.3f}")
+    return fused, info
+
+
+def _parabolic_peak_offset(v_minus: float, v_zero: float, v_plus: float) -> float:
+    """Subpixel 1D peak offset around a discrete local maximum."""
+    denom = 2.0 * (v_minus - 2.0 * v_zero + v_plus)
+    if denom >= -1e-8:
+        return 0.0
+    return float(np.clip((v_minus - v_plus) / denom, -0.5, 0.5))
+
+
+def align_ground_frame(
+    ref_fg: np.ndarray,
+    mov_fg: np.ndarray,
+    band_y_start: float = 0.72,
+    band_y_end: float = 0.92,
+    max_shift_px: float = 40.0,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Ground-locked subpixel translation alignment using only the stationary lower ground band.
+
+    Ignores upper-canopy wind sway by restricting FFT phase correlation to [band_y_start..band_y_end].
+    Skips interpolation entirely when the estimated shift is below 0.35 px.
+    """
+    h, w = ref_fg.shape[:2]
+    if mov_fg.shape[:2] != (h, w):
+        raise ValueError("参考地景帧与待对齐前景帧尺寸不一致")
+
+    y0 = int(np.clip(round(float(band_y_start) * h), 0, max(h - 16, 0)))
+    y1 = int(np.clip(round(float(band_y_end) * h), y0 + 16, h))
+    x0 = int(np.clip(round(0.08 * w), 0, max(w - 16, 0)))
+    x1 = int(np.clip(round(0.92 * w), x0 + 16, w))
+
+    ref_roi = _to_lum(ref_fg[y0:y1, x0:x1])
+    mov_roi = _to_lum(mov_fg[y0:y1, x0:x1])
+    rh, rw = ref_roi.shape
+
+    ref_hp = ref_roi - cv2.GaussianBlur(ref_roi, (0, 0), sigmaX=3.0)
+    mov_hp = mov_roi - cv2.GaussianBlur(mov_roi, (0, 0), sigmaX=3.0)
+    win = np.outer(np.hanning(rh), np.hanning(rw)).astype(np.float32)
+
+    f_ref = np.fft.rfft2(ref_hp * win)
+    f_mov = np.fft.rfft2(mov_hp * win)
+    cross = f_mov * np.conj(f_ref)
+    max_mag = float(np.max(np.abs(cross)))
+    if max_mag <= 1e-12:
+        return mov_fg.astype(np.float32, copy=True), {
+            "shift_x_px": 0.0,
+            "shift_y_px": 0.0,
+            "skipped_warp": True,
+            "band_y": [y0, y1],
+        }
+    cross /= np.maximum(np.abs(cross), max_mag * 1e-3 + 1e-10)
+    corr = np.fft.irfft2(cross, s=(rh, rw))
+
+    peak_idx = int(np.argmax(corr))
+    py, px = divmod(peak_idx, rw)
+    sy = float(py - rh if py > rh // 2 else py) + _parabolic_peak_offset(
+        float(corr[(py - 1) % rh, px]),
+        float(corr[py, px]),
+        float(corr[(py + 1) % rh, px]),
+    )
+    sx = float(px - rw if px > rw // 2 else px) + _parabolic_peak_offset(
+        float(corr[py, (px - 1) % rw]),
+        float(corr[py, px]),
+        float(corr[py, (px + 1) % rw]),
+    )
+
+    lim = max(1.0, float(max_shift_px))
+    tx = float(np.clip(-sx, -lim, lim))
+    ty = float(np.clip(-sy, -lim, lim))
+
+    if abs(tx) < 0.35 and abs(ty) < 0.35:
+        return mov_fg.astype(np.float32, copy=True), {
+            "shift_x_px": round(tx, 3),
+            "shift_y_px": round(ty, 3),
+            "skipped_warp": True,
+            "band_y": [y0, y1],
+        }
+
+    m_trans = np.array([[1.0, 0.0, tx], [0.0, 1.0, ty]], dtype=np.float32)
+    aligned = cv2.warpAffine(
+        mov_fg.astype(np.float32, copy=False),
+        m_trans,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REFLECT_101,
+    )
+    return np.clip(aligned.astype(np.float32), 0.0, 1.0), {
+        "shift_x_px": round(tx, 3),
+        "shift_y_px": round(ty, 3),
+        "skipped_warp": False,
+        "band_y": [y0, y1],
+    }
+
+
+def _match_channels(mask_2d: np.ndarray, ref_arr: np.ndarray) -> np.ndarray:
+    return mask_2d[..., None] if ref_arr.ndim == 3 else mask_2d
+
+
+def clean_shadowed_forest_and_canopy(
+    fg: np.ndarray,
+    sky_mask: np.ndarray,
+    ridge_y: np.ndarray,
+    forest_denoise: float = 0.65,
+    canopy_clamp: float = 0.85,
+    canopy_headroom: float = 0.12,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Clean shadowed forest noise and monotonically clamp backlit canopy sky-bleed.
+
+    Uses smooth per-column canopy dark references and downward `np.minimum` clamping instead
+    of unstable division deconvolutions so semi-transparent pine needles stay clean with zero rings.
+    """
+    fg_f = np.clip(fg.astype(np.float32, copy=True), 0.0, 1.0)
+    h, w = fg_f.shape[:2]
+    m_sky = np.clip(sky_mask.astype(np.float32, copy=False), 0.0, 1.0)
+
+    sw = min(w, 256)
+    x_sub = np.linspace(0.0, max(w - 1, 0), sw, dtype=np.float32)
+    ridge_sub = np.interp(x_sub, np.arange(w, dtype=np.float32), ridge_y.astype(np.float32))
+    fg_sub = cv2.resize(fg_f, (sw, h), interpolation=cv2.INTER_AREA) if sw < w else fg_f
+    m_sub = cv2.resize(m_sky, (sw, h), interpolation=cv2.INTER_AREA) if sw < w else m_sky
+
+    tree_lo = max(3, int(round(0.015 * h)))
+    tree_hi = max(tree_lo + 6, int(round(0.14 * h)))
+    gnd_lo = max(0, int(round(0.70 * h)))
+    if fg_f.ndim == 3:
+        fallback_base = np.percentile(fg_sub[gnd_lo:, :, :], 35, axis=(0, 1)).astype(np.float32)
+        base_sub = np.empty((sw, fg_f.shape[2]), dtype=np.float32)
+    else:
+        fallback_base = np.float32(np.percentile(fg_sub[gnd_lo:, :], 35))
+        base_sub = np.empty((sw,), dtype=np.float32)
+
+    for c in range(sw):
+        rc = float(ridge_sub[c])
+        ty0 = min(h - 1, int(round(rc + tree_lo)))
+        ty1 = min(h, max(ty0 + 1, int(round(rc + tree_hi))))
+        solid = m_sub[ty0:ty1, c] < 0.10
+        if int(np.sum(solid)) >= 3:
+            patch = fg_sub[ty0:ty1, c][solid]
+            base_sub[c] = np.percentile(patch, 35, axis=0).astype(np.float32)
+        else:
+            band = fg_sub[ty0:ty1, c]
+            base_sub[c] = np.percentile(band, 35, axis=0).astype(np.float32) if band.shape[0] > 0 else fallback_base
+
+    sig_col = max(2.0, sw * 0.04)
+    x_full = np.arange(w, dtype=np.float32)
+    if fg_f.ndim == 3:
+        forest_base = np.empty((w, fg_f.shape[2]), dtype=np.float32)
+        for ch in range(fg_f.shape[2]):
+            sm = cv2.GaussianBlur(base_sub[:, ch].reshape(1, -1), (0, 0), sigmaX=sig_col).ravel()
+            forest_base[:, ch] = np.interp(x_full, x_sub, sm)
+        forest_base_lum = _to_lum(forest_base)
+    else:
+        sm = cv2.GaussianBlur(base_sub.reshape(1, -1), (0, 0), sigmaX=sig_col).ravel()
+        forest_base = np.interp(x_full, x_sub, sm).astype(np.float32)
+        forest_base_lum = forest_base
+
+    f_dn = float(np.clip(forest_denoise, 0.0, 1.0))
+    if f_dn > 1e-4:
+        lum_fg = _to_lum(fg_f)
+        shadow_ceil = max(float(np.percentile(forest_base_lum, 85)) * 2.2, 0.14)
+        dark_w = (1.0 - m_sky) * np.clip(1.0 - lum_fg / shadow_ceil, 0.0, 1.0)
+        denoised = acdnr_denoise(
+            fg_f,
+            lum_sigma=1.8,
+            lum_amount=float(np.clip(f_dn * 0.85, 0.0, 0.9)),
+            chrom_sigma=2.6,
+            chrom_amount=float(np.clip(f_dn * 0.95, 0.0, 0.95)),
+            lightness_mask=False,
+        )
+        blend_d = _match_channels(dark_w * f_dn, fg_f)
+        fg_f = fg_f * (1.0 - blend_d) + denoised * blend_d
+
+    yy = np.arange(h, dtype=np.float32)[:, None]
+    dy = yy - ridge_y[None, :].astype(np.float32)
+    m_dn = max(16.0, 0.14 * h)
+    near_ridge = np.clip(1.0 - np.maximum(0.0, dy - 0.35 * m_dn) / max(0.35 * m_dn, 1.0), 0.0, 1.0)
+    fringe_w = (
+        np.clip((m_sky - 0.01) / 0.10, 0.0, 1.0)
+        * np.clip((0.88 - m_sky) / 0.25, 0.0, 1.0)
+        * near_ridge
+    ).astype(np.float32)
+
+    c_amt = float(np.clip(canopy_clamp, 0.0, 1.0))
+    if c_amt > 1e-4:
+        headroom = max(0.0, float(canopy_headroom))
+        if fg_f.ndim == 3:
+            cap = forest_base[None, :, :] * (1.0 + headroom * (1.0 - m_sky[..., None]))
+        else:
+            cap = forest_base[None, :] * (1.0 + headroom * (1.0 - m_sky))
+        clamped = np.minimum(fg_f, cap)
+        w_c = _match_channels(c_amt * fringe_w, fg_f)
+        fg_f = fg_f * (1.0 - w_c) + clamped * w_c
+
+    return np.clip(fg_f, 0.0, 1.0).astype(np.float32), {
+        "forest_denoise": round(f_dn, 3),
+        "canopy_clamp": round(c_amt, 3),
+        "canopy_fringe_pixels": int(np.sum(fringe_w > 0.05)),
+    }
+
+
+def blend_subject_frame(
+    base_fg: np.ndarray,
+    subject_fg: np.ndarray,
+    ridge_y: np.ndarray,
+    align_ground: bool = True,
+    chroma_denoise: float = 0.60,
+    sharpen_amount: float = 0.25,
+    subject_ellipse: dict[str, float] | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Fuse a separately lit subject/lantern frame onto the cleaned foreground layer.
+
+    Applies chroma-only denoise (`lum_amount=0.0`) to keep subject detail crisp, combines
+    below-treeline Lighten for warm lantern spill, and optionally composites an opaque
+    Normal-mode elliptical subject mask so dark clothing silhouettes remain solid.
+    """
+    base_f = np.clip(base_fg.astype(np.float32, copy=False), 0.0, 1.0)
+    subj_f = np.clip(subject_fg.astype(np.float32, copy=False), 0.0, 1.0)
+    h, w = base_f.shape[:2]
+
+    if align_ground:
+        subj_prep, align_info = align_ground_frame(base_f, subj_f)
+    else:
+        subj_prep = subj_f.copy()
+        align_info = {"skipped_warp": True, "shift_x_px": 0.0, "shift_y_px": 0.0}
+
+    c_dn = float(np.clip(chroma_denoise, 0.0, 1.0))
+    if c_dn > 1e-4 and subj_prep.ndim == 3:
+        subj_prep = acdnr_denoise(
+            subj_prep,
+            lum_sigma=1.2,
+            lum_amount=0.0,
+            chrom_sigma=2.4,
+            chrom_amount=c_dn,
+            lightness_mask=False,
+        )
+
+    sh_amt = float(np.clip(sharpen_amount, 0.0, 1.5))
+    if sh_amt > 1e-4:
+        blur = cv2.GaussianBlur(subj_prep, (0, 0), sigmaX=1.0)
+        subj_prep = np.clip(subj_prep + sh_amt * 0.45 * (subj_prep - blur), 0.0, 1.0).astype(np.float32)
+
+    yy = np.arange(h, dtype=np.float32)[:, None]
+    dy = yy - ridge_y[None, :].astype(np.float32)
+    lo_y = max(4.0, 0.012 * h)
+    hi_y = max(lo_y + 4.0, 0.045 * h)
+    below_tree = np.clip((dy - lo_y) / max(hi_y - lo_y, 1.0), 0.0, 1.0).astype(np.float32)
+
+    bt = _match_channels(below_tree, base_f)
+    lighten = np.maximum(base_f, subj_prep)
+    out = base_f * (1.0 - bt) + lighten * bt
+
+    if subject_ellipse is not None:
+        sm_2d = create_radial_mask(
+            (h, w),
+            cx=float(subject_ellipse.get("cx", 0.5)),
+            cy=float(subject_ellipse.get("cy", 0.80)),
+            rx=float(subject_ellipse.get("rx", 0.08)),
+            ry=float(subject_ellipse.get("ry", 0.14)),
+            angle_deg=float(subject_ellipse.get("angle_deg", 0.0)),
+            feather=float(subject_ellipse.get("feather", 0.25)),
+        ) * below_tree
+        sm = _match_channels(sm_2d.astype(np.float32), out)
+        out = out * (1.0 - sm) + subj_prep * sm
+
+    return np.clip(out, 0.0, 1.0).astype(np.float32), {
+        "align": align_info,
+        "used_subject_ellipse": subject_ellipse is not None,
+    }
+
+
+def apply_continuous_horizon_veil(
+    sky_canvas: np.ndarray,
+    ridge_canvas_y: np.ndarray,
+    strength: float = 0.12,
+    decay_frac: float = 0.10,
+) -> np.ndarray:
+    """Apply a C0-continuous exponential atmospheric horizon veil anchored at ridge_canvas_y."""
+    st = float(np.clip(strength, 0.0, 0.6))
+    sky_f = np.clip(sky_canvas.astype(np.float32, copy=False), 0.0, 1.0)
+    if st <= 1e-4:
+        return sky_f
+
+    h_c, w_c = sky_f.shape[:2]
+    yy = np.arange(h_c, dtype=np.float32)[:, None]
+    decay_px = max(8.0, float(decay_frac) * h_c)
+    dist_above = np.maximum(0.0, ridge_canvas_y[None, :].astype(np.float32) - yy)
+    veil_w = (st * np.exp(-dist_above / decay_px)).astype(np.float32)
+
+    band_hi = max(8, int(round(np.clip(np.median(ridge_canvas_y), 8.0, float(h_c - 1)))))
+    band_lo = max(0, band_hi - max(12, int(round(0.12 * h_c))))
+    band = sky_f[band_lo:band_hi, :]
+    if sky_f.ndim == 3:
+        ambient = np.percentile(band, 40, axis=(0, 1)).astype(np.float32) if band.size > 0 else np.array([0.12, 0.13, 0.16], dtype=np.float32)
+        veil_rgb = np.clip(ambient * np.array([0.88, 0.96, 1.12], dtype=np.float32) + 0.04, 0.06, 0.35).astype(np.float32)
+        vw = veil_w[..., None]
+        veil_col = veil_rgb[None, None, :]
+    else:
+        ambient = float(np.percentile(band, 40)) if band.size > 0 else 0.13
+        veil_col = np.float32(np.clip(ambient + 0.04, 0.06, 0.35))
+        vw = veil_w
+
+    out = sky_f + vw * veil_col * (1.0 - sky_f)
+    return np.clip(out, 0.0, 1.0).astype(np.float32)
+
+
+def _promote_rgb(arr: np.ndarray) -> np.ndarray:
+    if arr.ndim == 3:
+        return arr.astype(np.float32, copy=False)
+    return np.repeat(arr.astype(np.float32, copy=False)[..., None], 3, axis=2)
+
+
+def composite_nightscape(
+    sky_frame: np.ndarray,
+    ground_frame: np.ndarray,
+    subject_frame: np.ndarray | None = None,
+    *,
+    pitch_offset: int = 0,
+    horizon_bias: float = 0.0,
+    low_frac: float = 0.025,
+    high_frac: float = 0.50,
+    feather_sigma: float = 0.8,
+    forest_denoise: float = 0.65,
+    canopy_clamp: float = 0.85,
+    horizon_veil: float = 0.12,
+    subject_align: bool = True,
+    subject_chroma_denoise: float = 0.60,
+    subject_sharpen: float = 0.25,
+    subject_ellipse: dict[str, float] | None = None,
+    assume_linear: bool | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Composite a tracked/clean sky frame with a foreground frame and optional subject/lantern frame."""
+    sky_in = np.clip(sky_frame.astype(np.float32, copy=False), 0.0, 1.0)
+    fg_in = np.clip(ground_frame.astype(np.float32, copy=False), 0.0, 1.0)
+    subj_in = None if subject_frame is None else np.clip(subject_frame.astype(np.float32, copy=False), 0.0, 1.0)
+
+    if sky_in.shape[1] != fg_in.shape[1]:
+        raise ValueError(f"星空帧宽度 ({sky_in.shape[1]}) 与地景帧宽度 ({fg_in.shape[1]}) 不一致")
+    if subj_in is not None and subj_in.shape[:2] != fg_in.shape[:2]:
+        raise ValueError("人物帧与地景帧宽高不一致，无法地面锁定对齐")
+
+    want_rgb = (sky_in.ndim == 3) or (fg_in.ndim == 3) or (subj_in is not None and subj_in.ndim == 3)
+    if want_rgb:
+        sky_in = _promote_rgb(sky_in)
+        fg_in = _promote_rgb(fg_in)
+        if subj_in is not None:
+            subj_in = _promote_rgb(subj_in)
+
+    sky_mask, ridge_fg, matte_info = create_treeline_alpha_mask(
+        fg_in,
+        horizon_bias=horizon_bias,
+        low_frac=low_frac,
+        high_frac=high_frac,
+        feather_sigma=feather_sigma,
+        assume_linear=assume_linear,
+    )
+    fg_clean, canopy_info = clean_shadowed_forest_and_canopy(
+        fg_in,
+        sky_mask,
+        ridge_fg,
+        forest_denoise=forest_denoise,
+        canopy_clamp=canopy_clamp,
+    )
+
+    subj_info: dict[str, Any] | None = None
+    if subj_in is not None:
+        fg_clean, subj_info = blend_subject_frame(
+            fg_clean,
+            subj_in,
+            ridge_fg,
+            align_ground=subject_align,
+            chroma_denoise=subject_chroma_denoise,
+            sharpen_amount=subject_sharpen,
+            subject_ellipse=subject_ellipse,
+        )
+
+    h_sky, w = sky_in.shape[:2]
+    h_fg = fg_in.shape[0]
+    sky_lum = _to_lum(sky_in)
+    top_med = float(np.median(sky_lum[: max(4, h_sky // 2), :]))
+    bot_slice = sky_lum[max(0, h_sky - max(4, int(round(0.12 * h_sky)))) :, :]
+    bot_med = float(np.median(bot_slice))
+    if bot_med < 0.55 * max(top_med, 1e-4):
+        ridge_sky = _estimate_coarse_horizon(sky_in)
+        crop_y_sky = int(np.percentile(ridge_sky, 15))
+    else:
+        crop_y_sky = h_sky
+
+    max_ridge_fg = int(np.ceil(np.percentile(ridge_fg, 98)))
+    margin = max(4, int(round(0.015 * h_fg)))
+    max_safe_pitch = max(0, crop_y_sky - max_ridge_fg - margin)
+    eff_pitch = int(np.clip(int(pitch_offset), 0, max_safe_pitch))
+    h_out = h_fg + eff_pitch
+
+    out_shape = (h_out, w, sky_in.shape[2]) if sky_in.ndim == 3 else (h_out, w)
+    sky_canvas = np.empty(out_shape, dtype=np.float32)
+    fill_h = min(h_sky, h_out)
+    sky_canvas[:fill_h] = sky_in[:fill_h]
+    if h_out > fill_h:
+        sky_canvas[fill_h:] = sky_in[fill_h - 1 : fill_h]
+
+    fg_canvas = np.zeros(out_shape, dtype=np.float32)
+    fg_canvas[eff_pitch : eff_pitch + h_fg] = fg_clean
+
+    mask_canvas = np.ones((h_out, w), dtype=np.float32)
+    mask_canvas[eff_pitch : eff_pitch + h_fg] = sky_mask
+
+    ridge_canvas = ridge_fg + float(eff_pitch)
+    sky_canvas = apply_continuous_horizon_veil(sky_canvas, ridge_canvas, strength=horizon_veil)
+
+    m_nd = _match_channels(mask_canvas, sky_canvas)
+    fused = np.clip(fg_canvas * (1.0 - m_nd) + sky_canvas * m_nd, 0.0, 1.0).astype(np.float32)
+
+    info: dict[str, Any] = {
+        "output_shape": [int(h_out), int(w)],
+        "requested_pitch_offset": int(pitch_offset),
+        "effective_pitch_offset": eff_pitch,
+        "max_safe_pitch_offset": max_safe_pitch,
+        "sky_crop_y": crop_y_sky,
+        "matte": matte_info,
+        "canopy": canopy_info,
+        "subject": subj_info,
+        "horizon_veil": round(float(horizon_veil), 3),
+    }
     return fused, info

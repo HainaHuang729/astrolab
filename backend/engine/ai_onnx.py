@@ -97,7 +97,7 @@ AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "two_stage_residual": True,
     },
     "openastroai_denoise": {
-        "label": "OpenAstroAI Denoise v1.0 (测光保真降噪)",
+        "label": "OpenAstroAI Denoise v1.1 (测光保真降噪)",
         "task": "denoise",
         "tile_size": 512,
         "overlap": 32,
@@ -105,12 +105,12 @@ AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "pre_stretch": False,
         "auto_linear_norm": True,
         "cond_input_name": "cond",
-        "default_cond": [1.0, 0.5],
+        "default_cond": [1.0, 0.65],
         "prefer_coreml_ep": False,
         "default_filename": "AstroDenoiseNAFNet_fp32.onnx",
     },
     "openastroai_starsep": {
-        "label": "OpenAstroAI StarSep v1.0 (严格可逆去星/星系保护)",
+        "label": "OpenAstroAI StarSep v1.1 (严格可逆去星/星系保护)",
         "task": "starless",
         "tile_size": 512,
         "overlap": 96,
@@ -121,7 +121,7 @@ AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "default_filename": "AstroStarSepNet_fp32.onnx",
     },
     "openastroai_deconv": {
-        "label": "OpenAstroAI Deconv v1.0 (空变彗差反卷积)",
+        "label": "OpenAstroAI Deconv v1.1 (空变彗差反卷积)",
         "task": "deconv",
         "tile_size": 640,
         "overlap": 256,
@@ -302,32 +302,95 @@ def _estimate_dark_sky_stats(
     return _clipped_stats(arr, n_iter=n_iter, sigma_clip=sigma_clip)
 
 
+def detect_input_domain(work: np.ndarray) -> dict[str, Any]:
+    """Diagnose whether input data looks pre-stretched, 8-bit quantized, or low-SNR."""
+    arr = np.asarray(work, dtype=np.float64)
+    if arr.ndim == 2:
+        frame = arr
+    elif arr.ndim == 3:
+        frame = arr[..., 0] if arr.shape[2] == 1 else np.mean(arr, axis=2)
+    else:
+        raise ValueError(f"Expected 2D (H, W) or 3D (H, W, C) image, got shape {arr.shape}")
+
+    finite_vals = frame[np.isfinite(frame)]
+    if finite_vals.size == 0:
+        return {
+            "is_likely_stretched": False,
+            "is_quantized_8bit": False,
+            "median_to_peak_ratio": 0.0,
+            "dynamic_snr": 0.0,
+            "unique_value_count": 0,
+            "warnings": ["Input contains no finite pixels."],
+        }
+
+    bg, sig = _estimate_dark_sky_stats(frame)
+    p01, p50, p995, p999 = np.percentile(finite_vals, [1.0, 50.0, 99.5, 99.9])
+    dynamic_snr = float(max(float(p995) - bg, 0.0) / max(sig, 1e-9))
+    span = max(float(p999) - float(p01), 1e-6)
+    median_to_peak_ratio = float((float(p50) - float(p01)) / span)
+    bg_frac = float((bg - float(p01)) / span)
+
+    stride = max(1, finite_vals.size // 65536)
+    sample = finite_vals[::stride][:65536]
+    unique_count = int(np.unique(sample).size)
+    is_quantized_8bit = bool(finite_vals.size >= 4096 and unique_count <= 256)
+    is_likely_stretched = bool(
+        (median_to_peak_ratio > 0.15)
+        or (bg_frac > 0.12 and float(p999) <= 1.05 and float(p01) >= -0.05)
+    )
+
+    warn_list: list[str] = []
+    if is_quantized_8bit:
+        warn_list.append(
+            f"Input appears 8-bit quantized ({unique_count} unique levels in sample); OpenAstroAI expects 16/32-bit linear flux."
+        )
+    if is_likely_stretched:
+        warn_list.append(
+            f"Input appears pre-stretched/non-linear (median_to_peak={median_to_peak_ratio:.3f}, bg_frac={bg_frac:.3f}); "
+            "results degrade vs unstretched linear FITS."
+        )
+    if dynamic_snr < 12.0:
+        warn_list.append(
+            f"Low dynamic SNR detected ({dynamic_snr:.1f} < 12.0); applying conservative noise and sharpening guardrails."
+        )
+
+    return {
+        "is_likely_stretched": is_likely_stretched,
+        "is_quantized_8bit": is_quantized_8bit,
+        "median_to_peak_ratio": round(median_to_peak_ratio, 6),
+        "dynamic_snr": round(dynamic_snr, 3),
+        "unique_value_count": unique_count,
+        "warnings": warn_list,
+    }
+
+
 def _normalize_linear_for_ai(
     work: np.ndarray,
     *,
     target_pedestal: float = 0.05,
     target_p995: float = 1.0,
-    max_sky_sigma: float = 0.03,
-) -> tuple[np.ndarray, list[tuple[float, float]]]:
+    max_sky_sigma: float = 0.015,
+) -> tuple[np.ndarray, list[tuple[float, float, float, float]]]:
     """Normalize ``(H, W)`` or ``(H, W, C)`` float32 linear data into OpenAstroAI domain."""
     arr = np.asarray(work, dtype=np.float64)
     was_2d = arr.ndim == 2
     hwc = arr[:, :, np.newaxis] if was_2d else arr
     out = np.empty_like(hwc, dtype=np.float32)
-    params: list[tuple[float, float]] = []
+    params: list[tuple[float, float, float, float]] = []
     for c in range(hwc.shape[2]):
         ch = hwc[:, :, c]
         bg, sig = _estimate_dark_sky_stats(ch)
         p995 = float(np.percentile(ch - bg, 99.5))
         scale = max(p995 / float(target_p995), sig / float(max_sky_sigma), 1e-6)
+        dyn_snr = float(max(p995, 0.0) / max(sig, 1e-9))
         out[:, :, c] = ((ch - bg) / scale + float(target_pedestal)).astype(np.float32)
-        params.append((bg, scale))
+        params.append((bg, scale, sig, dyn_snr))
     return (out[:, :, 0] if was_2d else out), params
 
 
 def _denormalize_linear_from_ai(
     restored: np.ndarray,
-    params: list[tuple[float, float]],
+    params: Sequence[tuple[float, ...]],
     *,
     target_pedestal: float = 0.05,
 ) -> np.ndarray:
@@ -336,7 +399,8 @@ def _denormalize_linear_from_ai(
     was_2d = arr.ndim == 2
     hwc = arr[:, :, np.newaxis] if was_2d else arr
     out = np.empty_like(hwc, dtype=np.float32)
-    for c, (bg, scale) in enumerate(params):
+    for c, item in enumerate(params):
+        bg, scale = float(item[0]), float(item[1])
         out[:, :, c] = ((hwc[:, :, c] - float(target_pedestal)) * scale + bg).astype(np.float32)
     return out[:, :, 0] if was_2d else out
 
@@ -550,7 +614,7 @@ def _build_cond_batch(cond_meta: Any, cond_vec: Sequence[float] | None, batch_si
     if cond_vec is not None:
         vals = [float(v) for v in cond_vec]
     elif inferred_dim == 2:
-        vals = [1.0, 0.5]
+        vals = [1.0, 0.65]
     elif inferred_dim == 3:
         vals = [1.0, 0.85, 0.65]
     elif inferred_dim is not None and inferred_dim > 0:
@@ -575,6 +639,7 @@ def run_onnx_tiled(
     cond_vec: Sequence[float] | None = None,
     cond_input_name: str | None = None,
     per_channel_mono: bool = True,
+    task: str | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Run tiled float32 inference using an ONNX model with optional CoreML acceleration & invertible normalization."""
     from backend.engine.stf import (
@@ -585,10 +650,23 @@ def run_onnx_tiled(
 
     work = np.clip(data.astype(np.float32, copy=False), 0.0, 1.0)
     ps_params: dict[str, list[float]] | None = None
-    norm_params: list[tuple[float, float]] | None = None
+    norm_params: list[tuple[float, float, float, float]] | None = None
+    domain_info: dict[str, Any] | None = None
+    eff_cond_vec = [float(v) for v in cond_vec] if cond_vec is not None else None
+    min_dyn_snr: float | None = None
+    deconv_damped = False
     infer_input = work
     if auto_linear_norm:
+        domain_info = detect_input_domain(work)
         infer_input, norm_params = _normalize_linear_for_ai(work)
+        min_dyn_snr = min(float(p[3]) for p in norm_params)
+        if (task or "").lower() == "deconv" and min_dyn_snr < 15.0:
+            base_c = list(eff_cond_vec) if eff_cond_vec is not None else [1.0, 0.85, 0.65]
+            if len(base_c) >= 3:
+                damp = float(np.clip((min_dyn_snr - 4.0) / 11.0, 0.0, 1.0))
+                c_eff = base_c[0] * float(np.clip(min_dyn_snr / 6.0, 0.25, 1.0)) if min_dyn_snr < 6.0 else base_c[0]
+                eff_cond_vec = [c_eff, base_c[1] * damp, base_c[2] * damp]
+                deconv_damped = True
     elif pre_stretch:
         ps_params = compute_invertible_prestretch_params(work, target_bg=target_bg, linked=True)
         infer_input = apply_stf_params(work, ps_params)
@@ -638,7 +716,7 @@ def run_onnx_tiled(
                 arr = np.transpose(tile, (2, 0, 1))[:, :, :, np.newaxis].astype(np.float32)
             feed: dict[str, Any] = {inp_meta.name: arr}
             if cond_meta is not None:
-                feed[cond_meta.name] = _build_cond_batch(cond_meta, cond_vec, n_ch)
+                feed[cond_meta.name] = _build_cond_batch(cond_meta, eff_cond_vec, n_ch)
             pred = sess.run([out_meta.name], feed)[0]
             if layout == "NCHW":
                 out_arr = np.transpose(pred[:, 0, :, :], (1, 2, 0))
@@ -669,7 +747,7 @@ def run_onnx_tiled(
 
         feed = {inp_meta.name: arr}
         if cond_meta is not None:
-            feed[cond_meta.name] = _build_cond_batch(cond_meta, cond_vec, 1)
+            feed[cond_meta.name] = _build_cond_batch(cond_meta, eff_cond_vec, 1)
         pred = sess.run([out_meta.name], feed)[0]
         if layout == "NCHW":
             out_arr = np.transpose(pred[0], (1, 2, 0)) if pred.ndim == 4 else pred[0]
@@ -695,7 +773,25 @@ def run_onnx_tiled(
         clip_output=not auto_linear_norm,
     )
     if norm_params is not None:
-        merged = np.clip(_denormalize_linear_from_ai(merged, norm_params), 0.0, 1.0).astype(np.float32)
+        denorm = _denormalize_linear_from_ai(merged, norm_params)
+        if (task or "").lower() == "deconv" and min_dyn_snr is not None and min_dyn_snr < 15.0:
+            if denorm.ndim == 2:
+                max_in = float(np.max(work))
+                min_in = float(np.min(work))
+                bg_i, _, sig_i, _ = norm_params[0]
+                hi_cap = max_in + 0.25 * max(max_in - bg_i, 0.0)
+                lo_cap = min_in - 3.0 * sig_i
+                denorm = np.clip(denorm, lo_cap, hi_cap)
+            else:
+                for idx in range(denorm.shape[2]):
+                    ch_in = work[:, :, idx]
+                    max_in = float(np.max(ch_in))
+                    min_in = float(np.min(ch_in))
+                    bg_i, _, sig_i, _ = norm_params[idx]
+                    hi_cap = max_in + 0.25 * max(max_in - bg_i, 0.0)
+                    lo_cap = min_in - 3.0 * sig_i
+                    denorm[:, :, idx] = np.clip(denorm[:, :, idx], lo_cap, hi_cap)
+        merged = np.clip(denorm, 0.0, 1.0).astype(np.float32)
     elif ps_params is not None:
         merged = inverse_stf_params(merged, ps_params)
     amt = float(np.clip(blend_amount, 0.0, 1.0))
@@ -712,8 +808,15 @@ def run_onnx_tiled(
         "auto_linear_norm": bool(auto_linear_norm),
         "per_channel_mono": bool(per_channel_mono),
     }
+    if domain_info is not None:
+        meta["domain_check"] = domain_info
+        meta["warnings"] = list(domain_info["warnings"])
+    if min_dyn_snr is not None:
+        meta["dynamic_snr"] = round(float(min_dyn_snr), 3)
+    if deconv_damped:
+        meta["deconv_damped"] = True
     if cond_meta is not None:
-        meta["cond_vec"] = [float(v) for v in _build_cond_batch(cond_meta, cond_vec, 1)[0]]
+        meta["cond_vec"] = [float(v) for v in _build_cond_batch(cond_meta, eff_cond_vec, 1)[0]]
     if ps_params is not None:
         meta["pre_stretch_midtones"] = ps_params["midtones"]
     return blended, meta
@@ -797,6 +900,7 @@ def run_ai_task(
             auto_linear_norm=eff_auto_norm,
             cond_vec=eff_cond,
             cond_input_name=eff_cond_name,
+            task=eff_task,
         )
         if two_stage:
             out_onnx = _clean_stage2_micro_star_residuals(out_onnx, work)
@@ -920,33 +1024,33 @@ OPEN_SOURCE_MODEL_HUB: list[dict[str, str]] = [
     },
     {
         "id": "openastroai_denoise_v1",
-        "name": "OpenAstroAI Denoise v1.0.0 (.onnx)",
+        "name": "OpenAstroAI Denoise v1.1.0 (.onnx)",
         "profile": "openastroai_denoise",
         "task": "denoise",
         "filename": "AstroDenoiseNAFNet_fp32.onnx",
-        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.0.0/AstroDenoiseNAFNet_fp32.onnx",
-        "sha256": "612bc762a368b5b6d639a5e27dd38175565ce0ada89470ba5fa56112a191180e",
-        "description": "OpenAstroAI Asinh 域测光守恒降噪网络（R²=0.9941，支持 [strength, detail] 连续条件输入）",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.1.0/AstroDenoiseNAFNet_fp32.onnx",
+        "sha256": "628756a2e3a267a071361c4257b32b58308691f56b7dd895df0f295529be1a60",
+        "description": "OpenAstroAI v1.1.0 Asinh 域测光守恒与针尖星保真降噪网络（+5.09 dB vs TGV，默认 detail=0.65）",
     },
     {
         "id": "openastroai_starsep_v1",
-        "name": "OpenAstroAI StarSep v1.0.0 (.onnx)",
+        "name": "OpenAstroAI StarSep v1.1.0 (.onnx)",
         "profile": "openastroai_starsep",
         "task": "starless",
         "filename": "AstroStarSepNet_fp32.onnx",
-        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.0.0/AstroStarSepNet_fp32.onnx",
-        "sha256": "eab570758467c1e0c40f7d90ed1603ec60095a820fa1f9de70d9c217bdbb0211",
-        "description": "OpenAstroAI 严格可逆双分支去星与 ObsCU 星系核保护网络（微弱星召回 98.69%）",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.1.0/AstroStarSepNet_fp32.onnx",
+        "sha256": "a8f1c914335e4528756403c8c933de96b0e0997d050db7cc98dea72c0c0b1848",
+        "description": "OpenAstroAI v1.1.0 严格可逆双分支去星与密集星场/亮星晕增强网络（ObsCU 星系核误删 < 1%）",
     },
     {
         "id": "openastroai_deconv_v1",
-        "name": "OpenAstroAI Deconv v1.0.0 (.onnx)",
+        "name": "OpenAstroAI Deconv v1.1.0 (.onnx)",
         "profile": "openastroai_deconv",
         "task": "deconv",
         "filename": "AstroDeconvNAFNet_fp32.onnx",
-        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.0.0/AstroDeconvNAFNet_fp32.onnx",
-        "sha256": "3a492aa09f23d375920bc2bb25cefa9743eae4db73880dfd10d5762c5add6768",
-        "description": "OpenAstroAI 空变 PSF 彗差修复与弱透镜椭率保真反卷积网络（R=0.9865，支持三路解耦）",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.1.0/AstroDeconvNAFNet_fp32.onnx",
+        "sha256": "3c900af22a47a8b98e45f988956c78d3eeb7b238616674f022eebb3e3569bd33",
+        "description": "OpenAstroAI v1.1.0 空变 PSF 彗差修复与低 SNR 暗角护栏反卷积网络（R=0.9878，假星率 0%）",
     },
 ]
 

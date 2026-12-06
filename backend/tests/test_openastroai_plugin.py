@@ -1,4 +1,4 @@
-"""Integration tests for OpenAstroAI v1.0.0 ONNX plugin profiles, hub, and fallback in AstroLab."""
+"""Integration tests for OpenAstroAI v1.1.0 ONNX plugin profiles, hub, domain guardrails, and fallback in AstroLab."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from backend.engine.ai_onnx import (
     AI_MODEL_PROFILES,
     MODEL_DIR,
     OPEN_SOURCE_MODEL_HUB,
+    detect_input_domain,
     run_ai_task,
 )
 from backend.main import app
@@ -39,13 +40,34 @@ def _make_synthetic_astro(h: int = 128, w: int = 128, *, rgb: bool = False) -> n
 def test_openastroai_profiles_and_hub_registered() -> None:
     for key in ("openastroai_denoise", "openastroai_starsep", "openastroai_deconv"):
         assert key in AI_MODEL_PROFILES
+    assert AI_MODEL_PROFILES["openastroai_denoise"]["default_cond"] == [1.0, 0.65]
 
     hub_ids = {item["id"]: item for item in OPEN_SOURCE_MODEL_HUB}
     for hid in ("openastroai_denoise_v1", "openastroai_starsep_v1", "openastroai_deconv_v1"):
         assert hid in hub_ids
         entry = hub_ids[hid]
-        assert entry["url"].startswith("https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.0.0/")
+        assert entry["url"].startswith("https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.1.0/")
         assert len(entry["sha256"]) == 64
+
+
+def test_openastroai_domain_diagnostics() -> None:
+    rng = np.random.default_rng(7)
+    quantized_2d = np.round(np.clip(0.35 + 0.08 * rng.normal(size=(96, 96)), 0.0, 1.0) * 255.0).astype(np.float32) / 255.0
+    diag_q = detect_input_domain(quantized_2d)
+    assert diag_q["is_quantized_8bit"] is True
+    assert diag_q["is_likely_stretched"] is True
+    assert len(diag_q["warnings"]) >= 2
+
+    stretched_rgb = np.clip(0.35 + 0.08 * rng.normal(size=(96, 96, 3)), 0.0, 1.0).astype(np.float32)
+    diag = detect_input_domain(stretched_rgb)
+    assert diag["is_likely_stretched"] is True
+    assert len(diag["warnings"]) >= 1
+
+    lin = _make_synthetic_astro(128, 128, rgb=True)
+    diag_lin = detect_input_domain(lin)
+    assert diag_lin["is_quantized_8bit"] is False
+    assert diag_lin["is_likely_stretched"] is False
+    assert diag_lin["dynamic_snr"] >= 15.0
 
 
 def test_openastroai_graceful_fallback_when_weights_missing(monkeypatch, tmp_path: Path) -> None:
@@ -104,6 +126,15 @@ def test_openastroai_real_onnx_mono_and_rgb_inference_and_api() -> None:
     assert meta_dec_c["guard_margin"] == 16
     assert out_dec_c.shape == (128, 128, 3) and np.all(np.isfinite(out_dec_c))
 
+    # 3b. Deconv low-SNR dark-corner guardrail (damps sharpening + clamps noise floor)
+    rng_low = np.random.default_rng(99)
+    dark_corner = np.clip(0.025 + 0.006 * rng_low.normal(size=(128, 128, 3)), 0.0, 1.0).astype(np.float32)
+    out_dark, meta_dark = run_ai_task(dark_corner, profile="openastroai_deconv", tile_size=128, overlap=64, guard_margin=16)
+    assert meta_dark.get("deconv_damped") is True
+    assert meta_dark["dynamic_snr"] < 15.0
+    assert len(meta_dark.get("warnings", [])) >= 1
+    assert float(out_dark.max()) <= float(dark_corner.max()) * 1.25 + 1e-4
+
     # 4. FastAPI TestClient integration (/api/ai/status, /api/ai/hub, /api/ai/run without manual tile_size)
     client = TestClient(app)
     hub_res = client.get("/api/ai/hub")
@@ -117,7 +148,7 @@ def test_openastroai_real_onnx_mono_and_rgb_inference_and_api() -> None:
             json={
                 "doc_id": doc.id,
                 "profile": "openastroai_denoise",
-                "cond_vec": [1.0, 0.5],
+                "cond_vec": [1.0, 0.65],
                 "create_new": True,
             },
         )

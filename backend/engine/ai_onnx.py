@@ -97,7 +97,7 @@ AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "two_stage_residual": True,
     },
     "openastroai_denoise": {
-        "label": "OpenAstroAI Denoise v1.1 (测光保真降噪)",
+        "label": "OpenAstroAI Denoise v1.2 (测光保真降噪)",
         "task": "denoise",
         "tile_size": 512,
         "overlap": 32,
@@ -110,7 +110,7 @@ AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "default_filename": "AstroDenoiseNAFNet_fp32.onnx",
     },
     "openastroai_starsep": {
-        "label": "OpenAstroAI StarSep v1.1 (严格可逆去星/星系保护)",
+        "label": "OpenAstroAI StarSep v1.2 (严格可逆去星/无黑洞填补)",
         "task": "starless",
         "tile_size": 512,
         "overlap": 96,
@@ -121,7 +121,7 @@ AI_MODEL_PROFILES: dict[str, dict[str, Any]] = {
         "default_filename": "AstroStarSepNet_fp32.onnx",
     },
     "openastroai_deconv": {
-        "label": "OpenAstroAI Deconv v1.1 (空变彗差反卷积)",
+        "label": "OpenAstroAI Deconv v1.2 (空变彗差反卷积)",
         "task": "deconv",
         "tile_size": 640,
         "overlap": 256,
@@ -656,17 +656,26 @@ def run_onnx_tiled(
     min_dyn_snr: float | None = None
     deconv_damped = False
     infer_input = work
+    is_stretched = bool(domain_info is not None and domain_info.get("is_likely_stretched"))
+    eff_task_low = (task or "").lower()
     if auto_linear_norm:
         domain_info = detect_input_domain(work)
+        is_stretched = bool(domain_info.get("is_likely_stretched"))
         infer_input, norm_params = _normalize_linear_for_ai(work)
         min_dyn_snr = min(float(p[3]) for p in norm_params)
-        if (task or "").lower() == "deconv" and min_dyn_snr < 15.0:
+        if eff_task_low == "deconv":
             base_c = list(eff_cond_vec) if eff_cond_vec is not None else [1.0, 0.85, 0.65]
             if len(base_c) >= 3:
-                damp = float(np.clip((min_dyn_snr - 4.0) / 11.0, 0.0, 1.0))
-                c_eff = base_c[0] * float(np.clip(min_dyn_snr / 6.0, 0.25, 1.0)) if min_dyn_snr < 6.0 else base_c[0]
-                eff_cond_vec = [c_eff, base_c[1] * damp, base_c[2] * damp]
-                deconv_damped = True
+                if min_dyn_snr < 15.0:
+                    damp = float(np.clip((min_dyn_snr - 4.0) / 11.0, 0.0, 1.0))
+                    if is_stretched:
+                        damp = min(damp, 0.45)
+                    c_eff = base_c[0] * float(np.clip(min_dyn_snr / 6.0, 0.25, 1.0)) if min_dyn_snr < 6.0 else base_c[0]
+                    eff_cond_vec = [c_eff, base_c[1] * damp, base_c[2] * damp]
+                    deconv_damped = True
+                elif is_stretched:
+                    eff_cond_vec = [base_c[0], base_c[1] * 0.45, base_c[2] * 0.45]
+                    deconv_damped = True
     elif pre_stretch:
         ps_params = compute_invertible_prestretch_params(work, target_bg=target_bg, linked=True)
         infer_input = apply_stf_params(work, ps_params)
@@ -774,7 +783,20 @@ def run_onnx_tiled(
     )
     if norm_params is not None:
         denorm = _denormalize_linear_from_ai(merged, norm_params)
-        if (task or "").lower() == "deconv" and min_dyn_snr is not None and min_dyn_snr < 15.0:
+        if eff_task_low in ("starless", "starsep"):
+            if denorm.ndim == 2:
+                min_in = float(np.min(work))
+                if min_in >= 0.0:
+                    floor_val = np.float32(max(0.0, min_in - 2.0 * float(norm_params[0][2])))
+                    denorm = np.maximum(denorm, floor_val)
+            else:
+                for idx in range(denorm.shape[2]):
+                    ch_in = work[:, :, idx]
+                    min_in = float(np.min(ch_in))
+                    if min_in >= 0.0:
+                        floor_val = np.float32(max(0.0, min_in - 2.0 * float(norm_params[idx][2])))
+                        denorm[:, :, idx] = np.maximum(denorm[:, :, idx], floor_val)
+        elif eff_task_low == "deconv" and ((min_dyn_snr is not None and min_dyn_snr < 15.0) or is_stretched):
             if denorm.ndim == 2:
                 max_in = float(np.max(work))
                 min_in = float(np.min(work))
@@ -1024,33 +1046,33 @@ OPEN_SOURCE_MODEL_HUB: list[dict[str, str]] = [
     },
     {
         "id": "openastroai_denoise_v1",
-        "name": "OpenAstroAI Denoise v1.1.0 (.onnx)",
+        "name": "OpenAstroAI Denoise v1.2.0 (.onnx)",
         "profile": "openastroai_denoise",
         "task": "denoise",
         "filename": "AstroDenoiseNAFNet_fp32.onnx",
-        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.1.0/AstroDenoiseNAFNet_fp32.onnx",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.2.0/AstroDenoiseNAFNet_fp32.onnx",
         "sha256": "628756a2e3a267a071361c4257b32b58308691f56b7dd895df0f295529be1a60",
-        "description": "OpenAstroAI v1.1.0 Asinh 域测光守恒与针尖星保真降噪网络（+5.09 dB vs TGV，默认 detail=0.65）",
+        "description": "OpenAstroAI v1.2.0 Asinh 域测光守恒与针尖星保真降噪网络（+5.09 dB vs TGV，默认 detail=0.65）",
     },
     {
         "id": "openastroai_starsep_v1",
-        "name": "OpenAstroAI StarSep v1.1.0 (.onnx)",
+        "name": "OpenAstroAI StarSep v1.2.0 (.onnx)",
         "profile": "openastroai_starsep",
         "task": "starless",
         "filename": "AstroStarSepNet_fp32.onnx",
-        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.1.0/AstroStarSepNet_fp32.onnx",
-        "sha256": "a8f1c914335e4528756403c8c933de96b0e0997d050db7cc98dea72c0c0b1848",
-        "description": "OpenAstroAI v1.1.0 严格可逆双分支去星与密集星场/亮星晕增强网络（ObsCU 星系核误删 < 1%）",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.2.0/AstroStarSepNet_fp32.onnx",
+        "sha256": "3045206f9ccf28e43a513c5f5a1717aba1bd7ee34292577b58af13ba0a1991cc",
+        "description": "OpenAstroAI v1.2.0 严格可逆双分支去星与银河无黑洞连续谱填补网络（ObsCU 星系核误删 0.27%）",
     },
     {
         "id": "openastroai_deconv_v1",
-        "name": "OpenAstroAI Deconv v1.1.0 (.onnx)",
+        "name": "OpenAstroAI Deconv v1.2.0 (.onnx)",
         "profile": "openastroai_deconv",
         "task": "deconv",
         "filename": "AstroDeconvNAFNet_fp32.onnx",
-        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.1.0/AstroDeconvNAFNet_fp32.onnx",
+        "url": "https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.2.0/AstroDeconvNAFNet_fp32.onnx",
         "sha256": "3c900af22a47a8b98e45f988956c78d3eeb7b238616674f022eebb3e3569bd33",
-        "description": "OpenAstroAI v1.1.0 空变 PSF 彗差修复与低 SNR 暗角护栏反卷积网络（R=0.9878，假星率 0%）",
+        "description": "OpenAstroAI v1.2.0 空变 PSF 彗差修复与低 SNR / 拉伸态双重护栏反卷积网络（R=0.9878，假星率 0%）",
     },
 ]
 

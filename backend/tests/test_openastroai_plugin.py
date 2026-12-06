@@ -1,4 +1,4 @@
-"""Integration tests for OpenAstroAI v1.1.0 ONNX plugin profiles, hub, domain guardrails, and fallback in AstroLab."""
+"""Integration tests for OpenAstroAI v1.2.0 ONNX plugin profiles, hub, domain guardrails, and fallback in AstroLab."""
 
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def test_openastroai_profiles_and_hub_registered() -> None:
     for hid in ("openastroai_denoise_v1", "openastroai_starsep_v1", "openastroai_deconv_v1"):
         assert hid in hub_ids
         entry = hub_ids[hid]
-        assert entry["url"].startswith("https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.1.0/")
+        assert entry["url"].startswith("https://github.com/HainaHuang729/OpenAstroAI/releases/download/v1.2.0/")
         assert len(entry["sha256"]) == 64
 
 
@@ -134,6 +134,21 @@ def test_openastroai_real_onnx_mono_and_rgb_inference_and_api() -> None:
     assert meta_dark["dynamic_snr"] < 15.0
     assert len(meta_dark.get("warnings", [])) >= 1
     assert float(out_dark.max()) <= float(dark_corner.max()) * 1.25 + 1e-4
+
+    # 3c. Deconv stretched-input guardrail + StarSep floor clamping
+    yy_s, xx_s = np.mgrid[0:128, 0:128].astype(np.float32)
+    neb_s = np.where((xx_s > 52) | (yy_s > 52), 0.40, 0.0).astype(np.float32)
+    stretched_plate = np.clip(0.32 + neb_s[..., None] + 0.003 * rng_low.normal(size=(128, 128, 3)), 0.0, 1.0).astype(np.float32)
+    out_str_dec, meta_str_dec = run_ai_task(
+        stretched_plate, profile="openastroai_deconv", tile_size=128, overlap=64, guard_margin=16, cond_vec=[1.0, 0.8, 0.6]
+    )
+    assert meta_str_dec.get("deconv_damped") is True
+    assert meta_str_dec["dynamic_snr"] >= 15.0
+    assert np.allclose(meta_str_dec["cond_vec"], [1.0, 0.36, 0.27], atol=1e-5)
+    assert float(out_str_dec.max()) <= float(stretched_plate.max()) + 0.25 * (float(stretched_plate.max()) - 0.32) + 1e-2
+
+    out_str_sep, _ = run_ai_task(stretched_plate, profile="openastroai_starsep", tile_size=128, overlap=32)
+    assert float(out_str_sep.min()) >= max(0.0, float(stretched_plate.min()) - 0.06)
 
     # 4. FastAPI TestClient integration (/api/ai/status, /api/ai/hub, /api/ai/run without manual tile_size)
     client = TestClient(app)

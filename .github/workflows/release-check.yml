@@ -34,7 +34,7 @@ jobs:
           npm install -D playwright
           npx playwright install chromium
 
-      - name: Stage OpenAstroAI v1.1.0 ONNX Weights (SHA-256 Verified)
+      - name: Stage OpenAstroAI v1.2.0 ONNX Weights (SHA-256 Verified)
         env:
           ASTROLAB_USER_DATA_DIR: ${{ runner.temp }}/astrolab-user-data
         run: |

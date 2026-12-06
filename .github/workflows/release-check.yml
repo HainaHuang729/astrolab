@@ -8,8 +8,6 @@ on:
 jobs:
   release-check:
     runs-on: macos-15
-    env:
-      ASTROLAB_USER_DATA_DIR: ${{ runner.temp }}/astrolab-user-data
     steps:
       - name: Checkout AstroLab
         uses: actions/checkout@v4
@@ -37,7 +35,11 @@ jobs:
           npx playwright install chromium
 
       - name: Stage OpenAstroAI v1.0.0 ONNX Weights (SHA-256 Verified)
+        env:
+          ASTROLAB_USER_DATA_DIR: ${{ runner.temp }}/astrolab-user-data
         run: |
+          echo "ASTROLAB_USER_DATA_DIR=${{ runner.temp }}/astrolab-user-data" >> "$GITHUB_ENV"
+          mkdir -p "$ASTROLAB_USER_DATA_DIR"
           .venv/bin/python -c '
           from backend.engine.ai_onnx import download_onnx_model
           for model_id in ("openastroai_denoise_v1", "openastroai_starsep_v1", "openastroai_deconv_v1"):

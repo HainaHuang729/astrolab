@@ -8,6 +8,8 @@ on:
 jobs:
   release-check:
     runs-on: macos-15
+    env:
+      ASTROLAB_USER_DATA_DIR: ${{ runner.temp }}/astrolab-user-data
     steps:
       - name: Checkout AstroLab
         uses: actions/checkout@v4
@@ -33,6 +35,15 @@ jobs:
           npm init -y
           npm install -D playwright
           npx playwright install chromium
+
+      - name: Stage OpenAstroAI v1.0.0 ONNX Weights (SHA-256 Verified)
+        run: |
+          .venv/bin/python -c '
+          from backend.engine.ai_onnx import download_onnx_model
+          for model_id in ("openastroai_denoise_v1", "openastroai_starsep_v1", "openastroai_deconv_v1"):
+              res = download_onnx_model(model_id=model_id, timeout=180.0)
+              print("Staged:", model_id, res["model"]["name"], res["model"]["size_kb"], "KB")
+          '
 
       - name: Run One-Command Release Check (pytest + 44 Benchmarks + GPU/Memory Redline + Playwright)
         run: make release-check

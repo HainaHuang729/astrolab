@@ -8,7 +8,7 @@
 def _download(url: str, dst: Path, timeout: int = 30) -> bool
 ```
 
-[Source](../../../../scripts/realworld_stress_test.py#L44-L58)
+[Source](../../../../scripts/realworld_stress_test.py#L41-L55)
 
 ## `_pick_pixls_samples`
 
@@ -18,7 +18,7 @@ def _pick_pixls_samples() -> list[tuple[str, str]]
 
 > Query PIXLS.US repository index and pick one compact sample per major camera brand.
 
-[Source](../../../../scripts/realworld_stress_test.py#L61-L106)
+[Source](../../../../scripts/realworld_stress_test.py#L58-L103)
 
 ## `_assert_clean_array`
 
@@ -26,7 +26,7 @@ def _pick_pixls_samples() -> list[tuple[str, str]]
 def _assert_clean_array(arr: np.ndarray, tag: str) -> None
 ```
 
-[Source](../../../../scripts/realworld_stress_test.py#L109-L113)
+[Source](../../../../scripts/realworld_stress_test.py#L106-L110)
 
 ## `test_raw_file`
 
@@ -34,7 +34,7 @@ def _assert_clean_array(arr: np.ndarray, tag: str) -> None
 def test_raw_file(path: Path) -> dict
 ```
 
-[Source](../../../../scripts/realworld_stress_test.py#L116-L147)
+[Source](../../../../scripts/realworld_stress_test.py#L113-L144)
 
 ## `test_deepsky_fits`
 
@@ -42,15 +42,15 @@ def test_raw_file(path: Path) -> dict
 def test_deepsky_fits(path: Path) -> dict
 ```
 
-[Source](../../../../scripts/realworld_stress_test.py#L150-L188)
+[Source](../../../../scripts/realworld_stress_test.py#L147-L185)
 
 ## `test_planetary_video`
 
 ```python
-def test_planetary_video(path: Path) -> dict
+def test_planetary_video(path: Path, expected_ser_depth: int | None = None) -> dict
 ```
 
-[Source](../../../../scripts/realworld_stress_test.py#L191-L214)
+[Source](../../../../scripts/realworld_stress_test.py#L188-L242)
 
 ## `test_starscape_dual_stack`
 
@@ -58,7 +58,7 @@ def test_planetary_video(path: Path) -> dict
 def test_starscape_dual_stack(sky_fits_path: Path) -> dict
 ```
 
-[Source](../../../../scripts/realworld_stress_test.py#L217-L264)
+[Source](../../../../scripts/realworld_stress_test.py#L245-L292)
 
 ## `main`
 
@@ -66,4 +66,4 @@ def test_starscape_dual_stack(sky_fits_path: Path) -> dict
 def main() -> int
 ```
 
-[Source](../../../../scripts/realworld_stress_test.py#L267-L346) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)
+[Source](../../../../scripts/realworld_stress_test.py#L295-L378) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)

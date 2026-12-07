@@ -174,6 +174,16 @@ def correct_magenta_stars(data: np.ndarray, amount: float = 0.75) -> np.ndarray
 
 [Source](../../../../../backend/engine/color.py#L577-L582) · [Call site in test_v45.py](../../../../../backend/tests/test_v45.py#L54)
 
+## `widefield_defringe`
+
+```python
+def widefield_defringe( data: np.ndarray, purple_strength: float = 0.85, blue_compress: float = 0.70, protect_ha: bool = True, stars_only_mode: bool = False, ) -> np.ndarray
+```
+
+> Suppress wide-field f/1.8 purple/violet LoCA halos and electric-blue spherochromatism.
+
+[Source](../../../../../backend/engine/color.py#L585-L678) · [Call site in test_nightscape_pack.py](../../../../../backend/tests/test_nightscape_pack.py#L72)
+
 ## `dark_structure_enhance`
 
 ```python
@@ -182,7 +192,7 @@ def dark_structure_enhance( data: np.ndarray, n_layers: int = 6, amount: float =
 
 > Enhance dark dust lanes & absorption nebulae via multi-scale bright envelope contrast.
 
-[Source](../../../../../backend/engine/color.py#L585-L614) · [Call site in test_v45.py](../../../../../backend/tests/test_v45.py#L59)
+[Source](../../../../../backend/engine/color.py#L681-L710) · [Call site in test_v45.py](../../../../../backend/tests/test_v45.py#L59)
 
 ## `selective_color_correction`
 
@@ -192,7 +202,7 @@ def selective_color_correction( data: np.ndarray, target: str = "reds", cyan: fl
 
 > PixInsight SelectiveColorCorrection: isolate chromatic hues or tonal ranges and adjust CMY/L/S/C smoothly.
 
-[Source](../../../../../backend/engine/color.py#L627-L705) · [Call site in test_v8.py](../../../../../backend/tests/test_v8.py#L60)
+[Source](../../../../../backend/engine/color.py#L723-L801) · [Call site in test_v8.py](../../../../../backend/tests/test_v8.py#L60)
 
 ## `spfc_calibrate`
 
@@ -202,7 +212,7 @@ def spfc_calibrate( data: np.ndarray, header: dict[str, Any] | None = None, whit
 
 > Spectrophotometric Flux Calibration (SPFC): calibrate linear flux scale vs Gaia/catalog magnitudes.
 
-[Source](../../../../../backend/engine/color.py#L708-L897) · [Call site in test_v8.py](../../../../../backend/tests/test_v8.py#L88)
+[Source](../../../../../backend/engine/color.py#L804-L993) · [Call site in test_v8.py](../../../../../backend/tests/test_v8.py#L88)
 
 ## `spfc_calibrate._fit_channel_flux`
 
@@ -210,7 +220,7 @@ def spfc_calibrate( data: np.ndarray, header: dict[str, Any] | None = None, whit
 def _fit_channel_flux(cat_f: np.ndarray, meas_f: np.ndarray) -> tuple[float, float, float]
 ```
 
-[Source](../../../../../backend/engine/color.py#L737-L754)
+[Source](../../../../../backend/engine/color.py#L833-L850)
 
 ## `continuum_subtract_blend`
 
@@ -220,7 +230,7 @@ def continuum_subtract_blend( rgb_data: np.ndarray, ha_data: np.ndarray, k_scale
 
 > Continuum Subtraction & NBRGBCombination: extract pure H-alpha nebula emission and inject cleanly into RGB.
 
-[Source](../../../../../backend/engine/color.py#L900-L971) · [Call site in test_v85.py](../../../../../backend/tests/test_v85.py#L66)
+[Source](../../../../../backend/engine/color.py#L996-L1067) · [Call site in test_v85.py](../../../../../backend/tests/test_v85.py#L66)
 
 ## `blend_images`
 
@@ -230,4 +240,4 @@ def blend_images( base: np.ndarray, top: np.ndarray, mode: str = "screen", opaci
 
 > Blend two 32-bit float layers with Screen/SoftLight/Overlay/Multiply/Lighten/Darken/Luminance/Color.
 
-[Source](../../../../../backend/engine/color.py#L974-L1036) · [Call site in test_v85.py](../../../../../backend/tests/test_v85.py#L73)
+[Source](../../../../../backend/engine/color.py#L1070-L1132) · [Call site in test_v85.py](../../../../../backend/tests/test_v85.py#L73)

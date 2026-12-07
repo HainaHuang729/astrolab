@@ -149,3 +149,13 @@ def _run_2d(ch2: np.ndarray) -> tuple[np.ndarray, float, float]
 ```
 
 [Source](../../../../../backend/engine/advanced.py#L566-L579)
+
+## `orton_dream_glow`
+
+```python
+def orton_dream_glow( data: np.ndarray, amount: float = 0.25, radius_mid: float = 12.0, radius_wide: float = 32.0, lum_threshold: float = 0.08, star_bloom: float = 0.18, bloom_desaturate: float = 0.65, ) -> np.ndarray
+```
+
+> Apply dual-scale dreamy Orton mist glow and desaturated highlight Pro-Mist bloom.
+
+[Source](../../../../../backend/engine/advanced.py#L602-L644) · [Call site in test_nightscape_pack.py](../../../../../backend/tests/test_nightscape_pack.py#L159)

@@ -100,4 +100,4 @@ def verify_gpu_cpu_parity_and_speedup(full_scale_42mp: bool = True) -> dict[str,
 
 > Verify GPU vs CPU pixel parity (`< 1e-3`) + 42MP LinearDehaze (<= 3.5s, >= 4x) & 4K BXT-Lite (<= 4s, >= 3x).
 
-[Source](../../../../../backend/engine/gpu_metal.py#L574-L664) · [Call site in test_v10.py](../../../../../backend/tests/test_v10.py#L34)
+[Source](../../../../../backend/engine/gpu_metal.py#L574-L664) · [Call site in test_v10.py](../../../../../backend/tests/test_v10.py#L36)

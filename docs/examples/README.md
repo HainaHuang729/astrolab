@@ -1,6 +1,6 @@
 # AstroLab 基础功能样例
 
-[文档总览](../Documentation.md) · [函数 Wiki](../reference/README.md) · [56 项注册处理操作](Registered-Processes.md)
+[文档总览](../Documentation.md) · [函数 Wiki](../reference/README.md) · [60 项注册处理操作](Registered-Processes.md)
 
 从仓库根目录运行。按 [README](../../README.md) 建立 `.venv`。涉及实际图像的命令使用自己的数据副本，并将结果写到新的 `work/` 目录。配准与拼接输入应共享同一星场，HDR 输入需为已对齐的不同曝光，光谱定标使用带有效 WCS 的星场。
 
@@ -29,7 +29,7 @@ printf '%s\n' '{"steps":[{"op":"invert","params":{}}]}' > work/invert.json
 
 ### `stack`
 
-WBPP 2.x 批量校准、配准与叠加。
+WBPP 3.0 批量校准、配准与叠加。
 
 ```sh
 ./astrolab stack --lights light1.fits light2.fits --method average -o work/stack.fits
@@ -37,7 +37,7 @@ WBPP 2.x 批量校准、配准与叠加。
 
 ### `auto`
 
-一键智能批处理 (GC + SPCC/NBN + MLT + MAS)。
+一键智能批处理 (GC + SPCC/NBN + MLT + MAS，或 `nightscape_milkyway` 银河广角预设)。
 
 ```sh
 ./astrolab auto input.fits --preset broadband_nebula -o work/auto.fits
@@ -141,10 +141,47 @@ CanonBandingReduction / CMOS 传感器条纹降噪。
 
 ### `ai-run`
 
-本地 ONNX Runtime / CoreML 分块滑窗 AI 推理。
+本地 ONNX Runtime / CoreML 分块滑窗 AI 推理（支持 OpenAstroAI `v1.2.0` 的 `denoise`、`starsep`、`deconv` 预设、线性自动归一化、`--cond` 条件控制、预拉伸/低 SNR 域警告，以及 `--stars-out` 可逆星点层导出）。省略 `--tile` / `--overlap` 时自动沿用 Profile 推荐分块配置。
 
 ```sh
-./astrolab ai-run input.fits --model builtin --task starless --cpu -o work/starless.fits
+./astrolab ai-run input.fits --profile openastroai_denoise --cond 1.0 0.65 -o work/denoised.fits
+./astrolab ai-run input.fits --profile openastroai_starsep --stars-out work/stars.fits -o work/starless.fits
+./astrolab ai-run input.fits --profile openastroai_deconv -o work/deconv.fits
+```
+
+### `ai-models`
+
+查看、下载并 SHA-256 校验 OpenAstroAI `v1.2.0` 与预置 ONNX 模型。
+
+```sh
+./astrolab ai-models list
+./astrolab ai-models download --all-openastroai
+```
+
+### `star-separate` 与 `star-recombine`
+
+传统多尺度抠洞分离 `starless` / `stars` 双图层，以及 Screen 混合合并。
+
+```sh
+./astrolab star-separate input.fits --starless work/starless.fits --stars work/stars.fits
+./astrolab star-recombine --starless work/starless.fits --stars work/stars.fits --strength 0.9 -o work/recombined.fits
+```
+
+### `nightscape`
+
+广角星野地景多帧合成（`composite`：跟踪天空 + 静止地景 + 可选主体帧）与三脚架天地分离双叠加（`dual-stack`）。
+
+```sh
+./astrolab nightscape composite --sky sky.fits --ground ground.fits -o work/nightscape.fits
+./astrolab nightscape dual-stack frame1.fits frame2.fits -o work/dual.fits
+```
+
+### `lucky`
+
+行星幸运成像（支持 `.ser` / `.avi` / `.mp4` 视频或图像序列，自动挑选高锐度帧并用 AP 多点对齐叠加 + 小波锐化）。
+
+```sh
+./astrolab lucky capture.ser --keep 0.30 --ap-size 40 -o work/planet.fits
 ```
 
 ### `align`

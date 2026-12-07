@@ -13,10 +13,10 @@ def _doc(doc_id: str) -> Document
 ## `_commit`
 
 ```python
-def _commit( doc: Document, label: str, params: dict[str, Any], out: Any, respect_mask: bool = True, op: str = "", ) -> dict[str, Any]
+def _commit( doc: Document, label: str, params: dict[str, Any], out: Any, respect_mask: bool = True, op: str = "", meta: dict[str, Any] | None = None, ) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L68-L79)
+[Source](../../../../../backend/api/processes.py#L68-L80)
 
 ## `_strip_doc_id`
 
@@ -24,7 +24,7 @@ def _commit( doc: Document, label: str, params: dict[str, Any], out: Any, respec
 def _strip_doc_id(d: dict[str, Any]) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L82-L83)
+[Source](../../../../../backend/api/processes.py#L83-L84)
 
 ## `run_abe`
 
@@ -32,7 +32,7 @@ def _strip_doc_id(d: dict[str, Any]) -> dict[str, Any]
 def run_abe(req: ABERequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L339-L348)
+[Source](../../../../../backend/api/processes.py#L345-L356)
 
 ## `run_dbe_auto_samples`
 
@@ -40,7 +40,7 @@ def run_abe(req: ABERequest) -> dict[str, Any]
 def run_dbe_auto_samples(req: DBEAutoRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L352-L357)
+[Source](../../../../../backend/api/processes.py#L360-L365)
 
 ## `run_dbe`
 
@@ -48,7 +48,7 @@ def run_dbe_auto_samples(req: DBEAutoRequest) -> dict[str, Any]
 def run_dbe(req: DBERequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L361-L387)
+[Source](../../../../../backend/api/processes.py#L369-L395)
 
 ## `run_gradient_correction`
 
@@ -56,7 +56,7 @@ def run_dbe(req: DBERequest) -> dict[str, Any]
 def run_gradient_correction(req: GCRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L391-L408)
+[Source](../../../../../backend/api/processes.py#L399-L416)
 
 ## `run_bg_neutral`
 
@@ -64,7 +64,7 @@ def run_gradient_correction(req: GCRequest) -> dict[str, Any]
 def run_bg_neutral(req: BGNeutralRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L412-L418)
+[Source](../../../../../backend/api/processes.py#L420-L426)
 
 ## `run_color_calib`
 
@@ -72,7 +72,7 @@ def run_bg_neutral(req: BGNeutralRequest) -> dict[str, Any]
 def run_color_calib(req: ColorCalibRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L422-L428)
+[Source](../../../../../backend/api/processes.py#L430-L436)
 
 ## `run_spcc`
 
@@ -80,7 +80,7 @@ def run_color_calib(req: ColorCalibRequest) -> dict[str, Any]
 def run_spcc(req: SPCCRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L432-L448)
+[Source](../../../../../backend/api/processes.py#L440-L456)
 
 ## `run_nbn`
 
@@ -88,7 +88,7 @@ def run_spcc(req: SPCCRequest) -> dict[str, Any]
 def run_nbn(req: NBNRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L452-L473)
+[Source](../../../../../backend/api/processes.py#L460-L481)
 
 ## `run_scnr`
 
@@ -96,7 +96,7 @@ def run_nbn(req: NBNRequest) -> dict[str, Any]
 def run_scnr(req: SCNRRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L477-L483)
+[Source](../../../../../backend/api/processes.py#L485-L491)
 
 ## `run_channel_extract`
 
@@ -104,7 +104,7 @@ def run_scnr(req: SCNRRequest) -> dict[str, Any]
 def run_channel_extract(req: ChannelExtractRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L487-L497)
+[Source](../../../../../backend/api/processes.py#L495-L505)
 
 ## `run_channel_combine`
 
@@ -112,7 +112,7 @@ def run_channel_extract(req: ChannelExtractRequest) -> dict[str, Any]
 def run_channel_combine(req: ChannelCombineRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L501-L520)
+[Source](../../../../../backend/api/processes.py#L509-L528)
 
 ## `run_histogram`
 
@@ -120,7 +120,7 @@ def run_channel_combine(req: ChannelCombineRequest) -> dict[str, Any]
 def run_histogram(req: HistogramRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L524-L527)
+[Source](../../../../../backend/api/processes.py#L532-L535)
 
 ## `run_curves`
 
@@ -128,7 +128,7 @@ def run_histogram(req: HistogramRequest) -> dict[str, Any]
 def run_curves(req: CurvesRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L531-L537)
+[Source](../../../../../backend/api/processes.py#L539-L545)
 
 ## `run_arcsinh`
 
@@ -136,7 +136,7 @@ def run_curves(req: CurvesRequest) -> dict[str, Any]
 def run_arcsinh(req: ArcsinhRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L541-L544)
+[Source](../../../../../backend/api/processes.py#L549-L552)
 
 ## `run_ghs`
 
@@ -144,7 +144,7 @@ def run_arcsinh(req: ArcsinhRequest) -> dict[str, Any]
 def run_ghs(req: GHSRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L548-L551)
+[Source](../../../../../backend/api/processes.py#L556-L559)
 
 ## `run_mas`
 
@@ -152,7 +152,7 @@ def run_ghs(req: GHSRequest) -> dict[str, Any]
 def run_mas(req: MASRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L555-L568)
+[Source](../../../../../backend/api/processes.py#L563-L576)
 
 ## `run_hdrmt`
 
@@ -160,7 +160,7 @@ def run_mas(req: MASRequest) -> dict[str, Any]
 def run_hdrmt(req: HDRMTRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L572-L575)
+[Source](../../../../../backend/api/processes.py#L580-L583)
 
 ## `run_lhe`
 
@@ -168,7 +168,7 @@ def run_hdrmt(req: HDRMTRequest) -> dict[str, Any]
 def run_lhe(req: LHERequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L579-L582)
+[Source](../../../../../backend/api/processes.py#L587-L590)
 
 ## `_safe_identifier`
 
@@ -176,7 +176,7 @@ def run_lhe(req: LHERequest) -> dict[str, Any]
 def _safe_identifier(name: str) -> str
 ```
 
-[Source](../../../../../backend/api/processes.py#L585-L590)
+[Source](../../../../../backend/api/processes.py#L593-L598)
 
 ## `run_pixelmath`
 
@@ -184,7 +184,7 @@ def _safe_identifier(name: str) -> str
 def run_pixelmath(req: PixelMathRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L594-L632)
+[Source](../../../../../backend/api/processes.py#L602-L643)
 
 ## `run_local_mask_attach`
 
@@ -194,7 +194,7 @@ def run_local_mask_attach(req: LocalMaskSpecRequest) -> dict[str, Any]
 
 > Attach a lightweight parametric or semantic Sky-Ground mask directly to target document.
 
-[Source](../../../../../backend/api/processes.py#L636-L663)
+[Source](../../../../../backend/api/processes.py#L647-L675)
 
 ## `run_mask_create`
 
@@ -202,7 +202,7 @@ def run_local_mask_attach(req: LocalMaskSpecRequest) -> dict[str, Any]
 def run_mask_create(req: MaskCreateRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L667-L745)
+[Source](../../../../../backend/api/processes.py#L679-L758)
 
 ## `run_mask_attach`
 
@@ -210,7 +210,7 @@ def run_mask_create(req: MaskCreateRequest) -> dict[str, Any]
 def run_mask_attach(req: MaskAttachRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L749-L761)
+[Source](../../../../../backend/api/processes.py#L762-L774)
 
 ## `run_mask_detach`
 
@@ -218,7 +218,7 @@ def run_mask_attach(req: MaskAttachRequest) -> dict[str, Any]
 def run_mask_detach(req: dict[str, str]) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L765-L771)
+[Source](../../../../../backend/api/processes.py#L778-L784)
 
 ## `run_mlt`
 
@@ -226,7 +226,7 @@ def run_mask_detach(req: dict[str, str]) -> dict[str, Any]
 def run_mlt(req: MLTRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L775-L778)
+[Source](../../../../../backend/api/processes.py#L788-L791)
 
 ## `run_deconvolution`
 
@@ -234,7 +234,7 @@ def run_mlt(req: MLTRequest) -> dict[str, Any]
 def run_deconvolution(req: DeconvRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L782-L793)
+[Source](../../../../../backend/api/processes.py#L795-L806)
 
 ## `run_star_reduction`
 
@@ -242,7 +242,7 @@ def run_deconvolution(req: DeconvRequest) -> dict[str, Any]
 def run_star_reduction(req: StarReduceRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L797-L800)
+[Source](../../../../../backend/api/processes.py#L810-L813)
 
 ## `run_star_separate`
 
@@ -250,7 +250,7 @@ def run_star_reduction(req: StarReduceRequest) -> dict[str, Any]
 def run_star_separate(req: StarSeparateRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L804-L817)
+[Source](../../../../../backend/api/processes.py#L817-L830)
 
 ## `run_star_recombine`
 
@@ -258,7 +258,7 @@ def run_star_separate(req: StarSeparateRequest) -> dict[str, Any]
 def run_star_recombine(req: StarRecombineRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L821-L831)
+[Source](../../../../../backend/api/processes.py#L834-L844)
 
 ## `run_auto_pipeline`
 
@@ -266,7 +266,7 @@ def run_star_recombine(req: StarRecombineRequest) -> dict[str, Any]
 def run_auto_pipeline(req: AutoPipelineRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L835-L848)
+[Source](../../../../../backend/api/processes.py#L848-L861)
 
 ## `run_recipe_steps`
 
@@ -274,7 +274,7 @@ def run_auto_pipeline(req: AutoPipelineRequest) -> dict[str, Any]
 def run_recipe_steps(req: RecipeRunRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L852-L868)
+[Source](../../../../../backend/api/processes.py#L865-L881)
 
 ## `get_process_catalog`
 
@@ -284,7 +284,7 @@ def get_process_catalog() -> dict[str, Any]
 
 > Return all registered processes and parameter schemas.
 
-[Source](../../../../../backend/api/processes.py#L886-L888)
+[Source](../../../../../backend/api/processes.py#L899-L901)
 
 ## `run_generic_process`
 
@@ -294,7 +294,7 @@ def run_generic_process(req: GenericProcessRequest) -> dict[str, Any]
 
 > Execute any standardized process from PROCESS_REGISTRY and commit to history.
 
-[Source](../../../../../backend/api/processes.py#L892-L905)
+[Source](../../../../../backend/api/processes.py#L905-L918)
 
 ## `preview_generic_process`
 
@@ -304,7 +304,7 @@ def preview_generic_process(req: LivePreviewRequest) -> Response
 
 > Non-destructive real-time preview (full downsampled or 1:1 native pixel ROI).
 
-[Source](../../../../../backend/api/processes.py#L909-L972)
+[Source](../../../../../backend/api/processes.py#L922-L985)
 
 ## `get_dynamic_psf`
 
@@ -312,7 +312,7 @@ def preview_generic_process(req: LivePreviewRequest) -> Response
 def get_dynamic_psf(req: dict[str, str]) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L976-L978)
+[Source](../../../../../backend/api/processes.py#L989-L991)
 
 ## `run_clone_stamp`
 
@@ -320,4 +320,4 @@ def get_dynamic_psf(req: dict[str, str]) -> dict[str, Any]
 def run_clone_stamp(req: CloneStampRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/processes.py#L982-L988)
+[Source](../../../../../backend/api/processes.py#L995-L1001)

@@ -8,7 +8,7 @@
 getActiveDoc()
 ```
 
-[Source](../../../../../frontend/js/store.js#L85-L87)
+[Source](../../../../../frontend/js/store.js#L87-L89)
 
 ## `upsertDocument`
 
@@ -16,7 +16,7 @@ getActiveDoc()
 upsertDocument(docSummary)
 ```
 
-[Source](../../../../../frontend/js/store.js#L89-L96)
+[Source](../../../../../frontend/js/store.js#L91-L98)
 
 ## `showToast`
 
@@ -24,4 +24,4 @@ upsertDocument(docSummary)
 function showToast(message, kind = "info")
 ```
 
-[Source](../../../../../frontend/js/store.js#L99-L109)
+[Source](../../../../../frontend/js/store.js#L101-L111)

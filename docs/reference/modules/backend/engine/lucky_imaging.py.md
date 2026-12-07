@@ -40,7 +40,7 @@ def parse_ser_header(raw_178: bytes) -> SERHeader
 def build_ser_header_bytes( width: int, height: int, frame_count: int, pixel_depth: int = 16, color_id: int = SER_MONO, observer: str = "AstroLab", instrument: str = "PlanetaryCam", telescope: str = "AppleSilicon-OTA", ) -> bytes
 ```
 
-[Source](../../../../../backend/engine/lucky_imaging.py#L94-L111)
+[Source](../../../../../backend/engine/lucky_imaging.py#L94-L111) · [Call site in test_delivery_regressions.py](../../../../../backend/tests/test_delivery_regressions.py#L280)
 
 ## `write_ser_bytes`
 
@@ -56,7 +56,7 @@ def write_ser_bytes(frames: Sequence[np.ndarray], pixel_depth: int = 16) -> byte
 def write_ser_file(path: str | Path, frames: Sequence[np.ndarray], pixel_depth: int = 16) -> Path
 ```
 
-[Source](../../../../../backend/engine/lucky_imaging.py#L132-L136) · [Call site in test_v95.py](../../../../../backend/tests/test_v95.py#L47)
+[Source](../../../../../backend/engine/lucky_imaging.py#L132-L136) · [Call site in test_cli_extensions.py](../../../../../backend/tests/test_cli_extensions.py#L113) · [Call site in test_v95.py](../../../../../backend/tests/test_v95.py#L47)
 
 ## `SERSequenceReader.__init__`
 

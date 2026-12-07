@@ -10,7 +10,7 @@ def _expand_inputs(items: list[str]) -> list[Path]
 
 > Expand files, directories, and glob patterns into sorted unique image paths.
 
-[Source](../../../../backend/cli.py#L51-L71)
+[Source](../../../../backend/cli.py#L65-L85)
 
 ## `_load_file`
 
@@ -18,7 +18,7 @@ def _expand_inputs(items: list[str]) -> list[Path]
 def _load_file(path: Path) -> tuple[Any, dict[str, Any]]
 ```
 
-[Source](../../../../backend/cli.py#L74-L75)
+[Source](../../../../backend/cli.py#L88-L89)
 
 ## `_write_new_file`
 
@@ -26,7 +26,7 @@ def _load_file(path: Path) -> tuple[Any, dict[str, Any]]
 def _write_new_file(path: Path, raw: bytes) -> None
 ```
 
-[Source](../../../../backend/cli.py#L78-L85)
+[Source](../../../../backend/cli.py#L92-L99)
 
 ## `_check_output_paths`
 
@@ -36,7 +36,7 @@ def _check_output_paths(outputs: list[tuple[Path, Path]]) -> bool
 
 > Reject conflicts for the entire batch before creating any outputs.
 
-[Source](../../../../backend/cli.py#L88-L110)
+[Source](../../../../backend/cli.py#L102-L124)
 
 ## `_check_output_paths.comparison_key`
 
@@ -44,7 +44,7 @@ def _check_output_paths(outputs: list[tuple[Path, Path]]) -> bool
 def comparison_key(path: Path) -> str
 ```
 
-[Source](../../../../backend/cli.py#L90-L94)
+[Source](../../../../backend/cli.py#L104-L108)
 
 ## `_save_file`
 
@@ -52,7 +52,7 @@ def comparison_key(path: Path) -> str
 def _save_file( data: Any, header: dict[str, Any], out_path: Path, fmt: str | None = None, apply_stf: bool = False, linked_stf: bool = True, icc_profile: str = "srgb", *, overwrite: bool = True, ) -> Path
 ```
 
-[Source](../../../../backend/cli.py#L113-L143)
+[Source](../../../../backend/cli.py#L127-L157)
 
 ## `cmd_info`
 
@@ -60,7 +60,7 @@ def _save_file( data: Any, header: dict[str, Any], out_path: Path, fmt: str | No
 def cmd_info(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L146-L161)
+[Source](../../../../backend/cli.py#L160-L175)
 
 ## `cmd_inspect`
 
@@ -68,7 +68,7 @@ def cmd_info(args: argparse.Namespace) -> int
 def cmd_inspect(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L164-L198)
+[Source](../../../../backend/cli.py#L178-L212)
 
 ## `cmd_stack`
 
@@ -76,7 +76,15 @@ def cmd_inspect(args: argparse.Namespace) -> int
 def cmd_stack(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L201-L252)
+[Source](../../../../backend/cli.py#L215-L272)
+
+## `cmd_stack.stage_frames`
+
+```python
+def stage_frames(paths: list[Path]) -> list[Path]
+```
+
+[Source](../../../../backend/cli.py#L224-L225)
 
 ## `_batch_run_steps`
 
@@ -84,7 +92,7 @@ def cmd_stack(args: argparse.Namespace) -> int
 def _batch_run_steps( inputs: list[str], output: str, steps: list[dict[str, Any]], fmt: str | None, ) -> int
 ```
 
-[Source](../../../../backend/cli.py#L255-L287)
+[Source](../../../../backend/cli.py#L275-L307)
 
 ## `cmd_auto`
 
@@ -92,7 +100,7 @@ def _batch_run_steps( inputs: list[str], output: str, steps: list[dict[str, Any]
 def cmd_auto(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L290-L295)
+[Source](../../../../backend/cli.py#L310-L315)
 
 ## `cmd_process`
 
@@ -100,7 +108,7 @@ def cmd_auto(args: argparse.Namespace) -> int
 def cmd_process(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L298-L304)
+[Source](../../../../backend/cli.py#L318-L324)
 
 ## `cmd_convert`
 
@@ -108,7 +116,7 @@ def cmd_process(args: argparse.Namespace) -> int
 def cmd_convert(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L307-L339)
+[Source](../../../../backend/cli.py#L327-L359)
 
 ## `cmd_serve`
 
@@ -116,7 +124,7 @@ def cmd_convert(args: argparse.Namespace) -> int
 def cmd_serve(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L342-L349)
+[Source](../../../../backend/cli.py#L362-L369)
 
 ## `cmd_list_ops`
 
@@ -124,7 +132,7 @@ def cmd_serve(args: argparse.Namespace) -> int
 def cmd_list_ops(_: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L352-L358)
+[Source](../../../../backend/cli.py#L372-L378)
 
 ## `cmd_run_op`
 
@@ -132,7 +140,7 @@ def cmd_list_ops(_: argparse.Namespace) -> int
 def cmd_run_op(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L361-L376)
+[Source](../../../../backend/cli.py#L381-L396)
 
 ## `cmd_benchmark`
 
@@ -140,7 +148,7 @@ def cmd_run_op(args: argparse.Namespace) -> int
 def cmd_benchmark(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L379-L393)
+[Source](../../../../backend/cli.py#L399-L413)
 
 ## `cmd_solve`
 
@@ -148,7 +156,7 @@ def cmd_benchmark(args: argparse.Namespace) -> int
 def cmd_solve(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L396-L420)
+[Source](../../../../backend/cli.py#L416-L440)
 
 ## `cmd_mosaic`
 
@@ -156,7 +164,7 @@ def cmd_solve(args: argparse.Namespace) -> int
 def cmd_mosaic(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L423-L442)
+[Source](../../../../backend/cli.py#L443-L462)
 
 ## `_parse_xy`
 
@@ -164,7 +172,7 @@ def cmd_mosaic(args: argparse.Namespace) -> int
 def _parse_xy(raw: str | None) -> tuple[float, float] | None
 ```
 
-[Source](../../../../backend/cli.py#L445-L451)
+[Source](../../../../backend/cli.py#L465-L471)
 
 ## `cmd_hdr`
 
@@ -172,7 +180,7 @@ def _parse_xy(raw: str | None) -> tuple[float, float] | None
 def cmd_hdr(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L454-L467)
+[Source](../../../../backend/cli.py#L474-L487)
 
 ## `cmd_comet`
 
@@ -180,7 +188,7 @@ def cmd_hdr(args: argparse.Namespace) -> int
 def cmd_comet(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L470-L489)
+[Source](../../../../backend/cli.py#L490-L509)
 
 ## `cmd_deband`
 
@@ -188,7 +196,7 @@ def cmd_comet(args: argparse.Namespace) -> int
 def cmd_deband(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L492-L505)
+[Source](../../../../backend/cli.py#L512-L525)
 
 ## `cmd_diagnose`
 
@@ -196,7 +204,7 @@ def cmd_deband(args: argparse.Namespace) -> int
 def cmd_diagnose(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L508-L524)
+[Source](../../../../backend/cli.py#L528-L544)
 
 ## `cmd_ai_run`
 
@@ -204,7 +212,47 @@ def cmd_diagnose(args: argparse.Namespace) -> int
 def cmd_ai_run(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L527-L542)
+[Source](../../../../backend/cli.py#L547-L580)
+
+## `cmd_ai_models`
+
+```python
+def cmd_ai_models(args: argparse.Namespace) -> int
+```
+
+[Source](../../../../backend/cli.py#L583-L613)
+
+## `cmd_star_separate`
+
+```python
+def cmd_star_separate(args: argparse.Namespace) -> int
+```
+
+[Source](../../../../backend/cli.py#L616-L629)
+
+## `cmd_star_recombine`
+
+```python
+def cmd_star_recombine(args: argparse.Namespace) -> int
+```
+
+[Source](../../../../backend/cli.py#L632-L638)
+
+## `cmd_nightscape`
+
+```python
+def cmd_nightscape(args: argparse.Namespace) -> int
+```
+
+[Source](../../../../backend/cli.py#L641-L687)
+
+## `cmd_lucky`
+
+```python
+def cmd_lucky(args: argparse.Namespace) -> int
+```
+
+[Source](../../../../backend/cli.py#L690-L726)
 
 ## `cmd_catalog`
 
@@ -212,7 +260,7 @@ def cmd_ai_run(args: argparse.Namespace) -> int
 def cmd_catalog(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L545-L567)
+[Source](../../../../backend/cli.py#L729-L751)
 
 ## `cmd_accel`
 
@@ -220,7 +268,7 @@ def cmd_catalog(args: argparse.Namespace) -> int
 def cmd_accel(_args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L570-L573)
+[Source](../../../../backend/cli.py#L754-L759)
 
 ## `cmd_build_app`
 
@@ -228,7 +276,7 @@ def cmd_accel(_args: argparse.Namespace) -> int
 def cmd_build_app(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L576-L579)
+[Source](../../../../backend/cli.py#L762-L765)
 
 ## `cmd_spfc`
 
@@ -236,7 +284,7 @@ def cmd_build_app(args: argparse.Namespace) -> int
 def cmd_spfc(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L582-L598)
+[Source](../../../../backend/cli.py#L768-L784)
 
 ## `cmd_mgc`
 
@@ -244,7 +292,7 @@ def cmd_spfc(args: argparse.Namespace) -> int
 def cmd_mgc(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L601-L625)
+[Source](../../../../backend/cli.py#L787-L811)
 
 ## `cmd_bxt_lite`
 
@@ -252,7 +300,7 @@ def cmd_mgc(args: argparse.Namespace) -> int
 def cmd_bxt_lite(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L628-L645)
+[Source](../../../../backend/cli.py#L814-L831)
 
 ## `cmd_continuum`
 
@@ -260,7 +308,7 @@ def cmd_bxt_lite(args: argparse.Namespace) -> int
 def cmd_continuum(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L648-L660)
+[Source](../../../../backend/cli.py#L834-L846)
 
 ## `cmd_blend`
 
@@ -268,7 +316,7 @@ def cmd_continuum(args: argparse.Namespace) -> int
 def cmd_blend(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L663-L669)
+[Source](../../../../backend/cli.py#L849-L855)
 
 ## `cmd_align`
 
@@ -276,7 +324,7 @@ def cmd_blend(args: argparse.Namespace) -> int
 def cmd_align(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L672-L681)
+[Source](../../../../backend/cli.py#L858-L867)
 
 ## `cmd_nsg`
 
@@ -284,7 +332,7 @@ def cmd_align(args: argparse.Namespace) -> int
 def cmd_nsg(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L684-L690)
+[Source](../../../../backend/cli.py#L870-L876)
 
 ## `cmd_drizzle`
 
@@ -292,7 +340,7 @@ def cmd_nsg(args: argparse.Namespace) -> int
 def cmd_drizzle(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L693-L705)
+[Source](../../../../backend/cli.py#L879-L891)
 
 ## `build_parser`
 
@@ -300,7 +348,7 @@ def cmd_drizzle(args: argparse.Namespace) -> int
 def build_parser() -> argparse.ArgumentParser
 ```
 
-[Source](../../../../backend/cli.py#L708-L985)
+[Source](../../../../backend/cli.py#L894-L1235) · [Call site in test_cli_extensions.py](../../../../backend/tests/test_cli_extensions.py#L39)
 
 ## `_cmd_photometry`
 
@@ -308,7 +356,7 @@ def build_parser() -> argparse.ArgumentParser
 def _cmd_photometry(args: argparse.Namespace) -> int
 ```
 
-[Source](../../../../backend/cli.py#L988-L1012)
+[Source](../../../../backend/cli.py#L1238-L1274)
 
 ## `main`
 
@@ -316,4 +364,4 @@ def _cmd_photometry(args: argparse.Namespace) -> int
 def main(argv: list[str] | None = None) -> int
 ```
 
-[Source](../../../../backend/cli.py#L1015-L1022) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)
+[Source](../../../../backend/cli.py#L1277-L1284) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)

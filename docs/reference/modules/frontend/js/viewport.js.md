@@ -8,7 +8,7 @@
 constructor( canvas, container, onDbeChanged, onRoiChanged, onCloneChanged, onRulerFinished = null, onGameChanged = null, onStarProbe = null, onLocalMaskChanged = null )
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L12-L71)
+[Source](../../../../../frontend/js/viewport.js#L12-L73)
 
 ## `ViewportController.resizeCanvas`
 
@@ -16,7 +16,7 @@ constructor( canvas, container, onDbeChanged, onRoiChanged, onCloneChanged, onRu
 resizeCanvas()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L73-L83)
+[Source](../../../../../frontend/js/viewport.js#L75-L103)
 
 ## `ViewportController.updateShaderAdjustments`
 
@@ -24,7 +24,7 @@ resizeCanvas()
 updateShaderAdjustments(adjust = null)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L85-L90)
+[Source](../../../../../frontend/js/viewport.js#L105-L110)
 
 ## `ViewportController.setLivePreviewBlob`
 
@@ -32,7 +32,7 @@ updateShaderAdjustments(adjust = null)
 async setLivePreviewBlob(blob)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L92-L105)
+[Source](../../../../../frontend/js/viewport.js#L112-L125)
 
 ## `ViewportController.setLivePreviewBlob.i.onload`
 
@@ -40,7 +40,7 @@ async setLivePreviewBlob(blob)
 i.onload = ()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L98)
+[Source](../../../../../frontend/js/viewport.js#L118)
 
 ## `ViewportController.clearLivePreview`
 
@@ -48,7 +48,7 @@ i.onload = ()
 clearLivePreview()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L107-L115)
+[Source](../../../../../frontend/js/viewport.js#L127-L135)
 
 ## `ViewportController.loadPreview`
 
@@ -56,7 +56,7 @@ clearLivePreview()
 async loadPreview(fitIfNewDoc = false)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L117-L183)
+[Source](../../../../../frontend/js/viewport.js#L137-L205)
 
 ## `ViewportController.loadPreview.loadImg`
 
@@ -66,7 +66,7 @@ loadImg = (url)
 
 > Fallback: 8-bit PNG over HTTP
 
-[Source](../../../../../frontend/js/viewport.js#L159-L165)
+[Source](../../../../../frontend/js/viewport.js#L181-L187)
 
 ## `ViewportController.loadPreview.loadImg.img.onload`
 
@@ -74,15 +74,15 @@ loadImg = (url)
 img.onload = ()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L162)
+[Source](../../../../../frontend/js/viewport.js#L184)
 
 ## `ViewportController.fitToScreen`
 
 ```javascript
-fitToScreen()
+fitToScreen(rect = this.container.getBoundingClientRect())
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L185-L198)
+[Source](../../../../../frontend/js/viewport.js#L207-L220)
 
 ## `ViewportController.zoom100`
 
@@ -90,7 +90,7 @@ fitToScreen()
 zoom100()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L200-L209)
+[Source](../../../../../frontend/js/viewport.js#L222-L232)
 
 ## `ViewportController.zoom400`
 
@@ -98,7 +98,7 @@ zoom100()
 zoom400()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L211-L220)
+[Source](../../../../../frontend/js/viewport.js#L234-L244)
 
 ## `ViewportController.updateZoomHud`
 
@@ -106,7 +106,7 @@ zoom400()
 updateZoomHud()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L222-L225)
+[Source](../../../../../frontend/js/viewport.js#L246-L253)
 
 ## `ViewportController.screenToImage`
 
@@ -114,7 +114,7 @@ updateZoomHud()
 screenToImage(clientX, clientY)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L227-L238)
+[Source](../../../../../frontend/js/viewport.js#L255-L266)
 
 ## `ViewportController.draw`
 
@@ -122,7 +122,7 @@ screenToImage(clientX, clientY)
 draw()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L240-L617)
+[Source](../../../../../frontend/js/viewport.js#L268-L645)
 
 ## `ViewportController._drawLocalMaskHandles`
 
@@ -130,7 +130,7 @@ draw()
 _drawLocalMaskHandles(ctx, doc)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L619-L708)
+[Source](../../../../../frontend/js/viewport.js#L647-L736)
 
 ## `ViewportController._hitTestLocalMaskHandle`
 
@@ -138,7 +138,7 @@ _drawLocalMaskHandles(ctx, doc)
 _hitTestLocalMaskHandle(sx, sy, doc)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L710-L733)
+[Source](../../../../../frontend/js/viewport.js#L738-L761)
 
 ## `ViewportController.drawWcsOverlay`
 
@@ -146,7 +146,7 @@ _hitTestLocalMaskHandle(sx, sy, doc)
 drawWcsOverlay(ctx, rect)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L735-L898)
+[Source](../../../../../frontend/js/viewport.js#L763-L926)
 
 ## `ViewportController.drawWcsOverlay.overlaps`
 
@@ -154,7 +154,7 @@ drawWcsOverlay(ctx, rect)
 overlaps = (b)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L772-L775)
+[Source](../../../../../frontend/js/viewport.js#L800-L803)
 
 ## `ViewportController.drawWcsOverlay.placeLabel`
 
@@ -162,7 +162,7 @@ overlaps = (b)
 placeLabel = (text, baseX, baseY, color, leaderFrom = null)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L776-L817)
+[Source](../../../../../frontend/js/viewport.js#L804-L845)
 
 ## `ViewportController.bindEvents`
 
@@ -170,7 +170,7 @@ placeLabel = (text, baseX, baseY, color, leaderFrom = null)
 bindEvents()
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L900-L1215)
+[Source](../../../../../frontend/js/viewport.js#L928-L1248)
 
 ## `ViewportController.handleHoverProbe`
 
@@ -178,7 +178,7 @@ bindEvents()
 handleHoverProbe(clientX, clientY)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L1217-L1249)
+[Source](../../../../../frontend/js/viewport.js#L1250-L1282)
 
 ## `ViewportController.fetchProbe`
 
@@ -186,4 +186,4 @@ handleHoverProbe(clientX, clientY)
 async fetchProbe(docId, x, y, linEl, aduEl)
 ```
 
-[Source](../../../../../frontend/js/viewport.js#L1251-L1267)
+[Source](../../../../../frontend/js/viewport.js#L1284-L1300)

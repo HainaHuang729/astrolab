@@ -37,7 +37,7 @@ switchRawMode: (docId, rawMode)
 ## `createDemoDocument`
 
 ```javascript
-createDemoDocument: ()
+createDemoDocument: (sample = "nebula")
 ```
 
 [Source](../../../../../frontend/js/api.js#L41-L42)
@@ -802,13 +802,21 @@ starscapeStackDemo: ()
 
 [Source](../../../../../frontend/js/api.js#L610-L611)
 
+## `nightscapeComposite`
+
+```javascript
+nightscapeComposite: (payload)
+```
+
+[Source](../../../../../frontend/js/api.js#L613-L618)
+
 ## `listGaiaPacks`
 
 ```javascript
 listGaiaPacks: ()
 ```
 
-[Source](../../../../../frontend/js/api.js#L613)
+[Source](../../../../../frontend/js/api.js#L620)
 
 ## `installGaiaPack`
 
@@ -816,7 +824,7 @@ listGaiaPacks: ()
 installGaiaPack: (packId, starCount = 1200)
 ```
 
-[Source](../../../../../frontend/js/api.js#L615-L620)
+[Source](../../../../../frontend/js/api.js#L622-L627)
 
 ## `getGpuV10Info`
 
@@ -824,7 +832,7 @@ installGaiaPack: (packId, starCount = 1200)
 getGpuV10Info: ()
 ```
 
-[Source](../../../../../frontend/js/api.js#L622)
+[Source](../../../../../frontend/js/api.js#L629)
 
 ## `runStackingForm`
 
@@ -832,7 +840,7 @@ getGpuV10Info: ()
 runStackingForm: (formData)
 ```
 
-[Source](../../../../../frontend/js/api.js#L624-L625)
+[Source](../../../../../frontend/js/api.js#L631-L632)
 
 ## `runStackingDemo`
 
@@ -840,4 +848,4 @@ runStackingForm: (formData)
 runStackingDemo: (params = {})
 ```
 
-[Source](../../../../../frontend/js/api.js#L627-L638)
+[Source](../../../../../frontend/js/api.js#L634-L645)

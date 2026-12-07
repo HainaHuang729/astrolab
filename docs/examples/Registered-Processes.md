@@ -557,6 +557,46 @@ Apple Silicon Metal FFT / 分离核 SIMD 阻尼 Richardson-Lucy 光学反卷积�
 PYTHONPATH=. .venv/bin/python examples/process_registry_demo.py gpu_bxt_fast
 ```
 
+## 广角去紫/蓝边 (Defringe) · `widefield_defringe`
+
+抑制大光圈广角镜头星周的蓝紫/品红轴向色差与高饱和艳蓝球差晕，同时自动保护真实 Hα 红区与凉蓝夜空。
+
+分类为「背景与色彩 (线性)」，处理阶段为 `nonlinear`。
+
+```sh
+PYTHONPATH=. .venv/bin/python examples/process_registry_demo.py widefield_defringe
+```
+
+## 边角星点圆化 (EdgeRound) · `round_edge_stars`
+
+自动识别四边与四角彗差/像散拖尾，在星点质心重建对称圆形点源星像，不损伤中心星场。
+
+分类为「降噪、星云分离与锐化」，处理阶段为 `nonlinear`。
+
+```sh
+PYTHONPATH=. .venv/bin/python examples/process_registry_demo.py round_edge_stars
+```
+
+## 按星等减星 (StarThin) · `thin_faint_stars`
+
+按局部星等峰值选择性压薄暗弱背景碎星，保留明亮主星与星座骨架，让银河星云更干净通透。
+
+分类为「降噪、星云分离与锐化」，处理阶段为 `nonlinear`。
+
+```sh
+PYTHONPATH=. .venv/bin/python examples/process_registry_demo.py thin_faint_stars
+```
+
+## Orton 梦幻柔光 · `orton_dream_glow`
+
+双尺度 Screen 柔雾氛围叠加去色亮星 Pro-Mist 光晕，提升银河星野的通透朦胧感。
+
+分类为「拉伸与动态范围」，处理阶段为 `nonlinear`。
+
+```sh
+PYTHONPATH=. .venv/bin/python examples/process_registry_demo.py orton_dream_glow
+```
+
 ## 固化 STF 拉伸 · `stf_bake`
 
 将自动屏幕传输函数永久应用到像素矩阵。

@@ -24,12 +24,12 @@ function isStepCompleted(step, doc)
 function getProcessMeta(id)
 ```
 
-[Source](../../../../../frontend/js/process_catalog.js#L268-L270)
+[Source](../../../../../frontend/js/process_catalog.js#L413-L415)
 
-## `getTierCounts`
+## `filterProcessCategories`
 
 ```javascript
-function getTierCounts()
+function filterProcessCategories(categoryId, query)
 ```
 
-[Source](../../../../../frontend/js/process_catalog.js#L272-L282)
+[Source](../../../../../frontend/js/process_catalog.js#L417-L434)

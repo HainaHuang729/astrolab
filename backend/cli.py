@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import asdict, is_dataclass
 import glob
 import json
 import os
@@ -13,16 +14,27 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from backend.engine.accel import get_accel_info
 from backend.engine.advanced import comet_alignment, debanding_reduction, hdr_composition
-from backend.engine.ai_onnx import AI_MODEL_PROFILES, run_ai_task
+from backend.engine.ai_onnx import (
+    AI_MODEL_PROFILES,
+    OPEN_SOURCE_MODEL_HUB,
+    download_onnx_model,
+    get_onnx_runtime_info,
+    run_ai_task,
+)
 from backend.engine.astrometry import invalidate_quad_cache, solve_astrometry
 from backend.engine.benchmark import run_calibration_benchmark
 from backend.engine.bxt_lite import bxt_lite_deconvolution
 from backend.engine.catalog_db import get_catalog_db_stats, import_custom_csv, query_stars_cone
 from backend.engine.color import blend_images, continuum_subtract_blend, spfc_calibrate
+from backend.engine.denoise_sharpen import recombine_stars, separate_stars
 from backend.engine.diagnostics import aberration_inspector, render_tilt_heatmap_png, smart_advisor_diagnose
+from backend.engine.gpu_metal import detect_compute_backend
 from backend.engine.io_handler import FITS_EXTS, SUPPORTED_IMAGE_EXTS, convert_fits_bytes, export_image_bytes, load_image_bytes
+from backend.engine.lucky_imaging import SERSequenceReader, load_video_frames, run_lucky_imaging_pipeline
 from backend.engine.macos_native import build_macos_app
 from backend.engine.mgc import (
     SURVEY_PRESETS,
@@ -40,6 +52,7 @@ from backend.engine.preprocess import (
 )
 from backend.engine.photometry import observation_metadata, render_light_curve_png, run_differential_photometry_sequence
 from backend.engine.plugin_sandbox import discover_and_register_plugins
+from backend.engine.starscape_stack import composite_nightscape, run_sky_ground_dual_stack
 from backend.engine.stf import compute_auto_stf
 from backend.engine.wbpp_inputs import WBPPStaging
 from backend.registry import PROCESS_SPECS, get_process
@@ -543,9 +556,173 @@ def cmd_ai_run(args: argparse.Namespace) -> int:
         prefer_coreml=not args.cpu,
         pre_stretch=bool(args.pre_stretch),
         profile=args.profile,
+        cond_vec=args.cond,
+        guard_margin=args.guard_margin,
+        auto_linear_norm=args.auto_linear_norm,
     )
     saved = _save_file(out, hdr, Path(args.output), fmt=args.format)
-    print(f"AI 分块推理完成 ({info['engine']} · tiles={info['tiles_run']} · pre_stretch={info.get('pre_stretch')}) -> {saved}")
+    extra: list[str] = []
+    if info.get("dynamic_snr") is not None:
+        extra.append(f"dyn_snr={info['dynamic_snr']}")
+    if info.get("deconv_damped"):
+        extra.append(f"damped_cond={info.get('cond_vec')}")
+    extra_str = (" · " + " · ".join(extra)) if extra else ""
+    print(
+        f"AI 分块推理完成 ({info['engine']} · tiles={info['tiles_run']} · "
+        f"auto_norm={info.get('auto_linear_norm')}{extra_str}) -> {saved}"
+    )
+    if args.stars_out:
+        stars = np.clip(data.astype(np.float32, copy=False) - out, 0.0, 1.0).astype(np.float32)
+        stars_saved = _save_file(stars, hdr, Path(args.stars_out), fmt=args.format)
+        print(f"已导出可逆星点层 (stars) -> {stars_saved}")
+    for msg in info.get("warnings") or []:
+        print(f"[WARN] {msg}", file=sys.stderr)
+    return 0
+
+
+def cmd_ai_models(args: argparse.Namespace) -> int:
+    act = args.action
+    if act == "status":
+        print(json.dumps(get_onnx_runtime_info(), ensure_ascii=False, indent=2))
+        return 0
+    if act == "list":
+        print(f"{'模型 ID':28s} {'Profile':22s} {'文件名':30s} {'SHA-256':14s} {'说明'}")
+        print("-" * 120)
+        for item in OPEN_SOURCE_MODEL_HUB:
+            sha = (item.get("sha256") or "-")[:12]
+            print(
+                f"{item['id'][:28]:28s} {item['profile'][:22]:22s} "
+                f"{item['filename'][:30]:30s} {sha:14s} {item.get('description', '')}"
+            )
+        return 0
+    if act == "download":
+        targets = list(args.model_ids or [])
+        if args.all_openastroai:
+            for mid in ("openastroai_denoise_v1", "openastroai_starsep_v1", "openastroai_deconv_v1"):
+                if mid not in targets:
+                    targets.append(mid)
+        if not targets:
+            print("错误: 请指定至少一个 model_id，或传入 --all-openastroai", file=sys.stderr)
+            return 1
+        for mid in targets:
+            res = download_onnx_model(model_id=mid, timeout=args.timeout)
+            m = res["model"]
+            print(f"[OK] {mid} -> {m['name']} ({m['size_kb']} KB)")
+        return 0
+    print(f"未知 ai-models 操作: {act}", file=sys.stderr)
+    return 1
+
+
+def cmd_star_separate(args: argparse.Namespace) -> int:
+    data, hdr = _load_file(Path(args.file))
+    starless, stars = separate_stars(
+        data,
+        sensitivity=args.sensitivity,
+        halo_radius=args.halo,
+        edge_halo_radius=args.edge_halo,
+    )
+    sl_saved = _save_file(starless, hdr, Path(args.starless), fmt=args.format)
+    print(f"传统去星完成: starless -> {sl_saved}")
+    if args.stars:
+        st_saved = _save_file(stars, hdr, Path(args.stars), fmt=args.format)
+        print(f"已导出星点层: stars -> {st_saved}")
+    return 0
+
+
+def cmd_star_recombine(args: argparse.Namespace) -> int:
+    starless, hdr = _load_file(Path(args.starless))
+    stars, _ = _load_file(Path(args.stars))
+    combined = recombine_stars(starless, stars, star_strength=args.strength)
+    saved = _save_file(combined, hdr, Path(args.output), fmt=args.format)
+    print(f"星点 Screen 合并完成 (strength={args.strength}) -> {saved}")
+    return 0
+
+
+def cmd_nightscape(args: argparse.Namespace) -> int:
+    act = args.action
+    if act == "composite":
+        if not args.sky or not args.ground:
+            print("错误: nightscape composite 需要同时指定 --sky 与 --ground", file=sys.stderr)
+            return 1
+        sky, sky_hdr = _load_file(Path(args.sky))
+        ground, _ = _load_file(Path(args.ground))
+        subject = _load_file(Path(args.subject))[0] if args.subject else None
+        out, info = composite_nightscape(
+            sky,
+            ground,
+            subject_frame=subject,
+            pitch_offset=args.pitch_offset,
+            horizon_bias=args.horizon_bias,
+            forest_denoise=args.forest_denoise,
+            canopy_clamp=args.canopy_clamp,
+            horizon_veil=args.horizon_veil,
+            subject_align=not args.no_subject_align,
+        )
+        saved = _save_file(out, sky_hdr, Path(args.output), fmt=args.format)
+        print(
+            f"星野地景合成完成 (地景像素={info.get('matte_ground_fraction')}, "
+            f"天空={info.get('matte_sky_fraction')}) -> {saved}"
+        )
+        return 0
+    if act == "dual-stack":
+        paths = _expand_inputs(args.files or [])
+        if len(paths) < 2:
+            print("错误: nightscape dual-stack 至少需要 2 帧星野序列", file=sys.stderr)
+            return 1
+        frames = [_load_file(p)[0] for p in paths]
+        _, hdr0 = _load_file(paths[0])
+        out, info = run_sky_ground_dual_stack(
+            frames,
+            feather_px=args.feather,
+            horizon_bias=args.horizon_bias,
+            sigma_clip=args.sigma_clip,
+        )
+        saved = _save_file(out, hdr0, Path(args.output), fmt=args.format)
+        print(
+            f"星野天/地双叠加完成 ({info.get('n_frames', len(paths))} 帧, "
+            f"RMS={info.get('sky_alignment_rms_px')}px) -> {saved}"
+        )
+        return 0
+    print(f"未知 nightscape 操作: {act}", file=sys.stderr)
+    return 1
+
+
+def cmd_lucky(args: argparse.Namespace) -> int:
+    raw_inputs = list(args.inputs)
+    frames: list[np.ndarray] = []
+    hdr0: dict[str, Any] = {"OBJECT": "AstroLab Lucky Stack"}
+    if len(raw_inputs) == 1 and Path(raw_inputs[0]).is_file():
+        src = Path(raw_inputs[0])
+        suf = src.suffix.lower()
+        if suf == ".ser":
+            frames = SERSequenceReader(src).read_all(max_frames=args.max_frames)
+        elif suf in (".avi", ".mp4", ".mov"):
+            frames = load_video_frames(src, max_frames=args.max_frames)
+    if not frames:
+        paths = _expand_inputs(raw_inputs)
+        if len(paths) < 2:
+            print("错误: lucky 成像至少需要 1 个 SER/AVI 视频或 2 张图像序列", file=sys.stderr)
+            return 1
+        frames = [_load_file(p)[0] for p in paths[: args.max_frames]]
+        _, hdr0 = _load_file(paths[0])
+    wg = tuple(float(v) for v in args.wavelet)
+    if len(wg) != 4:
+        print("错误: --wavelet 必须提供 4 个浮点增益", file=sys.stderr)
+        return 1
+    out, info = run_lucky_imaging_pipeline(
+        frames,
+        keep_fraction=args.keep,
+        ap_size=args.ap_size,
+        ap_overlap=args.ap_overlap,
+        wavelet_gains=wg,  # type: ignore[arg-type]
+        denoise_sigma=args.denoise,
+        rgb_align=not args.no_rgb_align,
+    )
+    saved = _save_file(out, hdr0, Path(args.output), fmt=args.format)
+    print(
+        f"行星幸运成像完成 (精选 {info.get('selected_frames')}/{info.get('total_frames')} 帧, "
+        f"AP={info.get('ap_count')}) -> {saved}"
+    )
     return 0
 
 
@@ -576,6 +753,8 @@ def cmd_catalog(args: argparse.Namespace) -> int:
 
 def cmd_accel(_args: argparse.Namespace) -> int:
     info = get_accel_info()
+    backend = detect_compute_backend()
+    info["gpu_metal"] = asdict(backend) if is_dataclass(backend) else dict(backend.__dict__)
     print(json.dumps(info, ensure_ascii=False, indent=2))
     return 0
 
@@ -728,7 +907,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("-o", "--out", help="输出 CSV 或 JSON 报告路径")
     p_insp.set_defaults(func=cmd_inspect)
 
-    p_stack = sub.add_parser("stack", help="WBPP 2.x 批量校准、配准与叠加")
+    p_stack = sub.add_parser("stack", help="WBPP 3.0 批量校准、配准与叠加")
     p_stack.add_argument("--lights", nargs="+", required=True)
     p_stack.add_argument("--darks", nargs="*")
     p_stack.add_argument("--flats", nargs="*")
@@ -859,17 +1038,77 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ai = sub.add_parser("ai-run", help="本地 ONNX Runtime / CoreML 分块滑窗 AI 推理")
     p_ai.add_argument("file")
-    p_ai.add_argument("--task", default="starless", choices=["starless", "denoise", "bg_extract", "custom"])
+    p_ai.add_argument("--task", default="starless", choices=["starless", "denoise", "deconv", "bg_extract", "custom"])
     p_ai.add_argument("--model", default="builtin", help="builtin 或 .onnx 模型路径")
     p_ai.add_argument("--profile", default=None, choices=list(AI_MODEL_PROFILES.keys()), help="预设模型管线配置")
     p_ai.add_argument("--pre-stretch", action="store_true", dest="pre_stretch", help="推理前自动可逆 MTF 拉伸并在推理后逆还原线性空间")
-    p_ai.add_argument("--tile", type=int, default=256)
-    p_ai.add_argument("--overlap", type=int, default=32)
+    p_ai.add_argument("--auto-linear-norm", action=argparse.BooleanOptionalAction, default=None, dest="auto_linear_norm", help="开关线性自动归一化与域/SNR 保护")
+    p_ai.add_argument("--tile", type=int, default=None, help="滑窗块大小（省略则使用 Profile 默认值）")
+    p_ai.add_argument("--overlap", type=int, default=None, help="滑窗重叠像素（省略则使用 Profile 默认值）")
+    p_ai.add_argument("--guard-margin", type=int, default=None, dest="guard_margin", help="边缘保护裁剪宽度（省略则使用 Profile 默认值）")
+    p_ai.add_argument("--cond", nargs="+", type=float, default=None, help="模型条件向量（如 Denoise [strength detail] 或 Deconv [correct stars nonstellar]）")
     p_ai.add_argument("--blend", type=float, default=1.0)
     p_ai.add_argument("--cpu", action="store_true", help="仅使用 CPUExecutionProvider")
+    p_ai.add_argument("--stars-out", default=None, dest="stars_out", help="可选导出可逆 stars 差值层路径")
     p_ai.add_argument("-o", "--output", required=True)
     p_ai.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
     p_ai.set_defaults(func=cmd_ai_run)
+
+    p_aim = sub.add_parser("ai-models", help="查看/下载并 SHA-256 校验 OpenAstroAI 与预置 ONNX 模型")
+    p_aim.add_argument("action", choices=["status", "list", "download"])
+    p_aim.add_argument("model_ids", nargs="*", help="download 操作时指定的模型 ID")
+    p_aim.add_argument("--all-openastroai", action="store_true", dest="all_openastroai", help="一键下载全部 3 个 OpenAstroAI v1.2.0 权重")
+    p_aim.add_argument("--timeout", type=float, default=180.0)
+    p_aim.set_defaults(func=cmd_ai_models)
+
+    p_ss = sub.add_parser("star-separate", help="传统多尺度抠洞分离 Starless 与 Stars 双图层")
+    p_ss.add_argument("file")
+    p_ss.add_argument("--starless", required=True, help="输出无星底图路径")
+    p_ss.add_argument("--stars", default=None, help="可选输出星点层路径")
+    p_ss.add_argument("--sensitivity", type=float, default=3.5)
+    p_ss.add_argument("--halo", type=int, default=3)
+    p_ss.add_argument("--edge-halo", type=int, default=0, dest="edge_halo")
+    p_ss.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_ss.set_defaults(func=cmd_star_separate)
+
+    p_sr = sub.add_parser("star-recombine", help="Screen 混合合并 Starless 与 Stars 图层")
+    p_sr.add_argument("--starless", required=True)
+    p_sr.add_argument("--stars", required=True)
+    p_sr.add_argument("--strength", type=float, default=1.0)
+    p_sr.add_argument("-o", "--output", required=True)
+    p_sr.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_sr.set_defaults(func=cmd_star_recombine)
+
+    p_ns = sub.add_parser("nightscape", help="广角星野地景多帧合成 (composite) 与天地分离双叠加 (dual-stack)")
+    p_ns.add_argument("action", choices=["composite", "dual-stack"])
+    p_ns.add_argument("files", nargs="*", help="dual-stack 模式输入 2+ 帧星野序列")
+    p_ns.add_argument("--sky", default=None, help="composite 模式：已跟踪/干净天空图")
+    p_ns.add_argument("--ground", default=None, help="composite 模式：清晰静止地景图")
+    p_ns.add_argument("--subject", default=None, help="composite 模式：可选人物/点亮主体帧")
+    p_ns.add_argument("--pitch-offset", type=int, default=0, dest="pitch_offset")
+    p_ns.add_argument("--horizon-bias", type=float, default=0.0, dest="horizon_bias")
+    p_ns.add_argument("--forest-denoise", type=float, default=0.65, dest="forest_denoise")
+    p_ns.add_argument("--canopy-clamp", type=float, default=0.85, dest="canopy_clamp")
+    p_ns.add_argument("--horizon-veil", type=float, default=0.12, dest="horizon_veil")
+    p_ns.add_argument("--no-subject-align", action="store_true", dest="no_subject_align")
+    p_ns.add_argument("--feather", type=float, default=12.0, help="dual-stack 地平线过渡羽化像素")
+    p_ns.add_argument("--sigma-clip", type=float, default=2.6, dest="sigma_clip")
+    p_ns.add_argument("-o", "--output", required=True)
+    p_ns.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_ns.set_defaults(func=cmd_nightscape)
+
+    p_lk = sub.add_parser("lucky", help="行星幸运成像 (SER/AVI 视频或图像序列 AP 多点对齐叠加与小波锐化)")
+    p_lk.add_argument("inputs", nargs="+", help="单个 SER/AVI 视频文件或 2+ 张图像文件")
+    p_lk.add_argument("--keep", type=float, default=0.30, help="优选保留帧比例 (0-1)")
+    p_lk.add_argument("--ap-size", type=int, default=40, dest="ap_size")
+    p_lk.add_argument("--ap-overlap", type=float, default=0.50, dest="ap_overlap")
+    p_lk.add_argument("--wavelet", nargs=4, type=float, default=[2.05, 1.55, 1.22, 1.04])
+    p_lk.add_argument("--denoise", type=float, default=0.65)
+    p_lk.add_argument("--no-rgb-align", action="store_true", dest="no_rgb_align")
+    p_lk.add_argument("--max-frames", type=int, default=300, dest="max_frames")
+    p_lk.add_argument("-o", "--output", default="Lucky_Stack.fits")
+    p_lk.add_argument("--format", choices=["fits", "xisf", "tiff16", "tiff32", "png", "jpeg"])
+    p_lk.set_defaults(func=cmd_lucky)
 
     p_al = sub.add_parser("align", help="独立 StarAlignment 跨通道对齐配准")
     p_al.add_argument("target")

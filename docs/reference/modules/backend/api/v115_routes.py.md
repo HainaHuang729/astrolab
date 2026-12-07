@@ -8,7 +8,7 @@
 def list_plugins_endpoint() -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/v115_routes.py#L46-L47)
+[Source](../../../../../backend/api/v115_routes.py#L47-L48)
 
 ## `reload_plugins_endpoint`
 
@@ -16,7 +16,7 @@ def list_plugins_endpoint() -> dict[str, Any]
 def reload_plugins_endpoint() -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/v115_routes.py#L51-L52)
+[Source](../../../../../backend/api/v115_routes.py#L52-L53)
 
 ## `install_plugin_endpoint`
 
@@ -24,7 +24,7 @@ def reload_plugins_endpoint() -> dict[str, Any]
 def install_plugin_endpoint(req: InstallPluginRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/v115_routes.py#L56-L68)
+[Source](../../../../../backend/api/v115_routes.py#L57-L69)
 
 ## `run_photometry_on_docs_endpoint`
 
@@ -32,7 +32,7 @@ def install_plugin_endpoint(req: InstallPluginRequest) -> dict[str, Any]
 def run_photometry_on_docs_endpoint(req: PhotometryDocsRequest) -> dict[str, Any]
 ```
 
-[Source](../../../../../backend/api/v115_routes.py#L72-L87)
+[Source](../../../../../backend/api/v115_routes.py#L73-L95)
 
 ## `run_demo_exoplanet_transit_endpoint`
 
@@ -42,4 +42,4 @@ def run_demo_exoplanet_transit_endpoint(n_frames: int = 40) -> dict[str, Any]
 
 > Synthesize a realistic 40-frame exoplanet transit sequence with seeing & thin clouds and measure it.
 
-[Source](../../../../../backend/api/v115_routes.py#L91-L151)
+[Source](../../../../../backend/api/v115_routes.py#L99-L159)

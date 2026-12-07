@@ -8,7 +8,7 @@
 def _run_playwright_or_dom_gate() -> dict[str, Any]
 ```
 
-[Source](../../../../scripts/release_check.py#L31-L117)
+[Source](../../../../scripts/release_check.py#L31-L134)
 
 ## `main`
 
@@ -16,4 +16,4 @@ def _run_playwright_or_dom_gate() -> dict[str, Any]
 def main() -> int
 ```
 
-[Source](../../../../scripts/release_check.py#L120-L215) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)
+[Source](../../../../scripts/release_check.py#L137-L232) · [Call site in process_registry_demo.py](../../../../examples/process_registry_demo.py#L69)

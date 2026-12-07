@@ -8,15 +8,15 @@
 function initStackingModal(onDocumentsUpdated)
 ```
 
-[Source](../../../../../frontend/js/stacking.js#L6-L322)
+[Source](../../../../../frontend/js/stacking.js#L6-L333)
 
 ## `initStackingModal.openModal`
 
 ```javascript
-openModal = ()
+openModal = (event)
 ```
 
-[Source](../../../../../frontend/js/stacking.js#L16)
+[Source](../../../../../frontend/js/stacking.js#L17-L21)
 
 ## `initStackingModal.closeModal`
 
@@ -24,7 +24,7 @@ openModal = ()
 closeModal = ()
 ```
 
-[Source](../../../../../frontend/js/stacking.js#L17)
+[Source](../../../../../frontend/js/stacking.js#L22-L25)
 
 ## `initStackingModal.renderScatterPlot`
 
@@ -32,7 +32,7 @@ closeModal = ()
 function renderScatterPlot(rows)
 ```
 
-[Source](../../../../../frontend/js/stacking.js#L27-L112)
+[Source](../../../../../frontend/js/stacking.js#L38-L123)
 
 ## `initStackingModal.renderScatterPlot.toX`
 
@@ -40,7 +40,7 @@ function renderScatterPlot(rows)
 toX = (v)
 ```
 
-[Source](../../../../../frontend/js/stacking.js#L60)
+[Source](../../../../../frontend/js/stacking.js#L71)
 
 ## `initStackingModal.renderScatterPlot.toY`
 
@@ -48,7 +48,7 @@ toX = (v)
 toY = (v)
 ```
 
-[Source](../../../../../frontend/js/stacking.js#L61)
+[Source](../../../../../frontend/js/stacking.js#L72)
 
 ## `initStackingModal.renderDiagnostics`
 
@@ -56,4 +56,4 @@ toY = (v)
 function renderDiagnostics(rows)
 ```
 
-[Source](../../../../../frontend/js/stacking.js#L146-L169)
+[Source](../../../../../frontend/js/stacking.js#L157-L180)

@@ -90,7 +90,7 @@ def __init__(self, max_workers: int = 4) -> None
 def active_worker_count(self) -> int
 ```
 
-[Source](../../../../../backend/engine/jobs.py#L133-L135) · [Call site in test_v90.py](../../../../../backend/tests/test_v90.py#L183)
+[Source](../../../../../backend/engine/jobs.py#L133-L135) · [Call site in test_v90.py](../../../../../backend/tests/test_v90.py#L205)
 
 ## `JobManager._emit_event`
 
